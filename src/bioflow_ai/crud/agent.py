@@ -124,6 +124,47 @@ def list_messages(session: Session, session_uid: uuid.UUID) -> Sequence[AgentMes
     return session.scalars(statement).all()
 
 
+def list_target_messages(
+    session: Session,
+    session_uid: uuid.UUID,
+    source_run_uid: uuid.UUID,
+    *,
+    exclude_run_uid: uuid.UUID | None = None,
+) -> Sequence[tuple[AgentMessage, str]]:
+    """List session messages targeted at a specific workflow run with their agent names."""
+    statement = (
+        select(AgentMessage, AgentRun.agent_name)
+        .join(AgentRun, AgentRun.uid == AgentMessage.run_uid)
+        .join(AgentRunTarget, AgentRunTarget.agent_run_uid == AgentRun.uid)
+        .where(
+            AgentMessage.session_uid == session_uid,
+            AgentRunTarget.source_run_uid == source_run_uid,
+        )
+        .order_by(AgentMessage.create_time.asc(), AgentMessage.uid.asc())
+    )
+    if exclude_run_uid is not None:
+        statement = statement.where(AgentMessage.run_uid != exclude_run_uid)
+    return [(row[0], row[1]) for row in session.execute(statement).all()]
+
+
+def list_recent_session_messages(
+    session: Session,
+    session_uid: uuid.UUID,
+    *,
+    exclude_run_uid: uuid.UUID | None = None,
+) -> Sequence[tuple[AgentMessage, str]]:
+    """List session messages chronologically together with each run's agent name."""
+    statement = (
+        select(AgentMessage, AgentRun.agent_name)
+        .join(AgentRun, AgentRun.uid == AgentMessage.run_uid)
+        .where(AgentMessage.session_uid == session_uid)
+        .order_by(AgentMessage.create_time.asc(), AgentMessage.uid.asc())
+    )
+    if exclude_run_uid is not None:
+        statement = statement.where(AgentMessage.run_uid != exclude_run_uid)
+    return [(row[0], row[1]) for row in session.execute(statement).all()]
+
+
 def list_events(session: Session, run_uid: uuid.UUID, after_id: int = 0) -> Sequence[AgentEvent]:
     statement = (
         select(AgentEvent).where(AgentEvent.run_uid == run_uid, AgentEvent.id > after_id).order_by(AgentEvent.id.asc())

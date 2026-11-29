@@ -75,6 +75,16 @@ def count_by_status(session: Session, *, owner_id: int | None, project_id: int |
     return dict(session.execute(statement).tuples().all())
 
 
+def has_project_runs(session: Session, project_id: int) -> bool:
+    """Return whether the project has at least one top-level workflow run."""
+    statement = (
+        select(WorkflowRun.uid)
+        .where(WorkflowRun.project_id == project_id, WorkflowRun.parent_node_uid.is_(None))
+        .limit(1)
+    )
+    return session.scalar(statement) is not None
+
+
 def list_for_workflow(
     session: Session, *, project_id: int, workflow_uid: uuid.UUID, owner_id: int | None
 ) -> list[WorkflowRun]:

@@ -12,11 +12,15 @@ MAX_PDF_BYTES = 20 * 1024 * 1024
 
 
 class AgentName(StrEnum):
+    AUTO = 'auto'
     WORKFLOW_BUILDER = 'workflow-builder'
     WORKFLOW_ASSISTANT = 'workflow-assistant'
     WORKFLOW_FIXER = 'workflow-fixer'
     PROJECT_PLANNER = 'project-planner'
     TOOL_GENERATOR = 'tool-generator'
+
+
+NODE_SUPPORTED_AGENTS = frozenset({AgentName.AUTO, AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER})
 
 
 class UserLanguage(StrEnum):
@@ -185,24 +189,32 @@ class AgentLanguagePreference(BaseModel):
 
 
 class AgentRunCreate(AgentLanguagePreference):
-    agent_name: AgentName
+    agent_name: AgentName = AgentName.AUTO
     text: str = Field(default='', max_length=100_000)
     images: list[ImageMessagePart] = Field(default_factory=list, max_length=MAX_IMAGES)
     pdfs: list[PDFMessagePart] = Field(default_factory=list, max_length=MAX_IMAGES)
     node: WorkflowNodeReference | None = None
     source_run_uid: uuid.UUID | None = None
 
+    @field_validator('agent_name', mode='before')
+    @classmethod
+    def normalize_empty_agent_name(cls, value: Any) -> Any:
+        """Default omitted or blank agent names to automatic routing."""
+        if value is None:
+            return AgentName.AUTO
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or AgentName.AUTO
+        return value
+
     @model_validator(mode='after')
-    def validate_fix_request(self) -> 'AgentRunCreate':
-        """Require a concrete message when starting workflow repair."""
-        if not self.text.strip() and not self.images and not self.pdfs and self.node is None:
-            message = 'A text request or at least one attachment is required'
+    def validate_request(self) -> 'AgentRunCreate':
+        """Require non-empty text for every run and restrict node attachments to supported agents."""
+        if not self.text.strip():
+            message = 'A non-empty text request is required'
             raise ValueError(message)
-        if self.node is not None and self.agent_name != AgentName.WORKFLOW_ASSISTANT:
-            message = 'Node attachments are only supported by workflow-assistant.'
-            raise ValueError(message)
-        if self.agent_name == AgentName.WORKFLOW_FIXER and not self.text.strip():
-            message = 'workflow-fixer requires a non-empty request'
+        if self.node is not None and self.agent_name not in NODE_SUPPORTED_AGENTS:
+            message = 'Node attachments are only supported by workflow-assistant and workflow-fixer.'
             raise ValueError(message)
         return self
 
