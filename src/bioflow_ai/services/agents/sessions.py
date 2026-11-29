@@ -24,6 +24,7 @@ from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.agent import (
     ACTIVE_AGENT_RUN_STATUSES,
     MAX_IMAGES,
+    NODE_SUPPORTED_AGENTS,
     TERMINAL_AGENT_RUN_STATUSES,
     AgentEventType,
     AgentName,
@@ -63,7 +64,7 @@ ACTIVE_RUN_ERROR = 'This session already has an active run.'
 ACTIVE_RUN_CONSTRAINT = 'uq_agent_runs_one_active_per_session'
 WORKFLOW_RUN_TARGET_REQUIRED_ERROR = 'workflow-assistant and workflow-fixer require source_run_uid.'
 WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR = 'source_run_uid is only valid for workflow-assistant and workflow-fixer.'
-NODE_AGENT_ERROR = 'Node attachments are only supported by workflow-assistant.'
+NODE_AGENT_ERROR = 'Node attachments are only supported by workflow-assistant and workflow-fixer.'
 NODE_STALE_ERROR = 'The workflow run has been re-executed. Remove the old node attachment and add it again.'
 PROJECT_NOT_FOUND_ERROR = 'Project not found.'
 AGENT_RESOURCE_NOT_FOUND_ERROR = 'Agent resource not found.'
@@ -189,8 +190,8 @@ def delete_session(session: Session, agent_session: AgentSession) -> None:
 def create_run(
     session: Session,
     agent_session: AgentSession,
-    agent_name: AgentName,
-    text: str,
+    agent_name: AgentName = AgentName.AUTO,
+    text: str = '',
     *,
     retry_of_uid: uuid.UUID | None = None,
     source_run_uid: uuid.UUID | None = None,
@@ -201,17 +202,19 @@ def create_run(
     if len(images or []) + len(pdfs or []) > MAX_IMAGES:
         message = 'A message can contain at most 4 image or PDF attachments.'
         raise AgentServiceError(message, status_code=422)
-    if not text.strip() and ((not images and not pdfs and node is None) or agent_name == AgentName.WORKFLOW_FIXER):
-        message = 'A text request is required for workflow-fixer; other agents accept attachments alone.'
+    if not text.strip():
+        message = 'A non-empty text request is required.'
         raise AgentServiceError(message, status_code=422)
-    if node is not None and agent_name != AgentName.WORKFLOW_ASSISTANT:
+    if node is not None and agent_name not in NODE_SUPPORTED_AGENTS:
         raise AgentServiceError(NODE_AGENT_ERROR, status_code=422)
     if agent_session.project_id is None and agent_name != AgentName.TOOL_GENERATOR:
         raise AgentServiceError(GLOBAL_SCOPE_ERROR, status_code=422)
     prepared_node = None
-    if agent_name in {AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER}:
-        if source_run_uid is None:
-            raise AgentServiceError(WORKFLOW_RUN_TARGET_REQUIRED_ERROR, status_code=422)
+    requires_target = agent_name in {AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER} or node is not None
+    allows_target = requires_target or agent_name == AgentName.AUTO
+    if source_run_uid is not None:
+        if not allows_target:
+            raise AgentServiceError(WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR, status_code=422)
         source_run = run_crud.get(session, source_run_uid)
         if (
             source_run is None
@@ -221,8 +224,8 @@ def create_run(
             raise AgentServiceError(PROJECT_NOT_FOUND_ERROR, status_code=404)
         if node is not None:
             prepared_node = _resolve_node(session, source_run, node)
-    elif source_run_uid is not None:
-        raise AgentServiceError(WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR, status_code=422)
+    elif requires_target:
+        raise AgentServiceError(WORKFLOW_RUN_TARGET_REQUIRED_ERROR, status_code=422)
     if (
         agent_name == AgentName.WORKFLOW_BUILDER
         and agent_session.project_id is not None
@@ -324,6 +327,18 @@ def _resolve_node(session: Session, run: WorkflowRun, node: WorkflowNodeReferenc
 def record_dispatch(session: Session, run: AgentRun, celery_task_id: str) -> AgentRun:
     with committing(session):
         run.celery_task_id = celery_task_id
+        run.update_time = utc_now()
+    session.refresh(run)
+    return run
+
+
+def assign_routed_agent(session: Session, run: AgentRun, target_agent: AgentName) -> AgentRun | None:
+    """Persist the routed concrete agent while the run is still queued."""
+    agent_crud.refresh_run_for_update(session, run)
+    if run.status != AgentRunStatus.QUEUED.value:
+        return None
+    with committing(session):
+        run.agent_name = target_agent.value
         run.update_time = utc_now()
     session.refresh(run)
     return run

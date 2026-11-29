@@ -26,6 +26,7 @@ from bioflow_ai.services.agents import sessions as agent_service
 from bioflow_ai.services.agents.execution import AGENTS, execute_agent_graph
 from bioflow_ai.services.agents.messages import load_langchain_messages, wrap_request
 from bioflow_ai.services.agents.progress import ProgressScopes, result_payload
+from bioflow_ai.services.agents.router import RoutingContext, prepare_routing_context, resolve_route_decision
 from bioflow_ai.services.agents.sessions import WORKFLOW_INPUT_RUN_KEY
 from bioflow_ai.services.agents.workflow_assistant import prepare_workflow_assistant_input
 from bioflow_ai.services.agents.workflow_builder import prepare_workflow_builder_input
@@ -199,20 +200,86 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             source_run_base_dir: str | None = None
             source_workflow_uid: uuid.UUID | None = None
             source_generation: int | None = None
-            if agent_name in {AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER}:
+            routing_ctx: RoutingContext | None = None
+            if agent_name in {AgentName.AUTO, AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER}:
                 target = agent_crud.get_run_target(session, run.uid)
+                source_run: WorkflowRun | None = None
                 if target is None:
-                    raise ValueError(MISSING_WORKFLOW_RUN_TARGET_ERROR)  # noqa: TRY301
-                source_run = session.get(WorkflowRun, target.source_run_uid)
-                if source_run is None:
-                    raise ValueError(MISSING_WORKFLOW_RUN_SOURCE_ERROR)  # noqa: TRY301
-                source_run_uid = source_run.uid
-                source_run_base_dir = source_run.base_dir
-                source_workflow_uid = source_run.workflow_uid
-                source_generation = source_run.generation
-                attached_node = current_message.additional_kwargs.get('workflow_node')
-                if attached_node is not None and attached_node['generation'] != source_generation:
-                    raise ValueError(agent_service.NODE_STALE_ERROR)  # noqa: TRY301
+                    if agent_name != AgentName.AUTO:
+                        raise ValueError(MISSING_WORKFLOW_RUN_TARGET_ERROR)  # noqa: TRY301
+                else:
+                    source_run = session.get(WorkflowRun, target.source_run_uid)
+                    if source_run is None:
+                        raise ValueError(MISSING_WORKFLOW_RUN_SOURCE_ERROR)  # noqa: TRY301
+                    source_run_uid = source_run.uid
+                    source_run_base_dir = source_run.base_dir
+                    source_workflow_uid = source_run.workflow_uid
+                    source_generation = source_run.generation
+                    attached_node = current_message.additional_kwargs.get('workflow_node')
+                    if attached_node is not None and attached_node['generation'] != source_generation:
+                        raise ValueError(agent_service.NODE_STALE_ERROR)  # noqa: TRY301
+                if agent_name == AgentName.AUTO:
+                    if project_id is None:
+                        error_message = f'{agent_name.value} requires a project.'
+                        raise ValueError(error_message)  # noqa: TRY301
+                    auto_project_path = Path(get_settings().persistent.storage.STORAGE_PATH) / 'proj' / str(project_id)
+                    routing_ctx = prepare_routing_context(
+                        session,
+                        run=run,
+                        current_message=current_message,
+                        project_root=auto_project_path,
+                        source_run=source_run,
+                        language=language,
+                    )
+
+        if routing_ctx is not None:
+            decision = await resolve_route_decision(routing_ctx)
+            if decision.direct_reply is not None:
+                started = await _transition(
+                    run_uid,
+                    AgentRunStatus.RUNNING,
+                    AgentEventType.STARTED,
+                    payload={'agent_name': AgentName.AUTO.value},
+                    result_payload=None,
+                )
+                if started is None or started.status != AgentRunStatus.RUNNING.value:
+                    return
+                with Session(engine) as session:
+                    run = agent_crud.get_run(session, run_uid)
+                    if run is None:
+                        return
+                    agent_service.add_assistant_message(session, run, decision.direct_reply)
+                await _transition(
+                    run_uid,
+                    AgentRunStatus.COMPLETED,
+                    AgentEventType.COMPLETED,
+                    payload={'message': decision.direct_reply, 'result': {'routed_reply': True}},
+                    result_payload={'routed_reply': True},
+                )
+                return
+            if decision.target_agent is None:
+                error_message = 'Router returned neither a target agent nor a direct reply.'
+                raise ValueError(error_message)  # noqa: TRY301
+            with Session(engine) as session:
+                run = agent_crud.get_run(session, run_uid)
+                if run is None:
+                    return
+                assigned = agent_service.assign_routed_agent(session, run, decision.target_agent)
+                if assigned is None:
+                    return
+                session_uid_str = str(assigned.session_uid)
+            agent_name = decision.target_agent
+            execution_log = AgentRunLogger(
+                agent_name.value,
+                str(run_uid),
+                session_id=session_uid_str,
+                thread_id=checkpoint_thread_id,
+            )
+
+        if agent_name == AgentName.AUTO:
+            error_message = 'Agent run must be resolved to a concrete agent before graph execution.'
+            raise ValueError(error_message)  # noqa: TRY301
+        route_task = agent_name.value
 
         started = await _transition(
             run_uid,
@@ -225,7 +292,7 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             return
 
         async with open_checkpointer() as checkpoint:
-            spec = AGENTS[agent_name.value]
+            spec = AGENTS[route_task]
             graph = spec.factory(checkpoint)
             config = RunnableConfig(
                 configurable={
@@ -365,6 +432,16 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                                         'Enter this subgraph path to repair its source definition; do not copy '
                                         'bound paths from the child run into the template.\n'
                                         '</source_subgraph_path>'
+                                    )
+                                ),
+                                current_message,
+                            ]
+                        if attached_node := current_message.additional_kwargs.get('workflow_node'):
+                            fix_messages = [
+                                *[message for message in fix_messages if message is not current_message],
+                                HumanMessage(
+                                    content=workflow_fix_service.format_fixer_node_reference(
+                                        attached_node, prepared.node_id_mapping
                                     )
                                 ),
                                 current_message,
