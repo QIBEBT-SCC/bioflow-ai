@@ -225,6 +225,11 @@ def _agent_tool_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | 
     if name in {'workflow_reader', 'fix_subgraph'}:
         details = {'action': _text_arg(args, 'action'), 'subject': _text_arg(args, 'node_id')}
         return {key: value for key, value in details.items() if value is not None}
+    if name == 'project_workflow_reader':
+        action = _text_arg(args, 'action')
+        subject = _text_arg(args, 'node_id') if action == 'node' else _text_arg(args, 'workflow_uid')
+        details = {'action': action, 'subject': subject}
+        return {key: value for key, value in details.items() if value is not None}
     if name == 'run_command':
         details = {'subject': _text_arg(args, 'source'), 'command': _text_arg(args, 'command')}
         return {key: value for key, value in details.items() if value is not None}
@@ -239,7 +244,7 @@ def _agent_tool_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | 
 TOOL_CREATION_SUBJECT_FIELDS = {
     'search_local_image': 'query',
     'search_biodb': 'query',
-    'search_tools_by_function': 'query',
+    'search_tools': 'query',
     'select_image': 'image_ref',
 }
 TOOL_CREATION_PLAIN_TOOLS = {
@@ -256,7 +261,7 @@ TOOL_CREATION_PLAIN_TOOLS = {
     'inspect_files',
     'execute_node',
 }
-TOOL_CREATION_ACTIVITY_NAMES = {'run_command': 'container_command'}
+TOOL_CREATION_ACTIVITY_NAMES = {'run_command': 'container_command', 'search_tools': 'search_tools_by_function'}
 
 
 def _tool_creation_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | None:

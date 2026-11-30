@@ -20,6 +20,18 @@ def union_uids(existing: list[str] | None, new: list[str] | None) -> list[str]:
     return list(dict.fromkeys([*(existing or []), *(new or [])]))
 
 
+def merge_test_run_mounts(
+    existing: list[ContainerMount] | None,
+    new: list[ContainerMount] | None,
+) -> list[ContainerMount]:
+    """Merge container mounts by target path, keeping the latest mount per target."""
+    merged: dict[str, ContainerMount] = {}
+    for mount in [*(existing or []), *(new or [])]:
+        validated = ContainerMount.model_validate(mount)
+        merged[validated.target] = validated
+    return list(merged.values())
+
+
 # =====================create tool agent state==========================
 class CreateToolState(AgentState, total=False):
     id_mapper: BidirectionalMapper
@@ -64,7 +76,7 @@ class CreateToolOutput(BaseModel):
 # =====================test run agent state==========================
 class TestRunState(AgentState):
     test_run_report: NotRequired[TestRunReport]
-    test_run_mounts: NotRequired[list[ContainerMount]]
+    test_run_mounts: NotRequired[Annotated[list[ContainerMount], merge_test_run_mounts]]
     updated: NotRequired[bool]
     checked: NotRequired[bool]
 
@@ -99,16 +111,13 @@ class ProjectPlannerState(AgentState, total=False):
     # 文件工具未显式指定工作目录时的默认容器目录, 缺省为 /work
     default_dir: Literal['/app/data', '/work']
 
-    # view_pdf / web_run 使用
-    paper_id: str
+    # web_run 使用
     web_refs: Annotated[dict[str, dict], operator.or_]
 
 
 # =====================workflow assistant state==========================
 class WorkflowAssistantState(AgentState, total=False):
     diagnosis_path: str
-    source_run_uid: str
-    workflow_uid: str | None
 
 
 # =====================build workflow agent state==========================
@@ -132,10 +141,6 @@ class UserInputState(AgentState, total=False):
 
 
 class BuildState(UserInputState, total=False):
-    paper_id: str
-
-    previous_summary: str
-
     id_mapper: BidirectionalMapper
     # Every tool UID matched by this workflow's searches, shown or not; used to spot concurrent creations.
     seen_tool_uids: Annotated[list[str], union_uids]
@@ -158,16 +163,10 @@ class SubgraphBuildState(BuildState, total=False):
     subgraph_uid: uuid.UUID
     subgraph_creation_id: str
     subgraph_purpose: Literal['ordinary', 'foreach']
-    return_to_parent: bool
-    parent_request: str
 
 
 class WorkflowFixState(BuildState, total=False):
-    source_run_uid: str
-    diagnosis_run_uid: str | None
     target_workflow_uid: str
-    source_subgraph_path: list[str]
-    diagnosis_report: str | None
     original_workflow: dict[str, Any]
     original_node_id_mapping: dict[str, str]
     subgraph_stack: list[dict[str, Any]]

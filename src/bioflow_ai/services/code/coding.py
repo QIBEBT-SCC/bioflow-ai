@@ -82,7 +82,7 @@ def build_code_inputs(
 
         upstream_edge = next((item for item in exist_edges if item.target_node == bind_node.id), None)
         if upstream_edge is None:
-            msg = f'bind_param node "{bind_node.id}" is not connected to an upstream file'
+            msg = f'bind_param node "{bind_node.id}" is not connected to an upstream input'
             raise ValueError(msg)
         upstream_node = nodes_by_id.get(upstream_edge.source_node)
         if upstream_node is None:
@@ -96,14 +96,17 @@ def build_code_inputs(
             msg = f'upstream node "{upstream_node.id}" has no output handle named "{upstream_edge.source_handle}"'
             raise ValueError(msg)
 
+        input_kind = 'value' if edge.target_handle == 'input_values' else 'file'
         code_input: dict[str, Any] = {
             'parameter': parameter,
+            'kind': input_kind,
             'source_node': upstream_node.name,
             'source_handle': source_handle.name,
             'description': source_handle.description,
         }
         if (
-            upstream_node.type == 'subgraph'
+            input_kind == 'file'
+            and upstream_node.type == 'subgraph'
             and source_handle.name == 'results_folder'
             and any(
                 item.target_node == upstream_node.id
@@ -242,7 +245,7 @@ async def run_coding_turn(
                 final = await agent.ainvoke({'messages': messages}, config={'recursion_limit': 100}, context=context)
             else:
                 agent_run_id = uuid.uuid4()
-                async for event in agent.astream_events(
+                stream = agent.astream_events(
                     {'messages': messages},
                     config={
                         'run_id': agent_run_id,
@@ -251,41 +254,47 @@ async def run_coding_turn(
                     },
                     context=context,
                     version='v2',
-                ):
-                    run_log.native_event(event)
-                    kind = event['event']
-                    data = event.get('data', {})
-                    if kind == 'on_chain_end' and event['run_id'] == str(agent_run_id):
-                        final = data['output']
-                    elif kind == 'on_chat_model_stream':
-                        text = message_text(data.get('chunk'))
-                        if text and on_progress is not None:
-                            streamed_text = True
-                            await on_progress('message.delta', {'text': text})
-                    elif kind in {'on_tool_start', 'on_tool_end', 'on_tool_error'} and on_progress is not None:
-                        arguments = data.get('input') or {}
-                        detail = subject = ''
-                        if isinstance(arguments, dict):
-                            detail = str(arguments.get('command') or '')
-                            if event['name'] == 'apply_patch':
-                                subject = patch_files(str(arguments.get('patch') or '')) or ''
-                            elif event['name'] in SKILL_TOOLS:
-                                subject = str(arguments.get(SKILL_TOOLS[event['name']]) or '')
-                        await on_progress(
-                            'tool.updated',
-                            {
-                                'call_id': str(event['run_id']),
-                                'name': event['name'],
-                                'status': {
-                                    'on_tool_start': 'running',
-                                    'on_tool_end': 'completed',
-                                    'on_tool_error': 'failed',
-                                }[kind],
-                                'detail': detail[:16_000],
-                                'subject': subject[:1_000],
-                                'output': message_text(data.get('output', data.get('error', '')))[:16_000],
-                            },
-                        )
+                )
+                try:
+                    async for event in stream:
+                        run_log.native_event(event)
+                        kind = event['event']
+                        data = event.get('data', {})
+                        if kind == 'on_chain_end' and event['run_id'] == str(agent_run_id):
+                            final = data['output']
+                        elif kind == 'on_chat_model_stream':
+                            text = message_text(data.get('chunk'))
+                            if text and on_progress is not None:
+                                streamed_text = True
+                                await on_progress('message.delta', {'text': text})
+                        elif kind in {'on_tool_start', 'on_tool_end', 'on_tool_error'} and on_progress is not None:
+                            arguments = data.get('input') or {}
+                            detail = subject = ''
+                            if isinstance(arguments, dict):
+                                detail = str(arguments.get('command') or '')
+                                if event['name'] == 'apply_patch':
+                                    subject = patch_files(str(arguments.get('patch') or '')) or ''
+                                elif event['name'] in SKILL_TOOLS:
+                                    subject = str(arguments.get(SKILL_TOOLS[event['name']]) or '')
+                            await on_progress(
+                                'tool.updated',
+                                {
+                                    'call_id': str(event['run_id']),
+                                    'name': event['name'],
+                                    'status': {
+                                        'on_tool_start': 'running',
+                                        'on_tool_end': 'completed',
+                                        'on_tool_error': 'failed',
+                                    }[kind],
+                                    'detail': detail[:16_000],
+                                    'subject': subject[:1_000],
+                                    'output': message_text(data.get('output', data.get('error', '')))[:16_000],
+                                },
+                            )
+                finally:
+                    aclose = getattr(stream, 'aclose', None)
+                    if callable(aclose):
+                        await aclose()
             if final is None or final.get('__interrupt__'):
                 msg = 'The coding agent did not return a complete conversation.'
                 raise ValueError(msg)

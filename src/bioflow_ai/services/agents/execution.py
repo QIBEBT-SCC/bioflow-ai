@@ -56,22 +56,6 @@ AGENTS: dict[RouteTask, AgentSpec] = {
 }
 
 
-def build_agents(checkpointer: Optional[BaseCheckpointSaver] = None) -> dict[RouteTask, CompiledStateGraph]:
-    """Compile every wired agent once, sharing a single checkpointer.
-
-    Intended to run at application startup so compiled graphs are cached and reused across
-    requests. Per-request variation is carried by ``thread_id`` and ``context`` at invoke
-    time, never by rebuilding the graph.
-
-    Args:
-        checkpointer: The shared, long-lived checkpointer bound to every top-level agent.
-
-    Returns:
-        Mapping of route to compiled agent.
-    """
-    return {route: spec.factory(checkpointer) for route, spec in AGENTS.items()}
-
-
 class AgentGraph(Protocol):
     def astream(self, *args: Any, **kwargs: Any) -> Any:
         """Stream graph events."""
@@ -136,19 +120,25 @@ async def consume_agent_graph(
     """
     observation = execution_log.observe(resumed=resumed) if record_lifecycle else nullcontext()
     with observation:
-        async for chunk in graph.astream(
+        stream = graph.astream(
             agent_input,
             config,
             context=context,
             stream_mode=['updates', 'custom'],
             version='v2',
             subgraphs=True,
-        ):
-            execution_log.stream_chunk(chunk)
-            if on_chunk is not None:
-                on_chunk(chunk)
-            if chunk['type'] == 'custom' and on_progress is not None:
-                await on_progress(chunk['data'], tuple(chunk['ns']))
+        )
+        try:
+            async for chunk in stream:
+                execution_log.stream_chunk(chunk)
+                if on_chunk is not None:
+                    on_chunk(chunk)
+                if chunk['type'] == 'custom' and on_progress is not None:
+                    await on_progress(chunk['data'], tuple(chunk['ns']))
+        finally:
+            aclose = getattr(stream, 'aclose', None)
+            if callable(aclose):
+                await aclose()
 
         state = await graph.aget_state(config)
         if record_lifecycle:

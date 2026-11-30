@@ -104,16 +104,10 @@ class StorageConfig(BaseSectionConfig):
     s3: S3StorageConfig = S3StorageConfig()
 
 
-class ResourceConfig(BaseSectionConfig):
-    MAX_THREAD: int = 8
-    MAX_MEM: str = '4G'
-
-
 class PersistenceConfig(BaseSectionConfig):
     database: DatabaseConfig = DatabaseConfig()
     cache: CacheConfig = CacheConfig()
     storage: StorageConfig = StorageConfig()
-    resource: ResourceConfig = ResourceConfig()
 
 
 class DockerConfig(BaseSectionConfig):
@@ -138,6 +132,10 @@ class CodeEditingConfig(BaseSectionConfig):
 class CeleryConfig(BaseSectionConfig):
     BROKER: AmqpDsn = AmqpDsn('amqp://bioflow_ai:123456@localhost:5672//')
     BACKEND: RedisDsn = RedisDsn('redis://localhost:6379/1')
+    EXECUTION_CONCURRENCY: int = Field(default=4, ge=1)
+    AGENT_CONCURRENCY: int = Field(default=4, ge=1)
+    # Seconds without a worker heartbeat before a running agent run is marked failed; workers beat every 10 seconds.
+    AGENT_HEARTBEAT_TIMEOUT: int = Field(default=180, ge=60)
 
 
 class WorkflowConfig(BaseSectionConfig):
@@ -146,6 +144,35 @@ class WorkflowConfig(BaseSectionConfig):
     MAX_PARALLEL_ITEMS: int = Field(default=4, ge=1)
     # Seconds without a heartbeat before a running node is marked failed; workers beat every 30 seconds.
     HEARTBEAT_TIMEOUT: int = Field(default=300, ge=90)
+
+
+class AgentCommandConfig(BaseSectionConfig):
+    """Timeout limits (in seconds) for agent container `run_command` tools."""
+
+    MIN_TIMEOUT: int = Field(default=10, ge=1)
+    INSPECTION_DEFAULT_TIMEOUT: int = Field(default=30, ge=1)
+    INSPECTION_MAX_TIMEOUT: int = Field(default=300, ge=1)
+    CODING_DEFAULT_TIMEOUT: int = Field(default=45, ge=1)
+    CODING_MAX_TIMEOUT: int = Field(default=600, ge=1)
+    TRIAL_DEFAULT_TIMEOUT: int = Field(default=60, ge=1)
+    TRIAL_MAX_TIMEOUT: int = Field(default=1800, ge=1)
+
+    @model_validator(mode='after')
+    def validate_timeout_bounds(self) -> 'AgentCommandConfig':
+        """Ensure min <= default <= max for every agent command timeout tier."""
+        tiers = (
+            ('inspection', self.INSPECTION_DEFAULT_TIMEOUT, self.INSPECTION_MAX_TIMEOUT),
+            ('coding', self.CODING_DEFAULT_TIMEOUT, self.CODING_MAX_TIMEOUT),
+            ('trial', self.TRIAL_DEFAULT_TIMEOUT, self.TRIAL_MAX_TIMEOUT),
+        )
+        for name, default, maximum in tiers:
+            if default < self.MIN_TIMEOUT:
+                msg = f'{name}_default_timeout ({default}) must be >= min_timeout ({self.MIN_TIMEOUT})'
+                raise ValueError(msg)
+            if maximum < default:
+                msg = f'{name}_max_timeout ({maximum}) must be >= {name}_default_timeout ({default})'
+                raise ValueError(msg)
+        return self
 
 
 class MinerUConfig(BaseSectionConfig):
@@ -195,6 +222,7 @@ class Settings(BaseSettings):
     code_editing: CodeEditingConfig = CodeEditingConfig()
     celery: CeleryConfig = CeleryConfig()
     workflow: WorkflowConfig = WorkflowConfig()
+    agent_command: AgentCommandConfig = AgentCommandConfig()
     knowledge_base: KnowledgeBaseConfig = KnowledgeBaseConfig()
     pdf_parser: PDFParserConfig = PDFParserConfig()
 

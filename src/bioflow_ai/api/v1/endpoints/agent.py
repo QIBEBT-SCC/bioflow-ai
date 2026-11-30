@@ -5,7 +5,6 @@ import json
 import time
 import uuid
 from collections.abc import AsyncGenerator
-from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 
@@ -55,8 +54,22 @@ from bioflow_ai.services.documents import pdf_index as pdf_service
 session_router = APIRouter()
 run_router = APIRouter()
 SSE_HEARTBEAT_SECONDS = 15
+SSE_ACTIVE_POLL_SECONDS = 0.3
+SSE_IDLE_POLL_SECONDS = 1.0
 RESUME_STATUS_ERROR = 'Only waiting_input runs can be resumed.'
+RESUME_FEEDBACK_REQUIRED_ERROR = 'This interrupt requires text feedback instead of approval.'
 CANCEL_STATUS_ERROR = 'A terminal run cannot be cancelled.'
+
+
+def _interrupt_requires_feedback(payload: dict[str, object] | None) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if payload.get('kind') == 'questions':
+        return True
+    question = payload.get('question')
+    return isinstance(question, str) and bool(question.strip())
+
+
 RETRY_STATUS_ERROR = 'Only failed runs can be retried.'
 RETRY_INPUT_ERROR = 'The original run input is unavailable.'
 
@@ -70,13 +83,9 @@ def _raise_service_error(error: Exception) -> NoReturn:
         raise HTTPException(
             status_code=503, detail='The attachment snapshot is unavailable. Please try again.'
         ) from error
-    if isinstance(error, (agent_service.AgentSessionNotFoundError, agent_service.AgentRunNotFoundError)):
-        raise HTTPException(status_code=404, detail='Agent resource not found.') from error
-    if isinstance(error, agent_service.AgentProjectAccessError):
-        raise HTTPException(status_code=404, detail='Project not found.') from error
-    if isinstance(error, (agent_service.AgentRunConflictError, agent_service.AgentRunTransitionError)):
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    if isinstance(error, (agent_service.AgentScopeError, ImagePreparationError)):
+    if isinstance(error, agent_service.AgentServiceError):
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    if isinstance(error, ImagePreparationError):
         raise HTTPException(status_code=422, detail=str(error)) from error
     raise error
 
@@ -350,18 +359,20 @@ def resume_agent_run(
     try:
         run = agent_service.get_owned_run(session, run_uid, current_user.id)
         if run.status != AgentRunStatus.WAITING_INPUT.value:
-            raise agent_service.AgentRunTransitionError(RESUME_STATUS_ERROR)
-        if data.feedback:
-            agent_service.add_resume_message(session, run, data.feedback)
+            raise HTTPException(status_code=409, detail=RESUME_STATUS_ERROR)
+        if data.approved and _interrupt_requires_feedback(run.interrupt_payload):
+            raise HTTPException(status_code=422, detail=RESUME_FEEDBACK_REQUIRED_ERROR)
+        feedback = data.feedback.strip() if data.feedback else None
+        if feedback:
+            agent_service.add_resume_message(session, run, feedback)
         run = agent_service.transition_run(
             session,
             run,
             AgentRunStatus.QUEUED,
             event_type=AgentEventType.QUEUED,
-            payload={'resume': True, 'approved': data.approved, 'feedback': data.feedback},
+            payload={'resume': True, 'approved': data.approved, 'feedback': feedback},
+            result_payload={'resume': {'approved': data.approved, 'feedback': feedback}},
         )
-        run.result_payload = {'resume': {'approved': data.approved, 'feedback': data.feedback}}
-        session.commit()
         run = _dispatch_run(session, run, data.language.value if data.language else None)
     except agent_service.AgentServiceError as error:
         _raise_service_error(error)
@@ -374,16 +385,12 @@ def cancel_agent_run(
     session: SessionDep,
     current_user: UserDep,
 ) -> AgentRunPublic:
-    from bioflow_ai.runtime.celery_app import celery_app
-
     try:
         run = agent_service.get_owned_run(session, run_uid, current_user.id)
         current_status = AgentRunStatus(run.status)
         if current_status in TERMINAL_AGENT_RUN_STATUSES:
-            raise agent_service.AgentRunTransitionError(CANCEL_STATUS_ERROR)
+            raise HTTPException(status_code=409, detail=CANCEL_STATUS_ERROR)
         if current_status in {AgentRunStatus.QUEUED, AgentRunStatus.WAITING_INPUT}:
-            if run.celery_task_id:
-                celery_app.control.revoke(run.celery_task_id, terminate=False)
             run = agent_service.transition_run(
                 session,
                 run,
@@ -391,8 +398,6 @@ def cancel_agent_run(
                 event_type=AgentEventType.CANCELLED,
             )
         else:
-            run.cancel_requested = True
-            session.commit()
             run = agent_service.transition_run(
                 session,
                 run,
@@ -414,14 +419,14 @@ def retry_agent_run(
     try:
         old_run = agent_service.get_owned_run(session, run_uid, current_user.id)
         if AgentRunStatus(old_run.status) != AgentRunStatus.FAILED:
-            raise agent_service.AgentRunTransitionError(RETRY_STATUS_ERROR)
+            raise HTTPException(status_code=409, detail=RETRY_STATUS_ERROR)
         messages = [
             message
             for message in agent_crud.list_messages(session, old_run.session_uid)
             if message.run_uid == old_run.uid and message.role == 'user'
         ]
         if not messages:
-            raise agent_service.AgentRunTransitionError(RETRY_INPUT_ERROR)
+            raise HTTPException(status_code=409, detail=RETRY_INPUT_ERROR)
         text = ''.join(str(part.get('text', '')) for part in messages[0].parts if part.get('type') == 'text')
         images = [ImageMessagePart.model_validate(part) for part in messages[0].parts if part.get('type') == 'image']
         pdfs = [PDFMessagePart.model_validate(part) for part in messages[0].parts if part.get('type') == 'pdf']
@@ -461,6 +466,25 @@ def _sse_event(event: AgentEventPublic) -> str:
     )
 
 
+def _read_stream_batch(
+    run_uid: uuid.UUID,
+    owner_id: int,
+    *,
+    is_admin: bool,
+    after_id: int,
+) -> tuple[AgentRunStatus, list[AgentEventPublic]] | None:
+    with Session(engine) as event_session:
+        run = agent_crud.get_run(event_session, run_uid)
+        if run is None or (run.agent_session.owner_id != owner_id and not is_admin):
+            return None
+        agent_service.reconcile_stale_run(event_session, run)
+        events = [
+            AgentEventPublic.model_validate(stored_event)
+            for stored_event in agent_crud.list_events(event_session, run_uid, after_id)
+        ]
+        return AgentRunStatus(run.status), events
+
+
 @run_router.get('/{run_uid}/stream')
 async def stream_agent_events(
     request: Request,
@@ -482,53 +506,37 @@ async def stream_agent_events(
         after_id = max(after_id, int(header_id))
 
     async def generate() -> AsyncGenerator[str]:
-        from bioflow_ai.tasks.agent_run import AGENT_EVENT_CHANNEL_PREFIX
-
         cursor = after_id
         last_heartbeat = time.monotonic()
-        channel = f'{AGENT_EVENT_CHANNEL_PREFIX}{run_uid}'
-        pubsub = None
-        pubsub_available = False
-        try:
-            pubsub = request.app.state.redis.pubsub()
-            await pubsub.subscribe(channel)
-            pubsub_available = True
-        except Exception:
-            pubsub_available = False
-        try:
-            while not await request.is_disconnected():
-                with Session(engine) as event_session:
-                    run = agent_crud.get_run(event_session, run_uid)
-                    if run is None or (run.agent_session.owner_id != owner_id and not is_admin):
-                        return
-                    events = agent_crud.list_events(event_session, run_uid, cursor)
-                    status_value = AgentRunStatus(run.status)
+        poll_interval = SSE_ACTIVE_POLL_SECONDS
+        while not await request.is_disconnected():
+            batch = await run_in_threadpool(
+                _read_stream_batch,
+                run_uid,
+                owner_id,
+                is_admin=is_admin,
+                after_id=cursor,
+            )
+            if batch is None:
+                return
+            status_value, events = batch
 
-                for stored_event in events:
-                    event = AgentEventPublic.model_validate(stored_event)
+            if events:
+                for event in events:
                     cursor = event.id
                     yield _sse_event(event)
+                poll_interval = SSE_ACTIVE_POLL_SECONDS
+                last_heartbeat = time.monotonic()
 
-                if status_value in TERMINAL_AGENT_RUN_STATUSES or status_value == AgentRunStatus.WAITING_INPUT:
-                    return
+            if status_value in TERMINAL_AGENT_RUN_STATUSES or status_value == AgentRunStatus.WAITING_INPUT:
+                return
 
+            if not events:
                 if time.monotonic() - last_heartbeat >= SSE_HEARTBEAT_SECONDS:
                     yield ': heartbeat\n\n'
                     last_heartbeat = time.monotonic()
-
-                if not pubsub_available or pubsub is None:
-                    await asyncio.sleep(1)
-                    continue
-                try:
-                    await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
-                except Exception:
-                    pubsub_available = False
-                    await asyncio.sleep(1)
-        finally:
-            if pubsub is not None:
-                with suppress(Exception):
-                    await pubsub.unsubscribe(channel)
-                    await pubsub.aclose()
+                await asyncio.sleep(poll_interval)
+                poll_interval = min(SSE_IDLE_POLL_SECONDS, poll_interval * 1.5)
 
     return StreamingResponse(
         generate(),

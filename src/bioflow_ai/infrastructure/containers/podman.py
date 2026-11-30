@@ -1,16 +1,23 @@
 import datetime
+import threading
 import time
 from collections.abc import Generator
+from contextlib import suppress
 from functools import lru_cache
 from typing import Any, Optional
 
 import psutil
 from loguru import logger
-from podman import PodmanClient  # ty: ignore[unresolved-import]
-from podman.errors import APIError, ImageNotFound  # ty: ignore[unresolved-import]
+from podman import PodmanClient
+from podman.domain.containers import Container
+from podman.errors import APIError, ImageNotFound
 
 from bioflow_ai.core.config import get_settings
-from bioflow_ai.infrastructure.containers._general import CONTAINER_ROOT_USER, _strip_ansi_escape_sequences
+from bioflow_ai.infrastructure.containers._general import (
+    CONTAINER_ROOT_USER,
+    ContainerCommandTimeoutError,
+    _strip_ansi_escape_sequences,
+)
 from bioflow_ai.schemas.tool_config import ImageConfig
 from bioflow_ai.utils.system import get_cpu_cores
 
@@ -66,6 +73,12 @@ def _get_gpu_devices() -> list[str]:
     return [f'nvidia.com/gpu={gpu_id}' for gpu_id in settings.GPU_DEVICES.split(',')]
 
 
+def _read_container_logs(container: Container) -> str:
+    raw_logs = container.logs()
+    log = raw_logs if isinstance(raw_logs, bytes) else b''.join(raw_logs)
+    return log.decode('utf-8', errors='replace').rstrip()
+
+
 def run_podman(
     image_cfg: ImageConfig,
     command: str,
@@ -73,6 +86,8 @@ def run_podman(
     workdir: Optional[str] = None,
     *,
     user: str | None = CONTAINER_ROOT_USER,
+    timeout: int | None = None,
+    cancel_event: threading.Event | None = None,
     **kwargs: Any,
 ) -> tuple[int, str]:
     """在podman容器中运行命令并返回执行结果.
@@ -86,6 +101,8 @@ def run_podman(
         mounts: 文件挂载列表
         workdir: 命令运行的工作目录
         user: 容器内的用户身份。默认使用容器 root, 由 rootless Podman 映射到 service 所属宿主机用户
+        timeout: 可选超时时间 (秒); 超时后会终止并清理容器并抛出 ContainerCommandTimeoutError
+        cancel_event: 可选取消事件; 置位后会立即终止并清理容器
         **kwargs: 其他容器参数, 如环境变量、端口映射等
 
     Returns:
@@ -94,6 +111,7 @@ def run_podman(
             - 输出日志: 命令的标准输出和错误输出
 
     Raises:
+        ContainerCommandTimeoutError: 命令超过指定超时时间并被终止时抛出
         podman.errors.ContainerError: 容器运行失败时抛出
         podman.errors.ImageNotFound: 镜像不存在且拉取失败时抛出
         AssertionError: Podman客户端连接失败时抛出
@@ -104,12 +122,15 @@ def run_podman(
 
         _check_runtime_mode()
         _check_image(client, image_cfg)
+        if cancel_event is not None and cancel_event.is_set():
+            return -1, ''
 
         if user is not None:
             kwargs['user'] = user
 
+        container: Container | None = None
         try:
-            container = client.containers.run(
+            run_result = client.containers.run(
                 image_cfg.get_image(),
                 command,
                 mounts=mounts,
@@ -120,15 +141,38 @@ def run_podman(
                 devices=_get_gpu_devices(),
                 **kwargs,
             )
-            status_code = container.wait()
-            log = b''.join(container.logs())
-            try:
-                return status_code, log.decode('utf-8').rstrip()
-            except UnicodeDecodeError as e:
-                return status_code, f'Output decode error. {e}'
+            if not isinstance(run_result, Container):
+                raise TypeError
+            container = run_result
+            if timeout is None and cancel_event is None:
+                status_code = container.wait()
+            else:
+                deadline = time.monotonic() + timeout if timeout is not None else None
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        with suppress(APIError):
+                            container.kill()
+                        return -1, _read_container_logs(container)
+                    container.reload()
+                    if container.status in {'exited', 'stopped', 'dead'}:
+                        status_code = container.wait()
+                        break
+                    remaining = deadline - time.monotonic() if deadline is not None else None
+                    if timeout is not None and remaining is not None and remaining <= 0:
+                        with suppress(APIError):
+                            container.kill()
+                        partial_output = _read_container_logs(container)
+                        raise ContainerCommandTimeoutError(timeout=timeout, output=partial_output)
+                    sleep_for = min(0.25, remaining) if remaining is not None else 0.25
+                    if cancel_event is not None:
+                        cancel_event.wait(sleep_for)
+                    else:
+                        time.sleep(sleep_for)
+            return status_code, _read_container_logs(container)
         finally:
             if container:
-                container.remove()
+                with suppress(APIError):
+                    container.remove(force=True)
 
 
 def run_podman_background(
@@ -140,7 +184,7 @@ def run_podman_background(
     *,
     user: str | None = CONTAINER_ROOT_USER,
     **kwargs: Any,
-) -> Generator[dict[str, Any] | None, None, None]:
+) -> Generator[dict[str, Any] | None]:
     """后台运行podman容器, 并实时返回容器资源占用信息.
 
     在容器内运行长耗时任务, 定期采样并返回容器的资源使用情况,
@@ -167,13 +211,13 @@ def run_podman_background(
 
         _check_runtime_mode()
         _check_image(client, image_cfg)
-        container = None
+        container: Container | None = None
 
         if user is not None:
             kwargs['user'] = user
 
         try:
-            container = client.containers.run(
+            run_result = client.containers.run(
                 image_cfg.get_image(),
                 command,
                 mounts=mounts,
@@ -184,6 +228,9 @@ def run_podman_background(
                 devices=_get_gpu_devices(),
                 **kwargs,
             )
+            if not isinstance(run_result, Container):
+                raise TypeError
+            container = run_result
 
             container_info = container.inspect()
             start_time = datetime.datetime.fromisoformat(container_info['State']['StartedAt'])
@@ -199,7 +246,7 @@ def run_podman_background(
                 except APIError:
                     yield None
                 else:
-                    yield calculate_podman_stats(stat, start_time, pid)
+                    yield calculate_podman_stats(stat, start_time, pid) if isinstance(stat, dict) else None
                 time.sleep(interval)
             exit_code = container.wait()
             if exit_code != 0:
@@ -283,15 +330,22 @@ def run_podman_by_id(
             raise RuntimeError
 
         container = client.containers.get(container_id)
-        code, result = container.exec_run(['/bin/sh', '-c', command], tty=False, stream=False, workdir=workdir)
-        if isinstance(result, bytes):
+        exec_kwargs: dict[str, Any] = {'tty': False, 'stream': False}
+        if workdir is not None:
+            exec_kwargs['workdir'] = workdir
+        code, raw_result = container.exec_run(['/bin/sh', '-c', command], **exec_kwargs)
+        if isinstance(raw_result, bytes):
             try:
-                result = result.decode()
+                result = raw_result.decode()
             except UnicodeDecodeError as e:
                 result = f'{e}'
+        elif isinstance(raw_result, str):
+            result = raw_result
+        else:
+            result = str(raw_result)
 
         result = _strip_ansi_escape_sequences(result.strip())
-        return code, result
+        return (code if code is not None else -1), result
 
 
 def remove_container(container_id: str) -> None:

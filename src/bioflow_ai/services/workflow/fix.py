@@ -1,11 +1,12 @@
 """Prepare the current template and optional diagnosis for a workflow-fixer run."""
 
+import json
 import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.workflow as workflow_crud
@@ -32,6 +33,7 @@ class WorkflowFixPreparation(BaseModel):
     diagnosis_run_uid: uuid.UUID | None
     workflow_uid: uuid.UUID
     node_id_mapping: dict[str, str]
+    source_subgraph_path: list[str] = Field(default_factory=list)
 
 
 def prepare_workflow_fix(
@@ -90,9 +92,7 @@ def prepare_workflow_fix(
     )
     draft = loaded.draft
     state: dict[str, Any] = {
-        'source_run_uid': str(source_run.uid),
         'target_workflow_uid': str(workflow.uid),
-        'source_subgraph_path': source_subgraph_path,
         'original_workflow': workflow.workflow.model_dump(mode='json'),
         'original_node_id_mapping': loaded.node_id_mapping,
         'subgraph_stack': [],
@@ -109,13 +109,36 @@ def prepare_workflow_fix(
         'update_path': None,
         'updated': False,
     }
-    if diagnosis_run_uid is not None:
-        state['diagnosis_run_uid'] = str(diagnosis_run_uid)
-        state['diagnosis_report'] = diagnosis_report
     return WorkflowFixPreparation(
         state=state,
         diagnosis_report=diagnosis_report,
         diagnosis_run_uid=diagnosis_run_uid,
         workflow_uid=workflow.uid,
         node_id_mapping=loaded.node_id_mapping,
+        source_subgraph_path=source_subgraph_path,
+    )
+
+
+def format_fixer_node_reference(attached_node: dict[str, Any], node_id_mapping: dict[str, str]) -> str:
+    """Format an attached workflow node reference with editing-panel ID mapping for workflow-fixer."""
+    node_id = str(attached_node['node_id'])
+    subgraph_path = [str(part) for part in (attached_node.get('subgraph_path') or [])]
+    payload: dict[str, Any] = {
+        'node_id': node_id,
+        'subgraph_path': subgraph_path,
+        'name': attached_node.get('name'),
+        'node_type': attached_node.get('node_type'),
+    }
+    if not subgraph_path:
+        mapped = node_id_mapping.get(node_id)
+        if mapped is not None and mapped != node_id:
+            payload['panel_node_id'] = mapped
+    else:
+        mapped_root = node_id_mapping.get(subgraph_path[0])
+        if mapped_root is not None and mapped_root != subgraph_path[0]:
+            payload['panel_subgraph_path'] = [mapped_root, *subgraph_path[1:]]
+    reference = json.dumps(payload, ensure_ascii=False)
+    return (
+        f'<current_node_reference>\n{reference}\n</current_node_reference>\n'
+        'Use panel_node_id or panel_subgraph_path (when provided) to locate the attached node on the current editing panel.'
     )

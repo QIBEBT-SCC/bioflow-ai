@@ -1,6 +1,6 @@
 import asyncio
+import threading
 import uuid
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +9,6 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from loguru import logger
-from redis.asyncio import Redis
 from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.agent as agent_crud
@@ -20,12 +19,14 @@ from bioflow_ai.llm.context import CreateToolContext, ProjectContext, WorkflowAs
 from bioflow_ai.models.agent import AgentRun
 from bioflow_ai.models.workflow import WorkflowRun
 from bioflow_ai.runtime.celery_app import celery_app
+from bioflow_ai.runtime.worker_loop import run_in_worker_loop
 from bioflow_ai.schemas.agent import TERMINAL_AGENT_RUN_STATUSES, AgentEventType, AgentName, AgentRunStatus
 from bioflow_ai.schemas.notification import NotificationEventType
 from bioflow_ai.services.agents import sessions as agent_service
 from bioflow_ai.services.agents.execution import AGENTS, execute_agent_graph
 from bioflow_ai.services.agents.messages import load_langchain_messages, wrap_request
 from bioflow_ai.services.agents.progress import ProgressScopes, result_payload
+from bioflow_ai.services.agents.router import RoutingContext, prepare_routing_context, resolve_route_decision
 from bioflow_ai.services.agents.sessions import WORKFLOW_INPUT_RUN_KEY
 from bioflow_ai.services.agents.workflow_assistant import prepare_workflow_assistant_input
 from bioflow_ai.services.agents.workflow_builder import prepare_workflow_builder_input
@@ -36,7 +37,6 @@ from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
 from bioflow_ai.utils.system import utc_now
 
 HEARTBEAT_INTERVAL_SECONDS = 10
-AGENT_EVENT_CHANNEL_PREFIX = 'bioflow:agent-run:'
 MISSING_WORKFLOW_RUN_TARGET_ERROR = 'Workflow assistant or fix target is missing.'
 MISSING_WORKFLOW_RUN_SOURCE_ERROR = 'Workflow assistant or fix source run no longer exists.'
 RUN_NOTIFICATIONS = {
@@ -68,15 +68,7 @@ def _message_text(message: BaseMessage | None) -> str:
     return ''.join(texts)
 
 
-async def _publish_wakeup(redis: Redis, run_uid: uuid.UUID) -> None:
-    try:
-        await redis.publish(f'{AGENT_EVENT_CHANNEL_PREFIX}{run_uid}', str(utc_now().timestamp()))
-    except Exception:
-        logger.warning('Unable to publish agent event wakeup for {}; SSE will use polling fallback.', run_uid)
-
-
-async def _append_event(
-    redis: Redis,
+def _append_event_sync(
     run_uid: uuid.UUID,
     event_type: AgentEventType,
     payload: dict[str, Any],
@@ -86,11 +78,17 @@ async def _append_event(
         if run is None:
             return
         agent_service.append_event(session, run, event_type, payload)
-    await _publish_wakeup(redis, run_uid)
+
+
+async def _append_event(
+    run_uid: uuid.UUID,
+    event_type: AgentEventType,
+    payload: dict[str, Any],
+) -> None:
+    await asyncio.to_thread(_append_event_sync, run_uid, event_type, payload)
 
 
 async def _transition(
-    redis: Redis,
     run_uid: uuid.UUID,
     status: AgentRunStatus,
     event_type: AgentEventType,
@@ -113,7 +111,7 @@ async def _transition(
             kwargs = {}
         try:
             updated = agent_service.transition_run(session, run, status, event_type=event_type, **kwargs)
-        except agent_service.AgentRunTransitionError:
+        except agent_service.AgentServiceError:
             session.refresh(run)
             if AgentRunStatus(run.status) in TERMINAL_AGENT_RUN_STATUSES:
                 return None
@@ -134,7 +132,6 @@ async def _transition(
         kwargs.get('error_message')
         or (kwargs.get('payload', {}).get('value') if status == AgentRunStatus.WAITING_INPUT else ''),
     )
-    await _publish_wakeup(redis, run_uid)
     if notification is not None:
         await _notify_run_finished(updated, notification, subject)
     return updated
@@ -161,22 +158,27 @@ async def _notify_run_finished(run: AgentRun, event_type: NotificationEventType,
     await notify(event_type, source=f'agent.{run.agent_name}', title=title, fields=fields, note=note)
 
 
-async def _heartbeat(run_uid: uuid.UUID, agent_task: asyncio.Task[Any]) -> None:
-    while not agent_task.done():
-        await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
-        with Session(engine) as session:
-            run = agent_crud.get_run(session, run_uid)
-            if run is None or not agent_service.update_heartbeat(session, run):
-                agent_task.cancel()
-                return
+def _heartbeat_until_stopped(
+    run_uid: uuid.UUID,
+    stop: threading.Event,
+    loop: asyncio.AbstractEventLoop,
+    agent_task: asyncio.Task[Any],
+) -> None:
+    while not stop.wait(HEARTBEAT_INTERVAL_SECONDS):
+        try:
+            with Session(engine) as session:
+                run = agent_crud.get_run(session, run_uid)
+                alive = run is not None and agent_service.update_heartbeat(session, run)
+        except Exception:
+            logger.exception(f'Failed to heartbeat agent run {run_uid}')
+            continue
+        if not alive:
+            loop.call_soon_threadsafe(agent_task.cancel)
+            return
 
 
 async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
     execution_log = AgentRunLogger('agent', str(run_uid))
-    redis = Redis.from_url(
-        get_settings().persistent.cache.API_CACHE.unicode_string(),
-        decode_responses=True,
-    )
     try:
         with Session(engine) as session:
             run = agent_crud.get_run(session, run_uid)
@@ -198,23 +200,88 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             source_run_base_dir: str | None = None
             source_workflow_uid: uuid.UUID | None = None
             source_generation: int | None = None
-            if agent_name in {AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER}:
+            routing_ctx: RoutingContext | None = None
+            if agent_name in {AgentName.AUTO, AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER}:
                 target = agent_crud.get_run_target(session, run.uid)
+                source_run: WorkflowRun | None = None
                 if target is None:
-                    raise ValueError(MISSING_WORKFLOW_RUN_TARGET_ERROR)  # noqa: TRY301
-                source_run = session.get(WorkflowRun, target.source_run_uid)
-                if source_run is None:
-                    raise ValueError(MISSING_WORKFLOW_RUN_SOURCE_ERROR)  # noqa: TRY301
-                source_run_uid = source_run.uid
-                source_run_base_dir = source_run.base_dir
-                source_workflow_uid = source_run.workflow_uid
-                source_generation = source_run.generation
-                attached_node = current_message.additional_kwargs.get('workflow_node')
-                if attached_node is not None and attached_node['generation'] != source_generation:
-                    raise ValueError(agent_service.NODE_STALE_ERROR)  # noqa: TRY301
+                    if agent_name != AgentName.AUTO:
+                        raise ValueError(MISSING_WORKFLOW_RUN_TARGET_ERROR)  # noqa: TRY301
+                else:
+                    source_run = session.get(WorkflowRun, target.source_run_uid)
+                    if source_run is None:
+                        raise ValueError(MISSING_WORKFLOW_RUN_SOURCE_ERROR)  # noqa: TRY301
+                    source_run_uid = source_run.uid
+                    source_run_base_dir = source_run.base_dir
+                    source_workflow_uid = source_run.workflow_uid
+                    source_generation = source_run.generation
+                    attached_node = current_message.additional_kwargs.get('workflow_node')
+                    if attached_node is not None and attached_node['generation'] != source_generation:
+                        raise ValueError(agent_service.NODE_STALE_ERROR)  # noqa: TRY301
+                if agent_name == AgentName.AUTO:
+                    if project_id is None:
+                        error_message = f'{agent_name.value} requires a project.'
+                        raise ValueError(error_message)  # noqa: TRY301
+                    auto_project_path = Path(get_settings().persistent.storage.STORAGE_PATH) / 'proj' / str(project_id)
+                    routing_ctx = prepare_routing_context(
+                        session,
+                        run=run,
+                        current_message=current_message,
+                        project_root=auto_project_path,
+                        source_run=source_run,
+                        language=language,
+                    )
+
+        if routing_ctx is not None:
+            decision = await resolve_route_decision(routing_ctx)
+            if decision.direct_reply is not None:
+                started = await _transition(
+                    run_uid,
+                    AgentRunStatus.RUNNING,
+                    AgentEventType.STARTED,
+                    payload={'agent_name': AgentName.AUTO.value},
+                    result_payload=None,
+                )
+                if started is None or started.status != AgentRunStatus.RUNNING.value:
+                    return
+                with Session(engine) as session:
+                    run = agent_crud.get_run(session, run_uid)
+                    if run is None:
+                        return
+                    agent_service.add_assistant_message(session, run, decision.direct_reply)
+                await _transition(
+                    run_uid,
+                    AgentRunStatus.COMPLETED,
+                    AgentEventType.COMPLETED,
+                    payload={'message': decision.direct_reply, 'result': {'routed_reply': True}},
+                    result_payload={'routed_reply': True},
+                )
+                return
+            if decision.target_agent is None:
+                error_message = 'Router returned neither a target agent nor a direct reply.'
+                raise ValueError(error_message)  # noqa: TRY301
+            with Session(engine) as session:
+                run = agent_crud.get_run(session, run_uid)
+                if run is None:
+                    return
+                assigned = agent_service.assign_routed_agent(session, run, decision.target_agent)
+                if assigned is None:
+                    return
+                session_uid_str = str(assigned.session_uid)
+            agent_name = decision.target_agent
+            execution_log = AgentRunLogger(
+                agent_name.value,
+                str(run_uid),
+                session_id=session_uid_str,
+                thread_id=checkpoint_thread_id,
+            )
+
+        if agent_name == AgentName.AUTO:
+            error_message = 'Agent run must be resolved to a concrete agent before graph execution.'
+            raise ValueError(error_message)  # noqa: TRY301
+        route_task = agent_name.value
 
         started = await _transition(
-            redis,
             run_uid,
             AgentRunStatus.RUNNING,
             AgentEventType.STARTED,
@@ -225,7 +292,7 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             return
 
         async with open_checkpointer() as checkpoint:
-            spec = AGENTS[agent_name.value]
+            spec = AGENTS[route_task]
             graph = spec.factory(checkpoint)
             config = RunnableConfig(
                 configurable={
@@ -352,8 +419,8 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                                 )
                             )
                             fix_messages = [*history[:-1], diagnosis_message, current_message]
-                        if prepared.state.get('source_subgraph_path'):
-                            source_path = prepared.state['source_subgraph_path']
+                        if prepared.source_subgraph_path:
+                            source_path = prepared.source_subgraph_path
                             root_id = prepared.node_id_mapping.get(source_path[0], source_path[0])
                             fix_messages = [
                                 *fix_messages[:-1],
@@ -365,6 +432,16 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                                         'Enter this subgraph path to repair its source definition; do not copy '
                                         'bound paths from the child run into the template.\n'
                                         '</source_subgraph_path>'
+                                    )
+                                ),
+                                current_message,
+                            ]
+                        if attached_node := current_message.additional_kwargs.get('workflow_node'):
+                            fix_messages = [
+                                *[message for message in fix_messages if message is not current_message],
+                                HumanMessage(
+                                    content=workflow_fix_service.format_fixer_node_reference(
+                                        attached_node, prepared.node_id_mapping
                                     )
                                 ),
                                 current_message,
@@ -388,10 +465,9 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
 
             async def on_progress(payload: object, namespace: tuple[str, ...]) -> None:
                 if (usage := scopes.usage(payload, namespace)) is not None:
-                    await _append_event(redis, run_uid, AgentEventType.USAGE, usage)
+                    await _append_event(run_uid, AgentEventType.USAGE, usage)
                     return
                 await _append_event(
-                    redis,
                     run_uid,
                     AgentEventType.PROGRESS,
                     scopes.progress(payload, namespace),
@@ -401,21 +477,26 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                 execute_agent_graph(graph, agent_input, config, context, on_progress, execution_log=execution_log),
                 name=f'agent-run-{run_uid}',
             )
-            heartbeat = asyncio.create_task(_heartbeat(run_uid, consumer), name=f'agent-heartbeat-{run_uid}')
+            stop_heartbeat = threading.Event()
+            heartbeat = threading.Thread(
+                target=_heartbeat_until_stopped,
+                args=(run_uid, stop_heartbeat, asyncio.get_running_loop(), consumer),
+                name=f'agent-heartbeat-{run_uid}',
+                daemon=True,
+            )
+            heartbeat.start()
             try:
                 execution = await consumer
             except asyncio.CancelledError:
-                await _transition(redis, run_uid, AgentRunStatus.CANCELLED, AgentEventType.CANCELLED)
+                await _transition(run_uid, AgentRunStatus.CANCELLED, AgentEventType.CANCELLED)
                 return
             finally:
-                heartbeat.cancel()
-                with suppress(asyncio.CancelledError):
-                    await heartbeat
+                stop_heartbeat.set()
+                heartbeat.join(timeout=2)
 
             if execution.interrupt is not None:
                 interrupt = execution.interrupt
                 await _transition(
-                    redis,
                     run_uid,
                     AgentRunStatus.WAITING_INPUT,
                     AgentEventType.INTERRUPTED,
@@ -437,12 +518,11 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                 agent_service.import_generated_workflows(session, run, execution.values)
                 if final_text:
                     agent_service.add_assistant_message(session, run, final_text)
-                result, changes = result_payload(run, execution.values)
+                result, changes = result_payload(run, execution.values, context)
 
             for change in changes:
-                await _append_event(redis, run_uid, AgentEventType.RESOURCE_CHANGED, change)
+                await _append_event(run_uid, AgentEventType.RESOURCE_CHANGED, change)
             await _transition(
-                redis,
                 run_uid,
                 AgentRunStatus.COMPLETED,
                 AgentEventType.COMPLETED,
@@ -452,7 +532,6 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
     except Exception as error:
         execution_log.status('execution_error', str(error), error=error)
         await _transition(
-            redis,
             run_uid,
             AgentRunStatus.FAILED,
             AgentEventType.FAILED,
@@ -460,11 +539,9 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             error_code=type(error).__name__,
             error_message=str(error),
         )
-    finally:
-        await redis.aclose()
 
 
 @celery_app.task(bind=True, acks_late=False, name='bioflow_ai.tasks.agent_run.execute_agent_run')
 def execute_agent_run_task(self: Task, run_uid: str, language: str | None = None) -> None:  # noqa: ARG001
     """Execute one durable web-agent run outside the HTTP request lifecycle."""
-    asyncio.run(_run_agent(uuid.UUID(run_uid), language))
+    run_in_worker_loop(_run_agent(uuid.UUID(run_uid), language))
