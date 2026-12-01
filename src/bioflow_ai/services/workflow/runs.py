@@ -6,7 +6,7 @@ import uuid
 import zipfile
 from collections import Counter
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -304,6 +304,7 @@ def _to_node_record(node: NodeRun, run: WorkflowRun, owner_username: str) -> Nod
         node_type=node.node_type,
         name=node.name,
         status=node.status,
+        reused=_is_reused(node),
         owner_id=run.owner_id,
         owner_username=owner_username,
         project_id=run.project_id,
@@ -389,10 +390,47 @@ def list_node_runs_for_run(session: Session, run: WorkflowRun) -> list[NodeRunRe
     return [_to_node_record(node, run, owner.username) for node in nodes]
 
 
+def _is_reused(node: NodeRun) -> bool:
+    return bool((node.prepared_data or {}).get('reused'))
+
+
+def _as_utc_timestamp(value: datetime) -> float:
+    return (value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)).timestamp()
+
+
+def _reused_duration_seconds(nodes: Sequence[NodeRun]) -> float:
+    intervals: list[tuple[float, float]] = []
+    for node in nodes:
+        if not _is_reused(node) or node.start_time is None or node.end_time is None:
+            continue
+        start_ts = _as_utc_timestamp(node.start_time)
+        end_ts = _as_utc_timestamp(node.end_time)
+        if end_ts > start_ts:
+            intervals.append((start_ts, end_ts))
+
+    if not intervals:
+        return 0.0
+
+    intervals.sort()
+    total = 0.0
+    merged_start, merged_end = intervals[0]
+    for start_ts, end_ts in intervals[1:]:
+        if start_ts <= merged_end:
+            merged_end = max(merged_end, end_ts)
+        else:
+            total += merged_end - merged_start
+            merged_start, merged_end = start_ts, end_ts
+    total += merged_end - merged_start
+    return round(total, 3)
+
+
 def _node_statistics(nodes: list[NodeRun]) -> NodeRunStatistics:
     counts = dict.fromkeys(NodeRunStatus, 0)
+    reused_count = 0
     for node in nodes:
         counts[node.status] += 1
+        if _is_reused(node):
+            reused_count += 1
     return NodeRunStatistics(
         total=len(nodes),
         pending=counts[NodeRunStatus.PENDING],
@@ -402,6 +440,7 @@ def _node_statistics(nodes: list[NodeRun]) -> NodeRunStatistics:
         succeeded=counts[NodeRunStatus.SUCCEEDED],
         failed=counts[NodeRunStatus.FAILED],
         blocked=counts[NodeRunStatus.BLOCKED],
+        reused=reused_count,
     )
 
 
@@ -494,7 +533,7 @@ def _to_public(
                 uid=node.uid,
                 run_uid=run.uid,
                 status=node.status,
-                reused=bool((node.prepared_data or {}).get('reused')),
+                reused=_is_reused(node),
                 create_time=node.create_time,
                 start_time=node.start_time,
                 end_time=node.end_time,
@@ -513,6 +552,7 @@ def _to_public(
         edges=run.workflow.edges,
         interface=run.workflow.interface,
         node_statistics=_node_statistics(nodes),
+        reused_duration_seconds=_reused_duration_seconds(nodes),
     )
 
 
