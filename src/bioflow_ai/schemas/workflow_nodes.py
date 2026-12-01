@@ -49,20 +49,7 @@ class ArtifactMarkSchema(BaseModel):
 
 
 class SampleMarkCollectionSchema(BaseModel):
-    mark_names: list[str] = Field(min_length=1)
-
-    @field_validator('mark_names')
-    @classmethod
-    def validate_mark_names(cls, mark_names: list[str]) -> list[str]:
-        """Normalize duplicate mark names and reject invalid names."""
-        normalized = list(dict.fromkeys(mark_names))
-        invalid = [
-            name for name in normalized if len(name) > MARK_NAME_MAX_LENGTH or MARK_NAME_PATTERN.fullmatch(name) is None
-        ]
-        if invalid:
-            msg = f'invalid mark names: {invalid}'
-            raise ValueError(msg)
-        return normalized
+    mark_name: str = Field(min_length=1, max_length=MARK_NAME_MAX_LENGTH, pattern=MARK_NAME_PATTERN.pattern)
 
 
 class SelectFileInFolderSchema(BaseModel):
@@ -225,7 +212,7 @@ PROCESSORS: dict[str, NodeSchema] = {
     },
     'sample_mark': {
         'name': 'Sample Mark',
-        'description': 'Registers one output for the current sample immediately when this node succeeds. Use only in sample-level workflows. A later workflow for the same sample loads it with `sample:<mark_name>`; project-level aggregation uses the `sample_mark_collection` resource.',
+        'description': 'Registers one output for the current sample immediately when this node succeeds and materializes it into the project collection directory (`collections/<mark_name>/<sample_name>/`). Use only in sample-level workflows. A later workflow for the same sample loads it with `sample:<mark_name>`; project-level aggregation uses the `sample_mark_collection` resource.',
         'args': ArtifactMarkSchema,
         'input_handles': [Handle(name='file', description='Current sample file or directory to register')],
         'output_handles': [],
@@ -325,24 +312,20 @@ RESOURCES: dict[str, NodeSchema] = {
     },
     'sample_mark_collection': {
         'name': 'Sample Mark Collection',
-        'description': 'Collects files saved by `sample_mark` from every project sample that currently has the requested marks; samples without them are skipped. It returns a JSON file that lists the collected files and a read-only folder input for Docker tools. If the next tool needs both a generated manifest and the collected files, use the `adapt-sample-mark-collections` skill.',
+        'description': (
+            'Returns the materialized project collection folder for a single `mark_name`. '
+            'The directory layout is `<folder_path>/<sample_name>/<file_or_dir_contents>`, containing one '
+            'subdirectory per sample that currently has this mark. Works as a normal folder input for Docker tools, '
+            'CODE nodes (via `bind_param`), `select_file_in_folder`, and `collect_file_collection`.'
+        ),
         'args': SampleMarkCollectionSchema,
         'input_handles': [],
         'output_handles': [
             Handle(
-                name='mount_collection',
+                name='folder_path',
                 description=(
-                    'Special read-only folder containing the collected files. Each file is located at the relative '
-                    'path stored in its JSON entry `mount_name`. Connect this output directly to a Docker tool folder '
-                    'input; do not connect it to CODE or file processors'
-                ),
-            ),
-            Handle(
-                name='collection_manifest',
-                description=(
-                    'JSON file listing the collected items. Each entry includes `sample_name`, `mark_name`, '
-                    '`mount_name`, `source_path`, and `kind`. Python CODE should use `mount_name` when writing paths '
-                    'for the next tool and must not try to open or copy `source_path`'
+                    'Directory containing one subfolder per marked sample (<sample_name>/<file_or_contents>). '
+                    'Can connect directly to Tool, CODE (via bind_param), or folder processor nodes.'
                 ),
             ),
         ],

@@ -12,6 +12,11 @@ from bioflow_ai.models.resource import Sample, SampleFiles
 from bioflow_ai.models.workflow import Workflow
 from bioflow_ai.schemas.resource import SampleBatchImportResult, SampleUpdate
 from bioflow_ai.services._transaction import committing
+from bioflow_ai.services.resource.collections import (
+    remove_sample_collection_entries,
+    remove_sample_collection_entry,
+    rename_sample_collection_entries,
+)
 from bioflow_ai.utils.identifiers import UUIDLike, as_uuid
 from bioflow_ai.utils.system import get_file_size
 
@@ -88,11 +93,15 @@ def update_sample(session: Session, sample_uid: UUIDLike, data: SampleUpdate) ->
     sample = sample_crud.get(session, sample_uid)
     if sample is None:
         raise SampleNotFoundError
+    project_id = sample.project_id
+    old_name = sample.sample_name
     with committing(session):
         updated = sample_crud.update(session, sample_uid, data)
-        _update_project_time(session, sample.project_id)
+        _update_project_time(session, project_id)
     if updated is None:
         raise SampleNotFoundError
+    if updated.sample_name != old_name:
+        rename_sample_collection_entries(project_id, old_name, updated.sample_name, sample_uid=updated.uid)
     return updated
 
 
@@ -102,9 +111,15 @@ def delete_sample(session: Session, sample_uid: UUIDLike) -> None:
     if sample is None:
         raise SampleNotFoundError
     project_id = sample.project_id
+    removed_collections = [
+        (project_id, sample_file.tag, sample.sample_name, sample.uid)
+        for sample_file in sample.sample_files
+        if sample_file.is_dynamic
+    ]
     with committing(session):
         sample_crud.delete(session, sample_uid)
         _update_project_time(session, project_id)
+    remove_sample_collection_entries(removed_collections)
 
 
 def add_file(session: Session, sample_file: SampleFiles) -> SampleFiles:
@@ -199,10 +214,14 @@ def delete_file(session: Session, file_uid: UUIDLike) -> None:
     if sample_file is None:
         raise SampleFileNotFoundError
     sample = sample_crud.get(session, sample_file.sample_uid)
+    is_dynamic = sample_file.is_dynamic
+    tag = sample_file.tag
     with committing(session):
         sample_crud.delete_file(session, file_uid)
         if sample is not None:
             _update_project_time(session, sample.project_id)
+    if is_dynamic and sample is not None:
+        remove_sample_collection_entry(sample.project_id, tag, sample.sample_name, sample_uid=sample.uid)
 
 
 def delete_file_by_name_tag(session: Session, project_id: int, sample_name: str, tag: str) -> bool:
@@ -210,9 +229,13 @@ def delete_file_by_name_tag(session: Session, project_id: int, sample_name: str,
     sample_file = sample_crud.get_file_by_name_tag(session, project_id, sample_name, tag)
     if sample_file is None:
         return False
+    is_dynamic = sample_file.is_dynamic
+    sample_uid = sample_file.sample_uid
     with committing(session):
         sample_crud.delete_file(session, sample_file.uid)
         _update_project_time(session, project_id)
+    if is_dynamic:
+        remove_sample_collection_entry(project_id, tag, sample_name, sample_uid=sample_uid)
     return True
 
 

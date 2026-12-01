@@ -81,7 +81,7 @@ Common examples:
 
 This processor collects directories already present in the same workflow run. For a genuine project-level aggregation
 over outputs registered by separate sample runs, use the `sample_mark_collection` resource instead and connect its
-`mount_collection` output directly to the aggregation tool.
+`folder_path` output directly to the aggregation tool or CODE node.
 
 ## Important Notes
 

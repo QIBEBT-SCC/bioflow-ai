@@ -38,6 +38,7 @@ from bioflow_ai.schemas.workflow_run import (
     WorkflowRunStatistics,
 )
 from bioflow_ai.services._transaction import committing
+from bioflow_ai.services.resource.collections import remove_sample_collection_entries
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
 from bioflow_ai.services.workflow.compiler import compile_run
 from bioflow_ai.services.workflow.subgraphs import flatten_workflow, inject_run_data
@@ -166,12 +167,13 @@ def _create_or_rerun_project_run(
                 exclude_keywords=compile_result.reused_project_marks,
             )
         else:
-            sample_crud.delete_dynamic_files_for_workflow(
+            removed = sample_crud.delete_dynamic_files_for_workflow(
                 session,
                 sample_uid=sample.uid,
                 workflow_uid=workflow.uid,
                 exclude_tags=compile_result.reused_sample_marks,
             )
+            remove_sample_collection_entries(removed)
         _cleanup_stale_outputs(existing.base_dir, compile_result.stale_dirs, compile_result.stale_files)
         return existing
 
@@ -199,11 +201,12 @@ def _create_or_rerun_project_run(
             workflow_uid=workflow.uid,
         )
     else:
-        sample_crud.delete_dynamic_files_for_workflow(
+        removed = sample_crud.delete_dynamic_files_for_workflow(
             session,
             sample_uid=sample.uid,
             workflow_uid=workflow.uid,
         )
+        remove_sample_collection_entries(removed)
     compile_run(session, run, sample_name=sample_name)
     return run
 
@@ -271,7 +274,8 @@ def reset_project_workflow_runs(session: Session, project_id: int, workflow_uid:
             raise WorkflowRunConflictError(message)
 
         project_file_mapping_crud.delete_dynamic_for_workflow(session, project_id=project_id, workflow_uid=workflow_uid)
-        sample_crud.delete_dynamic_files_by_producer(session, workflow_uid, project_id=project_id)
+        removed = sample_crud.delete_dynamic_files_by_producer(session, workflow_uid, project_id=project_id)
+        remove_sample_collection_entries(removed)
         run_crud.delete_for_workflow(session, project_id, workflow_uid)
         # Keep the records available for retry if output cleanup fails.
         _delete_project_workflow_outputs(project_id, workflow_uid)

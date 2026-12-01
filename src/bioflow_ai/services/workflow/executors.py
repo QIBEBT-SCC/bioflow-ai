@@ -249,17 +249,14 @@ def prepare_node(
         )
 
     if node_type == 'resource_sample_mark_collection':
-        output_dir = _output_dir(context, dir_index, 'sample_mark_collection')
         return PreparedExecutor(
             kwargs={
                 'project_id': context.run.project_id,
                 'sample_uid': str(context.run.sample_uid) if context.run.sample_uid else None,
-                'mark_names': data.get('mark_names', []),
-                'output_dir': output_dir,
+                'mark_name': str(data.get('mark_name', '')).strip(),
             },
             name='sample_mark_collection',
             track_progress=False,
-            base_dir=output_dir,
         )
 
     if node_type == 'collect_mount_dirs':

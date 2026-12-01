@@ -225,31 +225,52 @@ def delete_dynamic_files_for_workflow(
     sample_uid: UUIDLike,
     workflow_uid: uuid.UUID,
     exclude_tags: Collection[str] = (),
-) -> None:
-    """Stage deletion of dynamic sample files owned by a workflow."""
-    statement = sa_delete(SampleFiles).where(
-        SampleFiles.sample_uid == as_uuid(sample_uid),
+) -> list[tuple[int, str, str, uuid.UUID]]:
+    """Stage deletion of dynamic sample files owned by a workflow and return removed collection keys."""
+    parsed_sample_uid = as_uuid(sample_uid)
+    filters = [
+        SampleFiles.sample_uid == parsed_sample_uid,
         SampleFiles.is_dynamic.is_(True),
         SampleFiles.producer_workflow_uid == workflow_uid,
-    )
+    ]
     if exclude_tags:
-        statement = statement.where(SampleFiles.tag.notin_(exclude_tags))
-    session.execute(statement)
+        filters.append(SampleFiles.tag.notin_(exclude_tags))
+
+    removed = [
+        (project_id, tag, sample_name, uid)
+        for project_id, tag, sample_name, uid in session.execute(
+            select(Sample.project_id, SampleFiles.tag, Sample.sample_name, Sample.uid)
+            .join(Sample, Sample.uid == SampleFiles.sample_uid)
+            .where(*filters)
+        )
+    ]
+    if removed:
+        session.execute(sa_delete(SampleFiles).where(*filters))
+    return removed
 
 
 def delete_dynamic_files_by_producer(
     session: Session, workflow_uid: uuid.UUID, *, project_id: int | None = None
-) -> None:
-    """Stage deletion of dynamic sample files registered by a workflow, optionally within a project."""
-    statement = sa_delete(SampleFiles).where(
+) -> list[tuple[int, str, str, uuid.UUID]]:
+    """Stage deletion of dynamic sample files registered by a workflow and return removed collection keys."""
+    filters = [
         SampleFiles.is_dynamic.is_(True),
         SampleFiles.producer_workflow_uid == workflow_uid,
-    )
+    ]
     if project_id is not None:
-        statement = statement.where(
-            SampleFiles.sample_uid.in_(select(Sample.uid).where(Sample.project_id == project_id))
+        filters.append(SampleFiles.sample_uid.in_(select(Sample.uid).where(Sample.project_id == project_id)))
+
+    removed = [
+        (row_project_id, tag, sample_name, uid)
+        for row_project_id, tag, sample_name, uid in session.execute(
+            select(Sample.project_id, SampleFiles.tag, Sample.sample_name, Sample.uid)
+            .join(Sample, Sample.uid == SampleFiles.sample_uid)
+            .where(*filters)
         )
-    session.execute(statement)
+    ]
+    if removed:
+        session.execute(sa_delete(SampleFiles).where(*filters))
+    return removed
 
 
 def get_dynamic_files_owned_elsewhere(
