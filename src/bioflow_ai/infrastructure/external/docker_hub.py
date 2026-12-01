@@ -1,7 +1,7 @@
-import json
 from functools import lru_cache
 
 import aiohttp
+import orjson
 import requests
 
 from bioflow_ai.core.config import get_settings
@@ -13,7 +13,7 @@ REQUEST_TIMEOUT = 30
 def get_access_token(user: str, secret: str) -> str:
     """Fetch a Docker Hub access token for the given credentials."""
     url = 'https://hub.docker.com/v2/auth/token'
-    payload = json.dumps({'identifier': user, 'secret': secret})
+    payload = orjson.dumps({'identifier': user, 'secret': secret})
     headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
 
     proxies = None

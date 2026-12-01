@@ -3,13 +3,14 @@
 # Stable machine-readable error codes are intentionally passed as string literals.
 # ruff: noqa: EM101, PLR2004
 
-import json
 import math
 import resource
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+import orjson
 
 MAX_BED_BYTES = 4 * 1024 * 1024
 MAX_BED_RECORDS = 50_000
@@ -304,22 +305,22 @@ def main() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_CPU, (2, 2))
     try:
-        result = {'ok': True, 'data': parse(json.loads(sys.stdin.buffer.read(MAX_RESPONSE_BYTES)))}
-        encoded = json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
+        result = {'ok': True, 'data': parse(orjson.loads(sys.stdin.buffer.read(MAX_RESPONSE_BYTES)))}
+        encoded = orjson.dumps(result)
         if len(encoded) > MAX_RESPONSE_BYTES:
-            encoded = json.dumps(
+            encoded = orjson.dumps(
                 {
                     'ok': False,
                     'code': 'too_large',
                     'message': 'Preview response exceeded 256 KiB.',
                 }
-            ).encode()
+            )
     except PreviewError as error:
-        encoded = json.dumps({'ok': False, 'code': error.code, 'message': str(error)}).encode()
+        encoded = orjson.dumps({'ok': False, 'code': error.code, 'message': str(error)})
     except (OSError, MemoryError, TypeError, ValueError) as error:
-        encoded = json.dumps(
+        encoded = orjson.dumps(
             {'ok': False, 'code': 'invalid', 'message': f'File preview failed: {type(error).__name__}.'}
-        ).encode()
+        )
     sys.stdout.buffer.write(encoded)
 
 

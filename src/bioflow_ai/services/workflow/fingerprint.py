@@ -2,7 +2,6 @@
 
 import contextlib
 import hashlib
-import json
 import re
 import uuid
 from collections import defaultdict
@@ -11,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import orjson
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -50,7 +50,7 @@ def parse_dir_index(dir_name: str) -> int | None:
 
 
 def _canonical_hash(payload: dict[str, Any]) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    encoded = orjson.dumps(payload, option=orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS)
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -555,7 +555,7 @@ def _verify_manifest_sources(manifest_path: Path) -> bool:
     if not manifest_path.is_file():
         return False
     try:
-        payload = json.loads(manifest_path.read_text(encoding='utf-8'))
+        payload = orjson.loads(manifest_path.read_bytes())
     except (OSError, ValueError):
         return False
     entries = payload.get('entries')

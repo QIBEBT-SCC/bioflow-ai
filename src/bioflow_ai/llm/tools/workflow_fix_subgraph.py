@@ -1,9 +1,9 @@
 """Edit an embedded subgraph with the existing workflow builder managers."""
 
-import json
 import uuid
 from typing import Any, Literal
 
+import orjson
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -107,15 +107,14 @@ def _load(runtime: ToolRuntime[WorkflowFixContext, WorkflowFixState], node_id: s
     }
     return _reply(
         runtime,
-        json.dumps(
+        orjson.dumps(
             {
                 'path': path,
                 'nodes': [item.id for item in loaded.draft.nodes],
                 'inputs': ports,
                 'outputs': frame['outputs'],
-            },
-            ensure_ascii=False,
-        ),
+            }
+        ).decode(),
         exist_nodes=Overwrite([virtual, *loaded.draft.nodes]),
         exist_edges=Overwrite([*loaded.draft.edges, *boundary_edges]),
         next_node_index=loaded.draft.next_node_index,
@@ -202,7 +201,7 @@ def fix_subgraph(
         return _reply(runtime, 'Subgraph edits discarded.', **_panel(frame), subgraph_stack=stack[:-1])
     if action == 'view_interface':
         ports = next(node.data['ports'] for node in runtime.state.get('exist_nodes', []) if node.id == INPUT_NODE_ID)
-        return _reply(runtime, json.dumps({'inputs': ports, 'outputs': frame['outputs']}, ensure_ascii=False))
+        return _reply(runtime, orjson.dumps({'inputs': ports, 'outputs': frame['outputs']}).decode())
     if action == 'set_output':
         outputs = [dict(item) for item in frame['outputs']]
         chosen = next((item for item in outputs if item['id'] == port_id), None)

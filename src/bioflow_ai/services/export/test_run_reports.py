@@ -1,12 +1,12 @@
 """Export a searchable tool-to-Markdown-test-run-report lookup table."""
 
 import csv
-import json
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import orjson
 from pydantic import BaseModel, ConfigDict
 
 from bioflow_ai.services.progress import ProgressIterator, with_progress
@@ -174,7 +174,7 @@ def _first_report_text(report: Any) -> str:
             return _report_text(report)
         except (TypeError, ValueError):
             pass
-    raw_report = json.dumps(report, ensure_ascii=False, indent=2)
+    raw_report = orjson.dumps(report, option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS).decode()
     return f'## Test Run Report\n\n**Raw first submission (invalid report structure)**\n\n```json\n{raw_report}\n```'
 
 

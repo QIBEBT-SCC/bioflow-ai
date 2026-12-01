@@ -1,8 +1,8 @@
 """Application services for reusable workflow CODE definitions."""
 
-import json
 from typing import TYPE_CHECKING, cast
 
+import orjson
 from langchain_core.documents import Document
 from sqlalchemy.orm import Session
 
@@ -140,6 +140,6 @@ async def generate_code_metadata(request: CodeMetadataRequest, user_id: int) -> 
         name='code_catalog_metadata_generator',
     )
     return await chain.ainvoke(
-        json.dumps(request.model_dump(mode='json'), ensure_ascii=False, indent=2),
+        orjson.dumps(request.model_dump(mode='json'), option=orjson.OPT_INDENT_2).decode(),
         context=BaseContext(user_id=user_id),
     )

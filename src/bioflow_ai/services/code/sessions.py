@@ -1,11 +1,11 @@
 """Atomic Redis state and replayable events for temporary CODE conversations."""
 
-import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
+import orjson
 from langchain_core.messages import HumanMessage, message_to_dict
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
@@ -70,7 +70,7 @@ class CodeSessionStore:
                     raw = await pipe.get(key)
                     if raw is None:
                         raise CodeSessionNotFoundError
-                    state = json.loads(raw)
+                    state = orjson.loads(raw)
                     if owner_id is not None and state['owner_id'] != owner_id:
                         raise CodeSessionNotFoundError
                     events = mutate(state)
@@ -84,17 +84,17 @@ class CodeSessionStore:
                         event_id = f'{state["event_seq"]}-0'
                         pipe.xadd(
                             self.event_key(session_id),
-                            {'type': event_type, 'data': json.dumps(data, ensure_ascii=False)},
+                            {'type': event_type, 'data': orjson.dumps(data).decode()},
                             id=event_id,
                             maxlen=10_000,
                         )
                     state['last_event_id'] = f'{state["event_seq"]}-0'
                     ttl = 60 if state['status'] == 'closed' else self.config.SESSION_TTL_SECONDS
                     if refresh_ttl:
-                        pipe.set(key, json.dumps(state, ensure_ascii=False), ex=ttl)
+                        pipe.set(key, orjson.dumps(state).decode(), ex=ttl)
                         pipe.expire(self.event_key(session_id), ttl)
                     else:
-                        pipe.set(key, json.dumps(state, ensure_ascii=False), keepttl=True)
+                        pipe.set(key, orjson.dumps(state).decode(), keepttl=True)
                     await pipe.execute()
                 except WatchError:
                     continue
@@ -122,7 +122,9 @@ class CodeSessionStore:
             'last_event_id': '0-0',
             'worker_at': None,
         }
-        await self.redis.set(self.key(session_id), json.dumps(state), ex=self.config.SESSION_TTL_SECONDS, nx=True)
+        await self.redis.set(
+            self.key(session_id), orjson.dumps(state).decode(), ex=self.config.SESSION_TTL_SECONDS, nx=True
+        )
         return await self._change(session_id, lambda _state: [('session.ready', {})])
 
     @staticmethod
@@ -354,6 +356,6 @@ class CodeSessionStore:
             for _stream, events in rows:
                 for event_id, fields in events:
                     cursor = str(event_id)
-                    yield CodeAgentEvent(id=cursor, type=fields['type'], data=json.loads(fields['data']))
+                    yield CodeAgentEvent(id=cursor, type=fields['type'], data=orjson.loads(fields['data']))
                     if fields['type'] == 'session.closed':
                         return

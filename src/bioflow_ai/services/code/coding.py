@@ -2,7 +2,6 @@
 
 import difflib
 import hashlib
-import json
 import tomllib
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -11,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Protocol, cast
 
+import orjson
 import tomli_w
 from langchain_core.messages import BaseMessage, HumanMessage
 from pydantic import BaseModel, ConfigDict
@@ -130,9 +130,7 @@ def build_code_inputs(
 
 def baseline_hash(node_type: CodeNodeType, source: str, dependencies: list[str]) -> str:
     """Fingerprint the exact source and dependency order reviewed by the editor."""
-    payload = (
-        node_type.value + '\0' + source + '\0' + json.dumps(dependencies, ensure_ascii=False, separators=(',', ':'))
-    )
+    payload = node_type.value + '\0' + source + '\0' + orjson.dumps(dependencies).decode()
     return hashlib.sha256(payload.encode()).hexdigest()
 
 

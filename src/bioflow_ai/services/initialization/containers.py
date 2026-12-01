@@ -1,4 +1,3 @@
-import json
 import shutil
 import subprocess
 import time
@@ -6,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import orjson
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -90,8 +90,8 @@ def inspect_docker_proxy() -> DockerProxyInfo | None:
     if result.returncode != 0 or not result.stdout.strip():
         return None
     try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
+        payload = orjson.loads(result.stdout)
+    except orjson.JSONDecodeError:
         return None
     if not isinstance(payload, dict):
         return None
@@ -215,7 +215,7 @@ def check_exist_container(compose_command: list[str], runtime: str) -> RunningSe
 
     try:
         records = _parse_compose_ps_json(result.stdout)
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+    except (TypeError, ValueError) as exc:
         return RunningServicesResult(success=False, services=[], error=f'Unable to parse Compose service status: {exc}')
 
     services = sorted(
@@ -235,9 +235,9 @@ def _parse_compose_ps_json(output: str) -> list[dict[str, object]]:
         return []
 
     try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError:
-        parsed = [json.loads(line) for line in content.splitlines() if line.strip()]
+        parsed = orjson.loads(content)
+    except orjson.JSONDecodeError:
+        parsed = [orjson.loads(line) for line in content.splitlines() if line.strip()]
 
     if isinstance(parsed, dict):
         parsed = [parsed]
@@ -277,7 +277,7 @@ def check_unready_volume_initializers(compose_command: list[str], runtime: str) 
 
     try:
         records = _parse_compose_ps_json(result.stdout)
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except (TypeError, ValueError):
         return sorted(VOLUME_INIT_SERVICES)
 
     completed = set()

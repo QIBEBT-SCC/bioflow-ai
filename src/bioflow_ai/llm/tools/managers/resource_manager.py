@@ -1,6 +1,6 @@
-import json
 from typing import Any, Optional
 
+import orjson
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -210,7 +210,9 @@ def _view_resource(resource_type: str, runtime: ToolRuntime[ProjectContext]) -> 
         'input_handles': [{'name': h.name, 'description': h.description} for h in resource_schema['input_handles']],
         'output_handles': [{'name': h.name, 'description': h.description} for h in resource_schema['output_handles']],
     }
-    return Command(update={'messages': [ToolMessage(content=json.dumps(node_obj), tool_call_id=runtime.tool_call_id)]})
+    return Command(
+        update={'messages': [ToolMessage(content=orjson.dumps(node_obj).decode(), tool_call_id=runtime.tool_call_id)]}
+    )
 
 
 def _view_marks(

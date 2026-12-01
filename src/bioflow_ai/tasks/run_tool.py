@@ -1,6 +1,6 @@
-import json
 from typing import Any
 
+import orjson
 from loguru import logger
 
 from bioflow_ai.infrastructure.redis.client import sync_monitor_redis_client
@@ -106,7 +106,7 @@ def execute_tool(
     redis_key = f'node-monitor-{node_uid}'
 
     def save_monitor(stats: dict[str, Any] | None) -> None:
-        sync_monitor_redis_client.rpush(redis_key, json.dumps(stats))
+        sync_monitor_redis_client.rpush(redis_key, orjson.dumps(stats))
 
     result = execute_docker_tool(execution, monitor=save_monitor)
     sync_monitor_redis_client.expire(redis_key, 60 * 60 * 24)

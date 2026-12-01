@@ -1,10 +1,6 @@
 import time
-import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import asdict, is_dataclass
-from datetime import UTC, date, datetime
-from decimal import Decimal
-from enum import Enum
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,53 +13,20 @@ from langgraph.config import get_config
 from langgraph.graph import MessagesState
 from langgraph.types import Command
 from loguru import logger
-from pydantic import BaseModel, SecretStr
 
+from bioflow_ai.utils.jsonable import to_jsonable
 from bioflow_ai.utils.observability.trajectories import LocalEventStore, TrajectoryStore
 
-_SENSITIVE_KEYS = {
-    'access_key',
-    'api_key',
-    'authorization',
-    'cookie',
-    'password',
-    'refresh_token',
-    'secret',
-    'secret_key',
-    'token',
-}
 
-
-def _is_sensitive_key(key: Any) -> bool:
-    normalized = str(key).lower().replace('-', '_')
-    return normalized in _SENSITIVE_KEYS or normalized.endswith(('_api_key', '_password', '_secret', '_token'))
+def _convert_message(value: Any) -> Any:
+    if isinstance(value, BaseMessage):
+        return message_to_dict(value)
+    return value
 
 
 def _jsonable(value: Any) -> Any:
     """Convert agent values to JSON-compatible objects without serializing credentials."""
-    if isinstance(value, SecretStr):
-        return '[REDACTED]'
-    if isinstance(value, BaseMessage):
-        return _jsonable(message_to_dict(value))
-    if isinstance(value, BaseModel):
-        return _jsonable(value.model_dump(mode='json'))
-    if isinstance(value, Mapping):
-        return {str(key): '[REDACTED]' if _is_sensitive_key(key) else _jsonable(item) for key, item in value.items()}
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
-        return [_jsonable(item) for item in value]
-    if is_dataclass(value) and not isinstance(value, type):
-        return _jsonable(asdict(value))
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if isinstance(value, (Decimal, Path, uuid.UUID)):
-        return str(value)
-    if isinstance(value, Enum):
-        return _jsonable(value.value)
-    if isinstance(value, bytes):
-        return {'encoding': 'bytes', 'size': len(value)}
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    return repr(value)
+    return to_jsonable(value, convert=_convert_message)
 
 
 def _state_without_messages(state: Mapping[str, Any]) -> dict[str, Any]:

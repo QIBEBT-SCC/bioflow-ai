@@ -1,10 +1,10 @@
 """Shared stream object selection and terminal-specific preview helpers."""
 
-import json
 import re
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+import orjson
 from pydantic import BaseModel, ConfigDict
 
 TOOL_CONTENT_PREVIEW = 200
@@ -106,7 +106,7 @@ def tool_arguments_text(arguments: Any) -> str:
     """Format tool arguments with the terminal's per-string preview length."""
     preview = _truncate_value(arguments, TOOL_ARGUMENT_PREVIEW)
     try:
-        return json.dumps(preview, ensure_ascii=False, indent=2, default=str)
+        return orjson.dumps(preview, default=str, option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS).decode()
     except (TypeError, ValueError):
         return str(preview)
 
