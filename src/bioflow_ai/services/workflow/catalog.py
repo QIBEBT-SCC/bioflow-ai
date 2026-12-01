@@ -19,6 +19,7 @@ from bioflow_ai.schemas.user_config import UserRole
 from bioflow_ai.schemas.workflow import WorkflowUpdate
 from bioflow_ai.schemas.workflow_config import WorkflowType
 from bioflow_ai.services._transaction import committing
+from bioflow_ai.services.resource.collections import remove_sample_collection_entries
 from bioflow_ai.utils.identifiers import UUIDLike
 
 _WORKFLOW_NOT_FOUND = 'Workflow not found'
@@ -204,12 +205,13 @@ async def update_workflow(session: Session, uid: UUIDLike, data: WorkflowUpdate)
 
 async def delete_workflow(session: Session, uid: UUIDLike) -> None:
     """Delete a workflow and its vector projection before committing."""
+    removed_collections: list[tuple[int, str, str, UUID]] = []
     with committing(session):
         workflow = workflow_crud.get(session, uid)
         if workflow is None:
             raise WorkflowCatalogNotFoundError(_WORKFLOW_NOT_FOUND)
         # Dynamic marks are owned by their producer workflow; drop them so the names can be reused.
-        sample_crud.delete_dynamic_files_by_producer(session, workflow.uid)
+        removed_collections = sample_crud.delete_dynamic_files_by_producer(session, workflow.uid)
         project_file_mapping_crud.delete_dynamic_by_producer(session, workflow.uid)
         workflow_crud.delete(session, uid)
 
@@ -220,6 +222,7 @@ async def delete_workflow(session: Session, uid: UUIDLike) -> None:
         )
         async with vectorstore:
             await vectorstore.adelete(filter_expression='wf_uid == {uid}', filter_params={'uid': str(workflow.uid)})
+    remove_sample_collection_entries(removed_collections)
 
 
 async def _index_workflow(workflow: Workflow, *, replace: bool = False) -> None:

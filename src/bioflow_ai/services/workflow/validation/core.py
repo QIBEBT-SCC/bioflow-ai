@@ -38,7 +38,6 @@ from bioflow_ai.services.workflow.validation.types import (
 
 # Outputs whose runtime value is a `mountlist:` manifest that only Tool execution can expand.
 MOUNTLIST_OUTPUTS = {
-    'resource_sample_mark_collection': 'mount_collection',
     'collect_mount_dirs': 'mount_dir_list',
 }
 

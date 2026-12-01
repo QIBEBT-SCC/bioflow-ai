@@ -1,5 +1,6 @@
 """Merkle DAG fingerprinting, artifact validation, and pass-through taint pruning for incremental workflow reruns."""
 
+import contextlib
 import hashlib
 import json
 import re
@@ -23,6 +24,11 @@ from bioflow_ai.schemas.react_flow import Edge, Node, WorkflowDefinition
 from bioflow_ai.schemas.tool_config import ToolType
 from bioflow_ai.schemas.tools import WorkflowToolDefinition
 from bioflow_ai.schemas.workflow_run import NodeRunStatus
+from bioflow_ai.services.resource.collections import (
+    collection_has_entries,
+    sample_collection_dir,
+    sample_collection_entry_dir,
+)
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
 from bioflow_ai.services.workflow.collection import read_collection
 from bioflow_ai.services.workflow.execution_context import resolve_path
@@ -93,6 +99,18 @@ def _path_stat_signature(path: Path) -> dict[str, Any]:
         'size': st.st_size,
         'mtime_ns': st.st_mtime_ns,
     }
+
+
+def _collection_dir_signature(collection_dir: Path) -> list[dict[str, Any]]:
+    if not collection_dir.is_dir():
+        return []
+    return [
+        {
+            'rel': path.relative_to(collection_dir).as_posix(),
+            'stat': _path_stat_signature(path),
+        }
+        for path in sorted(collection_dir.rglob('*'))
+    ]
 
 
 def _resolve_resource_signature(
@@ -315,10 +333,13 @@ def _node_self_config(
         }
 
     if node_type == 'resource_sample_mark_collection':
-        mark_names = list(dict.fromkeys(str(name).strip() for name in data.get('mark_names', [])))
+        mark_name = str(data.get('mark_name', '')).strip()
         entries: list[dict[str, Any]] = []
-        if project_id is not None and mark_names:
-            for sample_file, item_sample_name in sample_crud.get_dynamic_files_by_tags(session, project_id, mark_names):
+        collection_files: list[dict[str, Any]] = []
+        if project_id is not None and mark_name:
+            for sample_file, item_sample_name in sample_crud.get_dynamic_files_by_tags(
+                session, project_id, [mark_name]
+            ):
                 entries.append(
                     {
                         'sample_uid': str(sample_file.sample_uid),
@@ -331,7 +352,14 @@ def _node_self_config(
                         'stat': _path_stat_signature(Path(sample_file.file_path)),
                     }
                 )
-        return {'project_id': project_id, 'mark_names': mark_names, 'entries': entries}
+            with contextlib.suppress(ValueError):
+                collection_files = _collection_dir_signature(sample_collection_dir(project_id, mark_name))
+        return {
+            'project_id': project_id,
+            'mark_name': mark_name,
+            'entries': entries,
+            'files': collection_files,
+        }
 
     if node_type in {'select_file_in_folder', 'read_file_content'}:
         return {'file_name': str(data.get('file_name', ''))}
@@ -598,8 +626,8 @@ def node_artifacts_intact(
         return _verify_manifest_sources(Path(raw.removeprefix('mountlist:')))
 
     if node_type == 'resource_sample_mark_collection':
-        raw = result.get('collection_manifest')
-        return raw is not None and _verify_manifest_sources(Path(str(raw)))
+        raw = result.get('folder_path')
+        return raw is not None and collection_has_entries(Path(str(raw)))
 
     if node_type == 'collect_file_collection':
         raw = result.get('collection')
@@ -643,18 +671,31 @@ def node_artifacts_intact(
 
     if node_type == 'sample_mark':
         marked = result.get('file_path')
-        if marked is None or not output_path_exists(marked) or run.sample_uid is None:
+        if marked is None or not output_path_exists(marked) or run.sample_uid is None or run.project_id is None:
             return False
         tag = str(kwargs.get('mark_name', '')).strip()
+        sample = sample_crud.get(session, run.sample_uid)
         sample_file = sample_crud.get_file_by_tag(session, run.sample_uid, tag)
-        return (
-            sample_file is not None
+        if not (
+            sample is not None
+            and sample_file is not None
             and sample_file.is_dynamic
             and sample_file.producer_workflow_uid == run.workflow_uid
             and sample_file.producer_run_uid == run.uid
             and sample_file.file_path == str(Path(str(marked)).absolute())
             and sample_file.description == str(kwargs.get('description', ''))
-        )
+        ):
+            return False
+        try:
+            entry_dir = sample_collection_entry_dir(
+                run.project_id,
+                tag,
+                sample.sample_name,
+                sample_uid=sample.uid,
+            )
+        except ValueError:
+            return False
+        return entry_dir.is_dir() and any(entry_dir.iterdir())
 
     return bool(result) and all(output_path_exists(value) for value in result.values())
 

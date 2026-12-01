@@ -15,6 +15,11 @@ from bioflow_ai.schemas.workflow_config import ToolOutput
 from bioflow_ai.schemas.workflow_nodes import MARK_NAME_MAX_LENGTH, MARK_NAME_PATTERN
 from bioflow_ai.services.projects import file_mapping as project_file_mapping_service
 from bioflow_ai.services.resource import sample as sample_service
+from bioflow_ai.services.resource.collections import (
+    collection_has_entries,
+    sample_collection_dir,
+    sync_sample_collection_entry,
+)
 from bioflow_ai.services.workflow.execution_context import get_node_output, get_prefix
 from bioflow_ai.services.workflow.output_validation import output_path_exists
 from bioflow_ai.utils.file.paths import to_safe_path_segment
@@ -246,6 +251,9 @@ def _register_mark(
             if run.sample_uid is None:
                 msg = 'sample_mark requires a sample-level workflow run.'
                 raise ValueError(msg)
+            sample = sample_crud.get(session, run.sample_uid)
+            if sample is None:
+                raise sample_service.SampleNotFoundError
             sample_service.upsert_dynamic_file(
                 session,
                 sample_uid=run.sample_uid,
@@ -254,6 +262,13 @@ def _register_mark(
                 tag=normalized_name,
                 file_path=str(marked_path),
                 description=description,
+            )
+            sync_sample_collection_entry(
+                run.project_id,
+                normalized_name,
+                sample.sample_name,
+                marked_path,
+                sample_uid=sample.uid,
             )
         else:
             if run.sample_uid is not None:
@@ -310,13 +325,9 @@ def collect_sample_marks(
     *,
     project_id: int | None,
     sample_uid: str | None,
-    mark_names: list[str],
-    output_dir: str,
+    mark_name: str,
 ) -> ToolOutput:
-    """Freeze the samples that currently have the requested marks into a manifest and virtual mount collection.
-
-    Samples without a requested mark, or whose marked output no longer exists, are skipped.
-    """
+    """Return the materialized project collection directory for one sample mark."""
     if project_id is None:
         msg = 'Sample mark collections require a project-level workflow run.'
         raise ValueError(msg)
@@ -324,76 +335,13 @@ def collect_sample_marks(
         msg = 'Sample mark collections cannot run inside a sample-level workflow.'
         raise ValueError(msg)
 
-    normalized_names = list(dict.fromkeys(_normalize_mark_name(name) for name in mark_names))
-    if not normalized_names:
-        msg = 'mark_names must contain at least one mark.'
-        raise ValueError(msg)
-
-    output_folder = Path(output_dir).absolute()
-    output_folder.mkdir(parents=True, exist_ok=True)
-    mount_root = output_folder / 'mount_root'
-    mount_root.mkdir(parents=True, exist_ok=True)
-
-    with Session(engine) as session:
-        sample_files = sample_crud.get_dynamic_files_by_tags(session, project_id, normalized_names)
-
-    entries = []
-    seen_targets: set[str] = set()
-    for sample_file, sample_name in sample_files:
-        source_path = Path(sample_file.file_path).absolute()
-        if not output_path_exists(source_path):
-            logger.warning(f'Skip sample mark {sample_name}:{sample_file.tag}; output is missing: {source_path}')
-            continue
-
-        sample_segment = to_safe_path_segment(sample_name, fallback=str(sample_file.sample_uid))
-        mark_segment = to_safe_path_segment(sample_file.tag, fallback='mark')
-        relative_path = f'{sample_segment}/{mark_segment}'
-        if source_path.is_file():
-            relative_path = f'{relative_path}/{to_safe_path_segment(source_path.name, fallback="file")}'
-        if relative_path in seen_targets:
-            msg = f'Duplicate collection target: {relative_path}'
-            raise ValueError(msg)
-        seen_targets.add(relative_path)
-
-        entries.append(
-            {
-                'mount_name': relative_path,
-                'source_path': str(source_path),
-                'source_uid': str(sample_file.uid),
-                'source_key': sample_file.tag,
-                'sample_uid': str(sample_file.sample_uid),
-                'sample_name': sample_name,
-                'mark_name': sample_file.tag,
-                'description': sample_file.description,
-                'workflow_uid': (
-                    str(sample_file.producer_workflow_uid) if sample_file.producer_workflow_uid is not None else None
-                ),
-                'run_uid': str(sample_file.producer_run_uid) if sample_file.producer_run_uid is not None else None,
-                'kind': 'directory' if source_path.is_dir() else 'file',
-            }
-        )
-
-    if not entries:
-        msg = f'No sample has an existing output for marks: {", ".join(normalized_names)}'
+    normalized_name = _normalize_mark_name(mark_name)
+    collection_dir = sample_collection_dir(project_id, normalized_name)
+    if not collection_has_entries(collection_dir):
+        msg = f'No sample has an existing output for mark: {normalized_name}'
         raise FileNotFoundError(msg)
 
-    manifest_path = output_folder / 'collection_manifest.json'
-    manifest = {
-        'version': 1,
-        'type': 'artifact_collection',
-        'project_id': project_id,
-        'mark_names': normalized_names,
-        'root_dir': str(mount_root),
-        'entries': entries,
-    }
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')
-
-    return ToolOutput(
-        result={
-            'mount_collection': f'mountlist:{manifest_path}',
-            'collection_manifest': manifest_path,
-        }
-    )
+    return ToolOutput(result={'folder_path': collection_dir})
 
 
 def collect_mount_dirs(
