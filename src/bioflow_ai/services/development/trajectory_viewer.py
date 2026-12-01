@@ -5,7 +5,7 @@ import os
 import re
 import uuid
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -34,6 +34,8 @@ _DATA_URI_PREFIX = 'data:'
 _TOOL_MESSAGE_TEXT_THRESHOLD = 4000
 _TOOL_MESSAGE_LINE_THRESHOLD = 60
 _PREVIEW_CHAR_THRESHOLD = 120
+_SHORT_ID_LENGTH = 12
+_MIN_UUID_TAIL_LENGTH = 8
 _MS_PER_SECOND = 1000
 _SECONDS_PER_MINUTE = 60
 
@@ -42,6 +44,7 @@ _DB_TO_ARCHIVE_AGENTS: dict[str, tuple[str, ...]] = {
     'workflow-fixer': ('workflow_fixer',),
     'tool-generator': ('tool_generator', 'test_run'),
 }
+TRACKED_DB_AGENTS: tuple[str, ...] = tuple(_DB_TO_ARCHIVE_AGENTS.keys())
 _AGENT_FILTER_ALIASES: dict[str, tuple[str | None, str | None]] = {
     'workflow-builder': ('workflow-builder', 'workflow_builder'),
     'workflow_builder': ('workflow-builder', 'workflow_builder'),
@@ -58,6 +61,20 @@ _MARKDOWN = MarkdownIt('commonmark', {'html': False, 'breaks': True}).enable(['t
 
 class TrajectoryNotFoundError(FileNotFoundError):
     """Raised when no matching run record or saved trajectory archive exists."""
+
+
+class RecentAgentRun(BaseModel):
+    """Database summary and O(1) archive availability for one recent agent run."""
+
+    model_config = ConfigDict(frozen=True)
+
+    agent_name: str
+    short_id: str
+    checkpoint_thread_id: str
+    status: str
+    project_id: int | None
+    updated_at: str | None
+    available_archives: tuple[str, ...]
 
 
 class TrajectoryRunSummary(BaseModel):
@@ -349,6 +366,17 @@ def _summarize_run_dir(run_dir: Path) -> TrajectoryRunSummary | None:
     )
 
 
+def short_run_id(thread_id: str) -> str:
+    """Return a copy-friendly short suffix (UUIDv7 random tail) for one checkpoint thread ID."""
+    if '-' in thread_id:
+        tail = thread_id.rsplit('-', 1)[-1]
+        if len(tail) >= _MIN_UUID_TAIL_LENGTH:
+            return tail
+    if len(thread_id) > _SHORT_ID_LENGTH:
+        return thread_id[-_SHORT_ID_LENGTH:]
+    return thread_id
+
+
 def _normalize_agent_filter(agent_name: str | None) -> tuple[str | None, str | None]:
     if agent_name is None:
         return None, None
@@ -365,10 +393,108 @@ def _trajectory_run_dir(trajectory_root: Path, archive_agent: str, identity: str
     return trajectory_root / f'agent={_safe_component(archive_agent)}' / f'run={_safe_component(run_id)}'
 
 
+def _has_trajectory_events(run_dir: Path) -> bool:
+    events_dir = run_dir / 'events'
+    target = events_dir if events_dir.is_dir() else run_dir
+    if not target.is_dir():
+        return False
+    with os.scandir(target) as entries:
+        return any(entry.name.endswith('.json') and entry.is_file() for entry in entries)
+
+
 def _candidate_archive_agents(db_agent_name: str, archive_agent_filter: str | None) -> tuple[str, ...]:
     if archive_agent_filter is not None:
         return (archive_agent_filter,)
     return _DB_TO_ARCHIVE_AGENTS.get(db_agent_name, (db_agent_name.replace('-', '_'),))
+
+
+def _available_archives_for_run(
+    trajectory_root: Path,
+    db_agent_name: str,
+    thread_id: str,
+    *,
+    archive_agent_filter: str | None = None,
+) -> tuple[str, ...]:
+    if not trajectory_root.is_dir():
+        return ()
+    return tuple(
+        archive_agent
+        for archive_agent in _candidate_archive_agents(db_agent_name, archive_agent_filter)
+        if _has_trajectory_events(_trajectory_run_dir(trajectory_root, archive_agent, thread_id))
+    )
+
+
+def list_recent_agent_runs(
+    trajectory_root: Path,
+    *,
+    agents: Sequence[str] = (),
+    limit_per_agent: int = 3,
+    session: 'Session | None' = None,
+) -> list[RecentAgentRun]:
+    """Return the most recent database runs per tracked agent without scanning disk directories."""
+    if limit_per_agent < 1:
+        msg = 'limit_per_agent must be at least 1.'
+        raise ValueError(msg)
+
+    root = trajectory_root.expanduser().resolve()
+    targets: list[tuple[str, str | None]] = []
+    seen_targets: set[tuple[str, str | None]] = set()
+    if not agents:
+        targets = [(name, None) for name in TRACKED_DB_AGENTS]
+    else:
+        for raw_agent in agents:
+            db_name, archive_filter = _normalize_agent_filter(raw_agent)
+            if db_name is None:
+                continue
+            target = (db_name, archive_filter)
+            if target not in seen_targets:
+                seen_targets.add(target)
+                targets.append(target)
+        if not targets:
+            targets = [(name, None) for name in TRACKED_DB_AGENTS]
+
+    def _collect(db_session: 'Session') -> list[RecentAgentRun]:
+        from sqlalchemy import select
+
+        from bioflow_ai.models.agent import AgentRun
+
+        results: list[RecentAgentRun] = []
+        for db_agent_name, archive_filter in targets:
+            rows = db_session.scalars(
+                select(AgentRun)
+                .where(AgentRun.agent_name == db_agent_name)
+                .order_by(AgentRun.update_time.desc(), AgentRun.create_time.desc(), AgentRun.uid.desc())
+                .limit(limit_per_agent)
+            ).all()
+            for row in rows:
+                updated = row.update_time or row.end_time or row.start_time or row.create_time
+                results.append(
+                    RecentAgentRun(
+                        agent_name=row.agent_name,
+                        short_id=short_run_id(row.checkpoint_thread_id),
+                        checkpoint_thread_id=row.checkpoint_thread_id,
+                        status=row.status,
+                        project_id=row.project_id,
+                        updated_at=updated.isoformat() if updated is not None else None,
+                        available_archives=_available_archives_for_run(
+                            root,
+                            row.agent_name,
+                            row.checkpoint_thread_id,
+                            archive_agent_filter=archive_filter,
+                        ),
+                    )
+                )
+        return results
+
+    if session is not None:
+        return _collect(session)
+
+    from sqlalchemy.orm import Session as SqlAlchemySession
+
+    from bioflow_ai.infrastructure.database import engine
+
+    with SqlAlchemySession(engine) as db_session:
+        return _collect(db_session)
 
 
 def _resolve_from_archive_candidates(
@@ -405,12 +531,11 @@ def _resolve_from_archive_candidates(
 
 def _query_agent_runs(
     db_session: 'Session',
-    run_ref: str | None,
+    run_ref: str,
     *,
     db_agent_name: str | None,
-    latest: bool,
 ) -> 'AgentRun':
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
 
     from bioflow_ai.models.agent import AgentRun
 
@@ -418,70 +543,62 @@ def _query_agent_runs(
     if db_agent_name is not None:
         base_stmt = base_stmt.where(AgentRun.agent_name == db_agent_name)
 
-    if latest:
-        row = db_session.scalar(
-            base_stmt.order_by(AgentRun.update_time.desc(), AgentRun.create_time.desc(), AgentRun.uid.desc()).limit(1)
-        )
-        if row is None:
-            suffix = f' for agent "{db_agent_name}"' if db_agent_name else ''
-            msg = f'No agent_runs record found in database{suffix}.'
-            raise TrajectoryNotFoundError(msg)
-        return row
-
-    assert run_ref is not None  # noqa: S101
     exact_rows = list(db_session.scalars(base_stmt.where(AgentRun.checkpoint_thread_id == run_ref).limit(2)).all())
     if len(exact_rows) == 1:
         return exact_rows[0]
 
-    prefix_rows = list(
+    matching_rows = list(
         db_session.scalars(
-            base_stmt.where(AgentRun.checkpoint_thread_id.startswith(run_ref, autoescape=True))
+            base_stmt.where(
+                or_(
+                    AgentRun.checkpoint_thread_id.startswith(run_ref, autoescape=True),
+                    AgentRun.checkpoint_thread_id.endswith(run_ref, autoescape=True),
+                )
+            )
             .order_by(AgentRun.update_time.desc(), AgentRun.create_time.desc())
             .limit(_AMBIGUOUS_PREVIEW_LIMIT + 1)
         ).all()
     )
-    if not prefix_rows:
+    if not matching_rows:
         suffix = f' for agent "{db_agent_name}"' if db_agent_name else ''
         msg = f'No agent_runs record found in database matching "{run_ref}"{suffix}.'
         raise TrajectoryNotFoundError(msg)
-    if len(prefix_rows) == 1:
-        return prefix_rows[0]
+    if len(matching_rows) == 1:
+        return matching_rows[0]
 
     preview = ', '.join(
-        f'{row.agent_name}:{row.checkpoint_thread_id}' for row in prefix_rows[:_AMBIGUOUS_PREVIEW_LIMIT]
+        f'{row.agent_name}:{row.checkpoint_thread_id}' for row in matching_rows[:_AMBIGUOUS_PREVIEW_LIMIT]
     )
-    suffix = ' ...' if len(prefix_rows) > _AMBIGUOUS_PREVIEW_LIMIT else ''
+    suffix = ' ...' if len(matching_rows) > _AMBIGUOUS_PREVIEW_LIMIT else ''
     msg = (
         f'Ambiguous run reference "{run_ref}" matches multiple database runs: {preview}{suffix}. '
-        'Provide a longer prefix or specify --agent.'
+        'Provide a longer ID or specify --agent.'
     )
     raise ValueError(msg)
 
 
 def _lookup_agent_run_in_db(
-    run_ref: str | None,
+    run_ref: str,
     *,
     db_agent_name: str | None,
-    latest: bool,
     session: 'Session | None' = None,
 ) -> 'AgentRun':
     if session is not None:
-        return _query_agent_runs(session, run_ref, db_agent_name=db_agent_name, latest=latest)
+        return _query_agent_runs(session, run_ref, db_agent_name=db_agent_name)
 
     from sqlalchemy.orm import Session as SqlAlchemySession
 
     from bioflow_ai.infrastructure.database import engine
 
     with SqlAlchemySession(engine) as db_session:
-        return _query_agent_runs(db_session, run_ref, db_agent_name=db_agent_name, latest=latest)
+        return _query_agent_runs(db_session, run_ref, db_agent_name=db_agent_name)
 
 
 def resolve_trajectory_run(
-    run_ref: str | None,
+    run_ref: str,
     *,
     trajectory_root: Path,
     agent_name: str | None = None,
-    latest: bool = False,
     session: 'Session | None' = None,
 ) -> TrajectoryRunSummary:
     """Resolve one trajectory run via O(1) archive path derivation or the agent_runs database."""
@@ -492,21 +609,11 @@ def resolve_trajectory_run(
 
     db_agent_name, archive_agent_filter = _normalize_agent_filter(agent_name)
 
-    if latest:
-        db_run = _lookup_agent_run_in_db(None, db_agent_name=db_agent_name, latest=True, session=session)
-        candidates = _candidate_archive_agents(db_run.agent_name, archive_agent_filter)
-        return _resolve_from_archive_candidates(
-            root,
-            candidates,
-            db_run.checkpoint_thread_id,
-            label=f'{db_run.agent_name}:{db_run.checkpoint_thread_id}',
-        )
-
-    if not run_ref or not run_ref.strip():
-        msg = 'Provide a run reference or --latest.'
+    cleaned_ref = run_ref.strip()
+    if not cleaned_ref:
+        msg = 'Run reference must not be empty.'
         raise ValueError(msg)
 
-    cleaned_ref = run_ref.strip()
     candidate_path = Path(cleaned_ref).expanduser()
     if candidate_path.is_dir():
         summary = _summarize_run_dir(candidate_path)
@@ -541,7 +648,7 @@ def resolve_trajectory_run(
             if summary is not None:
                 return summary
 
-    db_run = _lookup_agent_run_in_db(cleaned_ref, db_agent_name=db_agent_name, latest=False, session=session)
+    db_run = _lookup_agent_run_in_db(cleaned_ref, db_agent_name=db_agent_name, session=session)
     candidates = _candidate_archive_agents(db_run.agent_name, archive_agent_filter)
     return _resolve_from_archive_candidates(
         root,

@@ -1,5 +1,4 @@
 import asyncio
-import webbrowser
 from pathlib import Path as FilePath
 from typing import cast
 
@@ -7,6 +6,7 @@ import click
 from loguru import logger
 
 from bioflow_ai.cli.development_render import (
+    render_recent_agent_runs,
     render_statistics,
     render_tools,
     render_updated_requirement,
@@ -345,10 +345,48 @@ def compact_trajectories_cmd(
     compact_trajectories(resolved_input, resolved_output, agents, skip_invalid=skip_invalid, overwrite=overwrite)
 
 
+@cli.command(name='list-trajectories')
+@click.option(
+    '--agent',
+    '-a',
+    'agents',
+    multiple=True,
+    help='Filter by agent name (repeatable; defaults to all tracked agents).',
+)
+@click.option(
+    '--limit',
+    '-n',
+    type=click.IntRange(min=1),
+    default=3,
+    show_default=True,
+    help='Number of recent runs to show per agent.',
+)
+@click.option(
+    '--input-dir',
+    type=click.Path(file_okay=False, path_type=FilePath),
+    default=None,
+    help='Saved agent trajectories (default: persistent.storage.storage_path/agent_trajectories).',
+)
+def list_trajectories_cmd(agents: tuple[str, ...], limit: int, input_dir: FilePath | None) -> None:
+    """Show recent per-agent database runs and short IDs for render-trajectory."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from bioflow_ai.services.development.trajectory_viewer import list_recent_agent_runs
+    from bioflow_ai.utils.observability.trajectories import get_trajectory_root
+
+    trajectory_root = input_dir or get_trajectory_root()
+    try:
+        runs = list_recent_agent_runs(trajectory_root, agents=agents, limit_per_agent=limit)
+    except (FileNotFoundError, OSError, SQLAlchemyError, ValueError) as error:
+        logger.error('{}', error)
+        raise click.exceptions.Exit(1) from error
+
+    render_recent_agent_runs(runs)
+
+
 @cli.command(name='render-trajectory')
-@click.argument('run_ref', type=str, required=False, default=None)
+@click.argument('run_ref', type=str)
 @click.option('--agent', '-a', 'agent_name', type=str, default=None, help='Filter or disambiguate by agent name.')
-@click.option('--latest', is_flag=True, default=False, help='Render the most recently recorded database run.')
 @click.option(
     '--input-dir',
     type=click.Path(file_okay=False, path_type=FilePath),
@@ -363,26 +401,17 @@ def compact_trajectories_cmd(
     help='Destination HTML file or directory (default: persistent.storage.storage_path/agent_trajectory_reports/<run>.html).',
 )
 @click.option(
-    '--open',
-    'open_browser',
-    is_flag=True,
-    default=False,
-    help='Open the rendered HTML report in the default web browser.',
-)
-@click.option(
     '--include-raw-events',
     is_flag=True,
     default=False,
     help='Include full un-deduplicated raw JSON payloads inside each event drawer.',
 )
 def render_trajectory_cmd(
-    run_ref: str | None,
+    run_ref: str,
     agent_name: str | None,
-    *,
-    latest: bool,
     input_dir: FilePath | None,
     output: FilePath | None,
-    open_browser: bool,
+    *,
     include_raw_events: bool,
 ) -> None:
     """Render one saved agent trajectory run to an inspectable HTML report."""
@@ -395,16 +424,9 @@ def render_trajectory_cmd(
     )
     from bioflow_ai.utils.observability.trajectories import get_trajectory_root
 
-    if latest and run_ref is not None:
-        message = 'Provide either RUN_REF or --latest, not both.'
-        raise click.UsageError(message)
-    if not latest and run_ref is None:
-        message = 'Provide RUN_REF or --latest.'
-        raise click.UsageError(message)
-
     trajectory_root = input_dir or get_trajectory_root()
     try:
-        run = resolve_trajectory_run(run_ref, trajectory_root=trajectory_root, agent_name=agent_name, latest=latest)
+        run = resolve_trajectory_run(run_ref, trajectory_root=trajectory_root, agent_name=agent_name)
         result = render_trajectory_html(run, output, include_raw_events=include_raw_events)
     except (TrajectoryNotFoundError, FileNotFoundError, OSError, SQLAlchemyError, TypeError, ValueError) as error:
         logger.error('{}', error)
@@ -421,8 +443,6 @@ def render_trajectory_cmd(
         tokens_info,
         result.output,
     )
-    if open_browser:
-        webbrowser.open(result.output.as_uri())
 
 
 if __name__ == '__main__':
