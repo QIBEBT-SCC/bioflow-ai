@@ -57,6 +57,7 @@ class NodeRunStatistics(BaseModel):
     succeeded: int = 0
     failed: int = 0
     blocked: int = 0
+    reused: int = 0
 
 
 class NodeRunData(BaseModel):
@@ -105,6 +106,7 @@ class WorkflowRunPublic(WorkflowRunRecord):
     edges: list[Edge] = Field(default_factory=list)
     interface: WorkflowInterface | None = None
     node_statistics: NodeRunStatistics = Field(default_factory=NodeRunStatistics)
+    reused_duration_seconds: float = 0.0
 
 
 class NodeRunRecord(BaseModel):
@@ -120,6 +122,7 @@ class NodeRunRecord(BaseModel):
     node_type: str
     name: str
     status: NodeRunStatus
+    reused: bool = False
     owner_id: int
     owner_username: str
     project_id: int | None
