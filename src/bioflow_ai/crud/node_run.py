@@ -126,6 +126,7 @@ def list_recent(
     filters = _node_list_filters(owner_id=owner_id, project_id=None, status=None)
     filters.append(NodeRun.track_progress.is_(True))
     filters.append(NodeRun.node_type.notin_(_NON_TIMELINE_NODE_TYPES))
+    filters.append(NodeRun.status != NodeRunStatus.BLOCKED)
     filters.append(
         or_(
             NodeRun.end_time >= since,
