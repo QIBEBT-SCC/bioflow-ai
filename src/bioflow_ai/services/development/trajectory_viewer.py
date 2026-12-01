@@ -10,7 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 import orjson
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -20,6 +20,11 @@ from pydantic import BaseModel, ConfigDict
 
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.utils.observability.trajectories import _safe_component
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+    from bioflow_ai.models.agent import AgentRun
 
 REPORT_DIRECTORY = 'agent_trajectory_reports'
 _TEMPLATE_NAME = 'trajectory_report.html'
@@ -32,7 +37,27 @@ _PREVIEW_CHAR_THRESHOLD = 120
 _MS_PER_SECOND = 1000
 _SECONDS_PER_MINUTE = 60
 
+_DB_TO_ARCHIVE_AGENTS: dict[str, tuple[str, ...]] = {
+    'workflow-builder': ('workflow_builder',),
+    'workflow-fixer': ('workflow_fixer',),
+    'tool-generator': ('tool_generator', 'test_run'),
+}
+_AGENT_FILTER_ALIASES: dict[str, tuple[str | None, str | None]] = {
+    'workflow-builder': ('workflow-builder', 'workflow_builder'),
+    'workflow_builder': ('workflow-builder', 'workflow_builder'),
+    'workflow-fixer': ('workflow-fixer', 'workflow_fixer'),
+    'workflow_fixer': ('workflow-fixer', 'workflow_fixer'),
+    'tool-generator': ('tool-generator', None),
+    'tool_generator': ('tool-generator', 'tool_generator'),
+    'test-run': ('tool-generator', 'test_run'),
+    'test_run': ('tool-generator', 'test_run'),
+}
+
 _MARKDOWN = MarkdownIt('commonmark', {'html': False, 'breaks': True}).enable(['table', 'strikethrough'])
+
+
+class TrajectoryNotFoundError(FileNotFoundError):
+    """Raised when no matching run record or saved trajectory archive exists."""
 
 
 class TrajectoryRunSummary(BaseModel):
@@ -324,31 +349,131 @@ def _summarize_run_dir(run_dir: Path) -> TrajectoryRunSummary | None:
     )
 
 
-def list_trajectory_runs(
+def _normalize_agent_filter(agent_name: str | None) -> tuple[str | None, str | None]:
+    if agent_name is None:
+        return None, None
+    cleaned = agent_name.strip()
+    if not cleaned:
+        return None, None
+    if cleaned in _AGENT_FILTER_ALIASES:
+        return _AGENT_FILTER_ALIASES[cleaned]
+    return cleaned, cleaned.replace('-', '_')
+
+
+def _trajectory_run_dir(trajectory_root: Path, archive_agent: str, identity: str) -> Path:
+    run_id = f'{archive_agent}:{identity}'
+    return trajectory_root / f'agent={_safe_component(archive_agent)}' / f'run={_safe_component(run_id)}'
+
+
+def _candidate_archive_agents(db_agent_name: str, archive_agent_filter: str | None) -> tuple[str, ...]:
+    if archive_agent_filter is not None:
+        return (archive_agent_filter,)
+    return _DB_TO_ARCHIVE_AGENTS.get(db_agent_name, (db_agent_name.replace('-', '_'),))
+
+
+def _resolve_from_archive_candidates(
     trajectory_root: Path,
+    archive_agents: tuple[str, ...],
+    identity: str,
     *,
-    agent_name: str | None = None,
-    limit: int | None = None,
-) -> list[TrajectoryRunSummary]:
-    """List saved trajectory runs ordered from newest to oldest."""
-    root = trajectory_root.expanduser().resolve()
-    if not root.is_dir():
-        msg = f'Agent trajectory directory does not exist: {root}'
-        raise FileNotFoundError(msg)
+    label: str,
+) -> TrajectoryRunSummary:
+    candidates: list[tuple[str, Path, TrajectoryRunSummary]] = []
+    expected_paths: list[Path] = []
+    for archive_agent in archive_agents:
+        run_dir = _trajectory_run_dir(trajectory_root, archive_agent, identity)
+        expected_paths.append(run_dir)
+        if run_dir.is_dir():
+            summary = _summarize_run_dir(run_dir)
+            if summary is not None:
+                candidates.append((archive_agent, run_dir, summary))
 
-    agent_pattern = f'agent={_safe_component(agent_name)}' if agent_name else 'agent=*'
-    summaries: list[TrajectoryRunSummary] = []
-    for run_dir in sorted(root.glob(f'{agent_pattern}/run=*')):
-        if not run_dir.is_dir():
-            continue
-        summary = _summarize_run_dir(run_dir)
-        if summary is not None:
-            summaries.append(summary)
+    if len(candidates) == 1:
+        return candidates[0][2]
+    if len(candidates) > 1:
+        matched_agents = ', '.join(item[0] for item in candidates)
+        msg = (
+            f'Multiple trajectory archives exist for {label} ({matched_agents}). '
+            'Specify --agent to select one (for example --agent tool_generator or --agent test_run).'
+        )
+        raise ValueError(msg)
 
-    summaries.sort(key=lambda item: (item.last_recorded_at_ns, item.run_id), reverse=True)
-    if limit is not None:
-        return summaries[:limit]
-    return summaries
+    paths_text = ', '.join(str(path) for path in expected_paths)
+    msg = f'No saved trajectory events found for {label} at expected path(s): {paths_text}'
+    raise TrajectoryNotFoundError(msg)
+
+
+def _query_agent_runs(
+    db_session: 'Session',
+    run_ref: str | None,
+    *,
+    db_agent_name: str | None,
+    latest: bool,
+) -> 'AgentRun':
+    from sqlalchemy import select
+
+    from bioflow_ai.models.agent import AgentRun
+
+    base_stmt = select(AgentRun)
+    if db_agent_name is not None:
+        base_stmt = base_stmt.where(AgentRun.agent_name == db_agent_name)
+
+    if latest:
+        row = db_session.scalar(
+            base_stmt.order_by(AgentRun.update_time.desc(), AgentRun.create_time.desc(), AgentRun.uid.desc()).limit(1)
+        )
+        if row is None:
+            suffix = f' for agent "{db_agent_name}"' if db_agent_name else ''
+            msg = f'No agent_runs record found in database{suffix}.'
+            raise TrajectoryNotFoundError(msg)
+        return row
+
+    assert run_ref is not None  # noqa: S101
+    exact_rows = list(db_session.scalars(base_stmt.where(AgentRun.checkpoint_thread_id == run_ref).limit(2)).all())
+    if len(exact_rows) == 1:
+        return exact_rows[0]
+
+    prefix_rows = list(
+        db_session.scalars(
+            base_stmt.where(AgentRun.checkpoint_thread_id.startswith(run_ref, autoescape=True))
+            .order_by(AgentRun.update_time.desc(), AgentRun.create_time.desc())
+            .limit(_AMBIGUOUS_PREVIEW_LIMIT + 1)
+        ).all()
+    )
+    if not prefix_rows:
+        suffix = f' for agent "{db_agent_name}"' if db_agent_name else ''
+        msg = f'No agent_runs record found in database matching "{run_ref}"{suffix}.'
+        raise TrajectoryNotFoundError(msg)
+    if len(prefix_rows) == 1:
+        return prefix_rows[0]
+
+    preview = ', '.join(
+        f'{row.agent_name}:{row.checkpoint_thread_id}' for row in prefix_rows[:_AMBIGUOUS_PREVIEW_LIMIT]
+    )
+    suffix = ' ...' if len(prefix_rows) > _AMBIGUOUS_PREVIEW_LIMIT else ''
+    msg = (
+        f'Ambiguous run reference "{run_ref}" matches multiple database runs: {preview}{suffix}. '
+        'Provide a longer prefix or specify --agent.'
+    )
+    raise ValueError(msg)
+
+
+def _lookup_agent_run_in_db(
+    run_ref: str | None,
+    *,
+    db_agent_name: str | None,
+    latest: bool,
+    session: 'Session | None' = None,
+) -> 'AgentRun':
+    if session is not None:
+        return _query_agent_runs(session, run_ref, db_agent_name=db_agent_name, latest=latest)
+
+    from sqlalchemy.orm import Session as SqlAlchemySession
+
+    from bioflow_ai.infrastructure.database import engine
+
+    with SqlAlchemySession(engine) as db_session:
+        return _query_agent_runs(db_session, run_ref, db_agent_name=db_agent_name, latest=latest)
 
 
 def resolve_trajectory_run(
@@ -357,98 +482,73 @@ def resolve_trajectory_run(
     trajectory_root: Path,
     agent_name: str | None = None,
     latest: bool = False,
+    session: 'Session | None' = None,
 ) -> TrajectoryRunSummary:
-    """Resolve one trajectory run by --latest, path, run_id, thread_id, or unique prefix."""
+    """Resolve one trajectory run via O(1) archive path derivation or the agent_runs database."""
     root = trajectory_root.expanduser().resolve()
     if not root.is_dir():
         msg = f'Agent trajectory directory does not exist: {root}'
-        raise FileNotFoundError(msg)
+        raise TrajectoryNotFoundError(msg)
+
+    db_agent_name, archive_agent_filter = _normalize_agent_filter(agent_name)
 
     if latest:
-        runs = list_trajectory_runs(root, agent_name=agent_name, limit=1)
-        if not runs:
-            suffix = f' for agent {agent_name}' if agent_name else ''
-            msg = f'No saved trajectory runs found{suffix} under {root}.'
-            raise ValueError(msg)
-        return runs[0]
+        db_run = _lookup_agent_run_in_db(None, db_agent_name=db_agent_name, latest=True, session=session)
+        candidates = _candidate_archive_agents(db_run.agent_name, archive_agent_filter)
+        return _resolve_from_archive_candidates(
+            root,
+            candidates,
+            db_run.checkpoint_thread_id,
+            label=f'{db_run.agent_name}:{db_run.checkpoint_thread_id}',
+        )
 
     if not run_ref or not run_ref.strip():
-        msg = 'Provide a run reference, --latest, or --list.'
+        msg = 'Provide a run reference or --latest.'
         raise ValueError(msg)
 
     cleaned_ref = run_ref.strip()
     candidate_path = Path(cleaned_ref).expanduser()
     if candidate_path.is_dir():
         summary = _summarize_run_dir(candidate_path)
-        if summary is not None:
-            if agent_name and summary.agent != agent_name:
-                msg = f'Directory {candidate_path} belongs to agent "{summary.agent}", not "{agent_name}".'
-                raise ValueError(msg)
-            return summary
+        if summary is None:
+            msg = f'No trajectory events found in directory {candidate_path}.'
+            raise TrajectoryNotFoundError(msg)
+        if archive_agent_filter and summary.agent != archive_agent_filter:
+            msg = f'Directory {candidate_path} belongs to agent "{summary.agent}", not "{archive_agent_filter}".'
+            raise ValueError(msg)
+        return summary
 
-    # Fast O(1) lookup for exact run_id or agent + identity before scanning all directories.
-    direct_candidates: list[Path] = []
     if ':' in cleaned_ref:
-        prefix_agent, _ = cleaned_ref.split(':', 1)
-        if agent_name is None or agent_name == prefix_agent:
-            direct_candidates.append(
-                root / f'agent={_safe_component(prefix_agent)}' / f'run={_safe_component(cleaned_ref)}'
-            )
-    if agent_name:
-        direct_candidates.append(
-            root / f'agent={_safe_component(agent_name)}' / f'run={_safe_component(f"{agent_name}:{cleaned_ref}")}'
+        prefix_agent, identity = cleaned_ref.split(':', 1)
+        prefix_db, prefix_archive = _normalize_agent_filter(prefix_agent)
+        if archive_agent_filter and prefix_archive != archive_agent_filter:
+            msg = f'Run reference "{cleaned_ref}" does not match --agent "{agent_name}".'
+            raise ValueError(msg)
+        if db_agent_name and prefix_db != db_agent_name:
+            msg = f'Run reference "{cleaned_ref}" does not match --agent "{agent_name}".'
+            raise ValueError(msg)
+        candidates = (
+            (prefix_archive,)
+            if prefix_archive is not None
+            else _DB_TO_ARCHIVE_AGENTS.get(prefix_db or prefix_agent, (prefix_agent.replace('-', '_'),))
         )
-    for direct_dir in direct_candidates:
+        return _resolve_from_archive_candidates(root, candidates, identity, label=cleaned_ref)
+
+    if archive_agent_filter is not None:
+        direct_dir = _trajectory_run_dir(root, archive_agent_filter, cleaned_ref)
         if direct_dir.is_dir():
             summary = _summarize_run_dir(direct_dir)
             if summary is not None:
                 return summary
 
-    runs = list_trajectory_runs(root, agent_name=agent_name)
-    if not runs:
-        suffix = f' for agent {agent_name}' if agent_name else ''
-        msg = f'No saved trajectory runs found{suffix} under {root}.'
-        raise ValueError(msg)
-
-    exact_run_id = [run for run in runs if run.run_id == cleaned_ref]
-    if len(exact_run_id) == 1:
-        return exact_run_id[0]
-
-    exact_other = [
-        run
-        for run in runs
-        if cleaned_ref in {run.identity, run.run_dir.name}
-        or (run.thread_id is not None and run.thread_id == cleaned_ref)
-    ]
-    if len(exact_other) == 1:
-        return exact_other[0]
-    if len(exact_other) > 1:
-        preview = ', '.join(item.run_id for item in exact_other[:_AMBIGUOUS_PREVIEW_LIMIT])
-        msg = f'Multiple runs match "{cleaned_ref}": {preview}. Specify --agent or the full run_id to disambiguate.'
-        raise ValueError(msg)
-
-    lowered = cleaned_ref.lower()
-    prefix_matches = [
-        run
-        for run in runs
-        if run.run_id.lower().startswith(lowered)
-        or run.identity.lower().startswith(lowered)
-        or run.run_dir.name.lower().startswith(lowered)
-        or (run.thread_id is not None and run.thread_id.lower().startswith(lowered))
-    ]
-    if len(prefix_matches) == 1:
-        return prefix_matches[0]
-    if len(prefix_matches) > 1:
-        preview = ', '.join(item.run_id for item in prefix_matches[:_AMBIGUOUS_PREVIEW_LIMIT])
-        suffix = ' ...' if len(prefix_matches) > _AMBIGUOUS_PREVIEW_LIMIT else ''
-        msg = (
-            f'Ambiguous run reference "{cleaned_ref}" matches {len(prefix_matches)} runs: {preview}{suffix}. '
-            'Specify --agent or a longer run_id prefix.'
-        )
-        raise ValueError(msg)
-
-    msg = f'No trajectory run matched "{cleaned_ref}". Run with --list to inspect available runs.'
-    raise ValueError(msg)
+    db_run = _lookup_agent_run_in_db(cleaned_ref, db_agent_name=db_agent_name, latest=False, session=session)
+    candidates = _candidate_archive_agents(db_run.agent_name, archive_agent_filter)
+    return _resolve_from_archive_candidates(
+        root,
+        candidates,
+        db_run.checkpoint_thread_id,
+        label=f'{db_run.agent_name}:{db_run.checkpoint_thread_id}',
+    )
 
 
 def load_trajectory_events(run_dir: Path) -> list[dict[str, Any]]:
