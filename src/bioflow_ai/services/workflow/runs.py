@@ -303,6 +303,7 @@ def _to_node_record(node: NodeRun, run: WorkflowRun, owner_username: str) -> Nod
         definition_node_id=node.definition_node_id,
         node_type=node.node_type,
         name=node.name,
+        track_progress=node.track_progress,
         status=node.status,
         reused=_is_reused(node),
         owner_id=run.owner_id,
@@ -331,7 +332,6 @@ def to_node_public(session: Session, node: NodeRun) -> NodeRunPublic:
     record = _to_node_record(node, run, owner.username)
     return NodeRunPublic(
         **record.model_dump(),
-        track_progress=node.track_progress,
         tool_uid=node.tool_uid,
         tool_name=tool.name if tool is not None else None,
         tool_description=tool.description if tool is not None else None,

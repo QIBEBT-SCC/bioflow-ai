@@ -295,6 +295,7 @@ def prepare_node(
         return PreparedExecutor(
             kwargs={'inputs': inputs, 'pattern': pattern.strip(), 'output_dir': output_dir},
             name=str(data.get('name') or 'ForEach'),
+            track_progress=False,
             base_dir=output_dir,
         )
 
@@ -332,6 +333,7 @@ def prepare_node(
         return PreparedExecutor(
             kwargs={'inputs': inputs, 'prompt': data.get('prompt', ''), 'output_dir': output_dir},
             name='summary',
+            track_progress=False,
             base_dir=output_dir,
         )
 

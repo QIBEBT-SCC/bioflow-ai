@@ -121,6 +121,7 @@ class NodeRunRecord(BaseModel):
     definition_node_id: str
     node_type: str
     name: str
+    track_progress: bool = True
     status: NodeRunStatus
     reused: bool = False
     owner_id: int
@@ -138,7 +139,6 @@ class NodeRunRecord(BaseModel):
 class NodeRunPublic(NodeRunRecord):
     """Detailed public state for one current-generation node execution."""
 
-    track_progress: bool
     tool_uid: uuid.UUID | None
     tool_name: str | None
     tool_description: str | None
