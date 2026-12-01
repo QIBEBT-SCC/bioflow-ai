@@ -1,11 +1,17 @@
 import asyncio
+import webbrowser
 from pathlib import Path as FilePath
 from typing import cast
 
 import click
 from loguru import logger
 
-from bioflow_ai.cli.development_render import render_statistics, render_tools, render_updated_requirement
+from bioflow_ai.cli.development_render import (
+    render_statistics,
+    render_tools,
+    render_trajectory_runs,
+    render_updated_requirement,
+)
 from bioflow_ai.cli.errors import handle_service_errors
 from bioflow_ai.cli.render import create_iterator_renderer, create_progress_renderer
 from bioflow_ai.services.development.database import DB_PATH
@@ -338,6 +344,102 @@ def compact_trajectories_cmd(
     resolved_input = input_dir or str(get_trajectory_root())
     resolved_output = output_dir or default_trajectory_dataset_path()
     compact_trajectories(resolved_input, resolved_output, agents, skip_invalid=skip_invalid, overwrite=overwrite)
+
+
+@cli.command(name='render-trajectory')
+@click.argument('run_ref', type=str, required=False, default=None)
+@click.option('--agent', '-a', 'agent_name', type=str, default=None, help='Filter or disambiguate by agent name.')
+@click.option('--latest', is_flag=True, default=False, help='Render the most recently recorded run.')
+@click.option('--list', 'list_runs', is_flag=True, default=False, help='List available saved trajectory runs.')
+@click.option(
+    '--limit',
+    type=click.IntRange(min=1),
+    default=30,
+    show_default=True,
+    help='Maximum runs to show with --list.',
+)
+@click.option(
+    '--input-dir',
+    type=click.Path(file_okay=False, path_type=FilePath),
+    default=None,
+    help='Saved agent trajectories (default: persistent.storage.storage_path/agent_trajectories).',
+)
+@click.option(
+    '--output',
+    '-o',
+    type=click.Path(path_type=FilePath),
+    default=None,
+    help='Destination HTML file or directory (default: persistent.storage.storage_path/agent_trajectory_reports/<run>.html).',
+)
+@click.option(
+    '--open',
+    'open_browser',
+    is_flag=True,
+    default=False,
+    help='Open the rendered HTML report in the default web browser.',
+)
+@click.option(
+    '--include-raw-events',
+    is_flag=True,
+    default=False,
+    help='Include full un-deduplicated raw JSON payloads inside each event drawer.',
+)
+@handle_service_errors
+def render_trajectory_cmd(
+    run_ref: str | None,
+    agent_name: str | None,
+    *,
+    latest: bool,
+    list_runs: bool,
+    limit: int,
+    input_dir: FilePath | None,
+    output: FilePath | None,
+    open_browser: bool,
+    include_raw_events: bool,
+) -> None:
+    """Render one saved agent trajectory run to an inspectable HTML report."""
+    from bioflow_ai.services.development.trajectory_viewer import (
+        list_trajectory_runs,
+        render_trajectory_html,
+        resolve_trajectory_run,
+    )
+    from bioflow_ai.utils.observability.trajectories import get_trajectory_root
+
+    if list_runs and (run_ref is not None or latest):
+        message = '--list cannot be combined with RUN_REF or --latest.'
+        raise click.UsageError(message)
+    if latest and run_ref is not None:
+        message = 'Provide either RUN_REF or --latest, not both.'
+        raise click.UsageError(message)
+    if not list_runs and not latest and run_ref is None:
+        message = 'Provide RUN_REF, --latest, or --list.'
+        raise click.UsageError(message)
+
+    trajectory_root = input_dir or get_trajectory_root()
+    try:
+        if list_runs:
+            runs = list_trajectory_runs(trajectory_root, agent_name=agent_name, limit=limit)
+            render_trajectory_runs(runs)
+            return
+
+        run = resolve_trajectory_run(run_ref, trajectory_root=trajectory_root, agent_name=agent_name, latest=latest)
+        result = render_trajectory_html(run, output, include_raw_events=include_raw_events)
+    except (FileNotFoundError, OSError, TypeError) as error:
+        raise click.ClickException(str(error)) from error
+
+    tokens_info = f', {result.total_tokens:,} tokens' if result.total_tokens is not None else ''
+    logger.success(
+        'Rendered {} ({} events: {} model calls, {} tool calls, {} errors{}) to {}',
+        result.run.run_id,
+        result.event_count,
+        result.model_call_count,
+        result.tool_call_count,
+        result.error_count,
+        tokens_info,
+        result.output,
+    )
+    if open_browser:
+        webbrowser.open(result.output.as_uri())
 
 
 if __name__ == '__main__':
