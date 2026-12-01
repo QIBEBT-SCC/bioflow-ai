@@ -1,9 +1,9 @@
 """Find, delegate creation of, and insert saved subgraph snapshots."""
 
-import json
 import uuid
 from typing import Any, Literal
 
+import orjson
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -237,7 +237,7 @@ async def _create(
     initial: SubgraphBuildState = {
         'messages': [
             HumanMessage(
-                content=json.dumps(
+                content=orjson.dumps(
                     {
                         'name': name,
                         'description': description,
@@ -245,9 +245,8 @@ async def _create(
                         'purpose': purpose,
                         'expected_inputs': [port.model_dump() for port in inputs],
                         'expected_outputs': [port.model_dump() for port in outputs],
-                    },
-                    ensure_ascii=False,
-                )
+                    }
+                ).decode()
             )
         ],
         'active_workflow_id': 'subgraph',
@@ -362,7 +361,13 @@ def _add(uid: uuid.UUID, input_edges: list[BuildEdge], runtime: ToolRuntime[Proj
     ):
         contract = foreach_manifest_contract(item.workflow)
         lines.extend(
-            ['', '### Foreach Manifest Contract', '```json', json.dumps(contract, indent=2, ensure_ascii=False), '```']
+            [
+                '',
+                '### Foreach Manifest Contract',
+                '```json',
+                orjson.dumps(contract, option=orjson.OPT_INDENT_2).decode(),
+                '```',
+            ]
         )
     return _message(
         runtime,

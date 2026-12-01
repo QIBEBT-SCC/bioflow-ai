@@ -1,10 +1,10 @@
 """Declare and persist the boundary of one delegated subgraph draft."""
 
 import datetime
-import json
 import uuid
 from typing import TYPE_CHECKING, Any
 
+import orjson
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -123,7 +123,7 @@ def _add_inputs(values: AddInputs, runtime: ToolRuntime[ProjectContext]) -> Comm
         return _message(runtime, result.message)
     return _message(
         runtime,
-        json.dumps({'source_node': INPUT_NODE_ID, 'new_inputs': added}, ensure_ascii=False),
+        orjson.dumps({'source_node': INPUT_NODE_ID, 'new_inputs': added}).decode(),
         exist_nodes=Overwrite(updated_nodes),
     )
 
@@ -189,7 +189,7 @@ def _set_outputs(values: SetOutputs, runtime: ToolRuntime[ProjectContext]) -> Co
         return _message(runtime, result.message)
     return _message(
         runtime,
-        json.dumps({'outputs': outputs}, ensure_ascii=False),
+        orjson.dumps({'outputs': outputs}).decode(),
         subgraph_outputs=outputs,
         subgraph_outputs_set=True,
     )
@@ -204,13 +204,12 @@ async def _save_subgraph(runtime: ToolRuntime[ProjectContext]) -> Command:
             interface = saved.workflow.interface
             return _message(
                 runtime,
-                json.dumps(
+                orjson.dumps(
                     {
                         'uid': str(saved.uid),
                         'interface': interface.model_dump(mode='json') if interface is not None else None,
-                    },
-                    ensure_ascii=False,
-                ),
+                    }
+                ).decode(),
             )
     drafts = snapshot_active_workflow(runtime.state)
     draft = drafts.get('subgraph')
@@ -263,13 +262,12 @@ async def _save_subgraph(runtime: ToolRuntime[ProjectContext]) -> Command:
     saved_interface = saved.workflow.interface
     return _message(
         runtime,
-        json.dumps(
+        orjson.dumps(
             {
                 'uid': str(saved.uid),
                 'interface': saved_interface.model_dump(mode='json') if saved_interface is not None else None,
-            },
-            ensure_ascii=False,
-        ),
+            }
+        ).decode(),
         subgraph_uid=saved.uid,
         updated=True,
     )

@@ -1,8 +1,9 @@
 """Versioned file collections used by the durable foreach coordinator."""
 
 import hashlib
-import json
 from pathlib import Path
+
+import orjson
 
 from bioflow_ai.schemas.react_flow import TaskInput
 from bioflow_ai.schemas.workflow_config import ToolOutput
@@ -43,9 +44,7 @@ def freeze_file_collection(*, folder_value: str, pattern: str, output_dir: str) 
     target = Path(output_dir).absolute()
     target.mkdir(parents=True, exist_ok=True)
     manifest = target / 'collection.json'
-    manifest.write_text(
-        json.dumps({'version': COLLECTION_VERSION, 'items': items}, ensure_ascii=False), encoding='utf-8'
-    )
+    manifest.write_bytes(orjson.dumps({'version': COLLECTION_VERSION, 'items': items}))
     return manifest
 
 
@@ -59,4 +58,4 @@ def collect_file_collection(*, inputs: dict[str, TaskInput], pattern: str, outpu
 
 def read_collection(path: str) -> list[dict[str, str]]:
     """Load the items of a manifest written by ``freeze_file_collection``."""
-    return json.loads(Path(path).read_text(encoding='utf-8'))['items']
+    return orjson.loads(Path(path).read_bytes())['items']

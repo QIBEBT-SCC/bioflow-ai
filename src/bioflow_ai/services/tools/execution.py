@@ -1,10 +1,10 @@
 """Containerized tool execution independent of Celery and persistence."""
 
-import json
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import orjson
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, computed_field
 
@@ -123,7 +123,7 @@ def _load_mountlist_manifest(manifest_ref: str) -> dict[str, Any]:
     if not manifest_path.exists():
         raise FileNotFoundError(manifest_path)
 
-    manifest = json.loads(manifest_path.read_text())
+    manifest = orjson.loads(manifest_path.read_bytes())
     if manifest.get('type') != 'mount_dir_list':
         err_msg = f'Invalid mount-list manifest type: {manifest.get("type")}'
         raise ValueError(err_msg)

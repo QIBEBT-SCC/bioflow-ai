@@ -1,13 +1,13 @@
 """Run one preview request in a disposable parser process."""
 
 import asyncio
-import json
 import os
 import sys
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+import orjson
 from anyio import Path as AsyncPath
 from fastapi import HTTPException
 
@@ -66,16 +66,16 @@ async def run_preview(root: Path | AsyncPath, path: Path | AsyncPath, operation:
                         'NUMEXPR_NUM_THREADS': '1',
                     },
                 )
-                stdout, _ = await process.communicate(json.dumps(request).encode())
+                stdout, _ = await process.communicate(orjson.dumps(request))
         except TimeoutError as error:
             raise HTTPException(504, 'Preview exceeded the two-second time limit.') from error
         if process.returncode or len(stdout) > MAX_RESPONSE_BYTES:
             raise HTTPException(422, 'Preview could not read this file within resource limits.')
-        response = json.loads(stdout)
+        response = orjson.loads(stdout)
         if not response['ok']:
             raise HTTPException(_ERROR_STATUS.get(response['code'], 422), response['message'])
         return response['data']
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, KeyError) as error:
         raise HTTPException(422, 'Preview parser failed to read this file.') from error
     finally:
         if process is not None and process.returncode is None:

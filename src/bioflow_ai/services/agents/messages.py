@@ -1,11 +1,11 @@
 """Prepare conversation messages and generate their display titles."""
 
-import json
 from collections import deque
 from collections.abc import Sequence
 from html import escape
 from typing import TYPE_CHECKING, Any, cast
 
+import orjson
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langgraph.config import get_config
@@ -66,7 +66,7 @@ def interrupt_text(value: object) -> str:
         return 'Please review the analysis plan in PLAN.md and approve it or tell me what to change.'
     if 'max_token' in value:
         return f'The conversation has reached {value["max_token"]} tokens. Should I continue?'
-    return json.dumps(value, ensure_ascii=False)
+    return orjson.dumps(value, option=orjson.OPT_NON_STR_KEYS).decode()
 
 
 def load_langchain_messages(session: Session, run: AgentRun) -> tuple[list[BaseMessage], HumanMessage]:

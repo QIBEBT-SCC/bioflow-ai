@@ -1,5 +1,4 @@
-import json
-
+import orjson
 from loguru import logger
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -19,8 +18,8 @@ class LogRequestMiddleware(BaseHTTPMiddleware):
             body = '[REDACTED]'
         elif request_body:
             try:
-                body = json.dumps(json.loads(request_body), ensure_ascii=False)
-            except json.JSONDecodeError:
+                body = orjson.dumps(orjson.loads(request_body)).decode()
+            except orjson.JSONDecodeError:
                 body = request_body.decode('utf-8', errors='replace')
         else:
             body = ''

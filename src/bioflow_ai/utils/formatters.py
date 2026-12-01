@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import inspect
-import json
 import types
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
 
+import orjson
 from loguru import logger
 from pydantic import BaseModel, Field, ValidationError
 
@@ -51,7 +51,7 @@ def _format_annotation(annotation: Any) -> str:
     origin = get_origin(annotation)
     args = get_args(annotation)
     if origin is Literal:
-        return ' | '.join(json.dumps(arg, ensure_ascii=False) for arg in args)
+        return ' | '.join(orjson.dumps(arg).decode() for arg in args)
     if origin in {Union, types.UnionType}:
         return ' | '.join(_format_annotation(arg) for arg in args)
     if origin is list:
@@ -80,7 +80,7 @@ def _format_default(field_info: Any) -> str:
         if default_factory in {list, set, tuple}:
             return '[]'
         return '<generated>'
-    return json.dumps(field_info.default, ensure_ascii=False, default=str)
+    return orjson.dumps(field_info.default, default=str, option=orjson.OPT_NON_STR_KEYS).decode()
 
 
 def schema_to_description(schema_cls: type[BaseModel], indent: int = 0, _visited: set | None = None) -> str:
@@ -265,7 +265,7 @@ def node_formatter(node: BuildNode) -> str:
     data_obj['input_handles'] = [h.model_dump(exclude_defaults=True) for h in node.input_handles]
     data_obj['output_handles'] = [h.model_dump(exclude_defaults=True) for h in node.output_handles]
 
-    return json.dumps(data_obj)
+    return orjson.dumps(data_obj, option=orjson.OPT_NON_STR_KEYS).decode()
 
 
 def search_nodes_formatter(nodes: list[ToolNodePublic], mappers: BidirectionalMapper) -> str:
@@ -291,7 +291,7 @@ def search_nodes_formatter(nodes: list[ToolNodePublic], mappers: BidirectionalMa
         except TypeError:
             logger.warning(f'Failed to build block for tool "{t.name}"({t.uid})')
 
-    return json.dumps(tool_blocks)
+    return orjson.dumps(tool_blocks, option=orjson.OPT_NON_STR_KEYS).decode()
 
 
 def format_marker_registry(

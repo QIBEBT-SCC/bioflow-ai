@@ -1,13 +1,13 @@
 # ruff: noqa: D103
 
 import asyncio
-import json
 import time
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime
 from typing import Annotated, Literal, NoReturn
 
+import orjson
 from fastapi import APIRouter, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -462,7 +462,7 @@ def _sse_event(event: AgentEventPublic) -> str:
     return (
         f'id: {event.id}\n'
         f'event: {event.event_type.value}\n'
-        f'data: {json.dumps(event.model_dump(mode="json"), ensure_ascii=False)}\n\n'
+        f'data: {orjson.dumps(event.model_dump(mode="json")).decode()}\n\n'
     )
 
 

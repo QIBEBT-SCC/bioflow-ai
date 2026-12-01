@@ -1,9 +1,9 @@
-import json
 import shutil
 import uuid
 from glob import has_magic
 from pathlib import Path
 
+import orjson
 from loguru import logger
 from sqlalchemy.orm import Session
 
@@ -396,7 +396,7 @@ def collect_mount_dirs(
         'root_dir': str(mount_root),
         'entries': entries,
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+    manifest_path.write_bytes(orjson.dumps(manifest, option=orjson.OPT_INDENT_2))
 
     common_sample_name = get_prefix(sample_names)
     return ToolOutput(result={'mount_dir_list': f'mountlist:{manifest_path}'}, sample_name=common_sample_name)
@@ -412,4 +412,6 @@ def bind_param(
     if kwarg is None:
         raise ValueError
     file_path, sample_name = get_node_output(kwarg.source_uid, kwarg.source_k)
-    return ToolOutput(result={'file_with_param': json.dumps({parameter: file_path})}, sample_name=sample_name)
+    return ToolOutput(
+        result={'file_with_param': orjson.dumps({parameter: file_path}).decode()}, sample_name=sample_name
+    )

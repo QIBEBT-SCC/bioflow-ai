@@ -1,6 +1,6 @@
-import json
 from typing import Any, Literal
 
+import orjson
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -560,7 +560,7 @@ def _view_workflow(runtime: ToolRuntime[ProjectContext]) -> Command:
             }
             for e in runtime.state.get('exist_edges', [])
         ]
-        content = json.dumps({'nodes': nodes, 'edges': edges}, ensure_ascii=False)
+        content = orjson.dumps({'nodes': nodes, 'edges': edges}).decode()
     else:
         content = 'The current workflow panel is empty.'
 
@@ -571,15 +571,14 @@ def _view_node(node_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     for n in effective_nodes(runtime.state.get('exist_nodes', []), runtime.state.get('exist_edges', [])):
         if n.id == node_id:
             if n.type.startswith('code_'):
-                content = json.dumps(
+                content = orjson.dumps(
                     {
                         'id': n.id,
                         'name': n.name,
                         'type': n.type,
                         'description': n.data.get('description', ''),
-                    },
-                    ensure_ascii=False,
-                )
+                    }
+                ).decode()
             else:
                 content = node_formatter(n)
                 if n.type == 'tool':

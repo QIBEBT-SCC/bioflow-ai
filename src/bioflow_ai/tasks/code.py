@@ -1,7 +1,7 @@
-import json
 import shlex
 from pathlib import Path
 
+import orjson
 from loguru import logger
 
 from bioflow_ai.infrastructure.containers import ContainerMount, run_command
@@ -46,7 +46,7 @@ def _parse_bound_code_input(
 ) -> tuple[str, str, str | None]:
     """Decode one bound CODE input and enforce unique option names across handles."""
     json_str, sample_name = get_node_output(kwarg.source_uid, kwarg.source_k)
-    bound_input = json.loads(json_str)
+    bound_input = orjson.loads(json_str)
     if not isinstance(bound_input, dict) or len(bound_input) != 1:
         msg = f'Each {language} code input must come from one bind_param node'
         raise ValueError(msg)

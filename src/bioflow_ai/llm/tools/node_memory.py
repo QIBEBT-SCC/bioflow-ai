@@ -1,10 +1,10 @@
 # ruff: noqa: RUF001
 """Shared node-memory hints and explicit per-memory human approval before writing."""
 
-import json
 import uuid
 from typing import NamedTuple
 
+import orjson
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -208,7 +208,7 @@ def write_node_memory(
     # Always ask, even when project auto_approve is enabled. No writes precede interrupt().
     answer = interrupt({'kind': 'questions', 'questions': questions})
     try:
-        decisions = json.loads(answer) if isinstance(answer, str) else None
+        decisions = orjson.loads(answer) if isinstance(answer, str) else None
     except (TypeError, ValueError):
         decisions = None
     if not isinstance(decisions, list) or len(decisions) != len(questions):
@@ -260,6 +260,6 @@ def write_node_memory(
     if feedback:
         content += (
             '\nThe following proposals were not written. Respect the user feedback; any revised proposal '
-            'requires a new approval:\n' + json.dumps(feedback, ensure_ascii=False)
+            'requires a new approval:\n' + orjson.dumps(feedback).decode()
         )
     return ToolMessage(content=content, tool_call_id=runtime.tool_call_id, artifact={'result_count': len(saved)})

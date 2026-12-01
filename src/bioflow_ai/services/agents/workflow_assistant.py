@@ -1,8 +1,8 @@
 """Prepare conversational input for a read-only workflow run assistant."""
 
-import json
 from typing import Any
 
+import orjson
 from langchain_core.messages import BaseMessage, HumanMessage
 
 from bioflow_ai.llm.context import WorkflowAssistantContext
@@ -26,7 +26,7 @@ def prepare_workflow_assistant_input(
         '</workflow_run_context>\n'
     )
     if node := current_message.additional_kwargs.get('workflow_node'):
-        reference = json.dumps({'node_id': node['node_id'], 'subgraph_path': node['subgraph_path']}, ensure_ascii=False)
+        reference = orjson.dumps({'node_id': node['node_id'], 'subgraph_path': node['subgraph_path']}).decode()
         background += f'<current_node_reference>\n{reference}\n</current_node_reference>\n'
     if diagnosis is not None:
         background += (

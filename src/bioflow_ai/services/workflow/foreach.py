@@ -1,12 +1,12 @@
 """Durable, bounded child-run coordination for dynamic file collections."""
 
 import hashlib
-import json
 import re
 import shutil
 import uuid
 from pathlib import Path
 
+import orjson
 from loguru import logger
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -183,7 +183,7 @@ def _publish_results(session: Session, node: NodeRun, children: list[WorkflowRun
         )
     manifest = results / 'manifest.json'
     temporary = results / 'manifest.json.tmp'
-    temporary.write_text(json.dumps({'version': 1, 'items': manifest_items}, ensure_ascii=False), encoding='utf-8')
+    temporary.write_bytes(orjson.dumps({'version': 1, 'items': manifest_items}))
     temporary.replace(manifest)
     return ToolOutput(result={'results_folder': results})
 

@@ -2,12 +2,12 @@
 """Deterministic and lightweight LLM routing for project chat requests."""
 
 import asyncio
-import json
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+import orjson
 from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 from pydantic import BaseModel, ConfigDict
@@ -168,7 +168,7 @@ def _format_node_summary(message: HumanMessage) -> str | None:
         'node_type': node.get('node_type'),
         'subgraph_labels': node.get('subgraph_labels') or [],
     }
-    return json.dumps(summary, ensure_ascii=False)
+    return orjson.dumps(summary).decode()
 
 
 def _format_history_lines(messages: Sequence[tuple[AgentMessage, str]]) -> tuple[str, ...]:
