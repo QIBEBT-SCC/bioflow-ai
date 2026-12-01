@@ -56,9 +56,8 @@ def _sync_directory(path: Path) -> None:
 def _atomic_write(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(f'.{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp')
-    descriptor = os.open(temp_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        with os.fdopen(descriptor, 'wb') as stream:
+        with temp_path.open('xb') as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
