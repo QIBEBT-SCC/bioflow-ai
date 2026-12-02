@@ -133,7 +133,6 @@ WORKFLOW_OPERATIONS = {
     'add_exist_code': 'add',
     'add_new_code': 'create',
     'add_note': 'add',
-    'add_downstream_summary': 'add',
     'create': 'create',
     'create_db': 'create',
     'create_workflow_draft': 'create',
@@ -309,6 +308,8 @@ def coding_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[st
         details = {'tool': 'container_command', 'command': _text_arg(args, 'command')}
     elif name == 'apply_patch':
         details = {'tool': 'apply_patch', 'path': patch_files(_text_arg(args, 'patch'))}
+    elif name == 'view_image':
+        details = {'tool': 'view_image', 'path': _text_arg(args, 'path')}
     else:
         return None
     details = {key: value for key, value in details.items() if value is not None}
@@ -462,6 +463,14 @@ class ToolCreationProgressMiddleware(ToolProgressMiddleware):
 
 class CodingProgressMiddleware(ToolProgressMiddleware):
     """Publish frontend activities for the tool calls of the coding sub-agent."""
+
+    @staticmethod
+    def translate(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:  # noqa: D102
+        return coding_progress(request, status)
+
+
+class DownstreamBuilderProgressMiddleware(ToolProgressMiddleware):
+    """Publish frontend activities for downstream-builder coding, CLI run, and visual inspection calls."""
 
     @staticmethod
     def translate(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:  # noqa: D102

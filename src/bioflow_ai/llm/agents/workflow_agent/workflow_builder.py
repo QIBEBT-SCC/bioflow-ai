@@ -73,14 +73,13 @@ BUILD_FLOW_SYSTEM = """你是一名生物信息数据分析师, 正在操作一�
     - `search_db`: 搜索系统内公用生物数据库资源
     - `create_db`: 在未搜到合适公用数据库时创建可下载数据库记录
     - `add`: 将资源节点添加到工作流面板
-- `utility_node_manager` — 操作 Processor、CODE、备注和下游摘要节点
+- `utility_node_manager` — 操作 Processor、CODE 和备注节点
     - `search_code`: 按功能搜索数据库中的可复用 CODE 定义
     - `view_code`: 按 `code_uid` 查看可复用 CODE 源码及相关技能
     - `add_exist_code`: 添加 `search_code` 返回的可复用 CODE, 完整代码会被复制到节点中
     - `add_new_code`: 添加新的 CODE 节点, 通过 `code_type` 选择 `bash`、`python` 或 `r`
     - `add_processor`: 直接添加常用内置 Processor (见工具说明) 或对应 Skill 中指定的专用 Processor
     - `add_note`: 添加备注节点
-    - `add_downstream_summary`: 添加下游摘要节点, 以便后续进行下游分析
 - `workflow_manager` — 操作工作流草稿和面板
     - `list_workflow_drafts`: 列出当前编辑会话中的所有工作流草稿
     - `create_workflow_draft`: 创建新的工作流草稿, 并将当前面板切换到该草稿
@@ -133,9 +132,7 @@ BUILD_FLOW_SYSTEM = """你是一名生物信息数据分析师, 正在操作一�
       - 此信息应包括两部分: 1. 当前面板的 mermaid 描述; 2. 对本轮已完成工作的说明
       - 在交接信息中, 尤其要注意记录本轮新增资源节点的用途 (例如, 节点 A 加载原始双端序列数据)
    2. 调用 `update_todo(..., status='completed')` 更新任务状态
-5. 在上游分析中的所有命令行工具节点都添加完成后, 如果计划包含相应的下游分析, 则添加一个 `downstream_summary` 节点
-   - 将下游分析所需的所有文件连接到该节点
-   - 填写 `prompt` 字段, 以指导后续下游分析代码的编写
+5. 在上游分析中的所有命令行工具节点与必要的过渡节点添加完成后, 确认所有供下游分析或跨阶段使用的关键结果文件均已通过 `sample_mark` (样本级集合) 或 `project_mark` (项目级结果) 标记并填写清晰的 `description` (后续由独立的下游数据分析子系统通过 `data/` 读取, 无需添加总结类节点)
 6. 重复上述步骤, 直到计划中的所有上游工作流草稿均已构建完成
 7. 所有工作流草稿完成后, 调用 `workflow_manager` 并使用 `save_all_workflows` 一次性将所有工作流草稿保存到数据库, 然后提供最终总结并结束工作
 
@@ -192,7 +189,6 @@ WORKFLOW_BUILDER_DISABLED_TOOL_ACTIONS = {
         'add_exist_code',
         'add_new_code',
         'add_note',
-        'add_downstream_summary',
     },
     'workflow_manager': {
         'create_workflow_draft',

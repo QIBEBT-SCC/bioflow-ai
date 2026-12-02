@@ -1,4 +1,11 @@
-from bioflow_ai.models.agent import AgentEvent, AgentMessage, AgentRun, AgentRunTarget, AgentSession
+from bioflow_ai.models.agent import (
+    AgentEvent,
+    AgentMessage,
+    AgentRun,
+    AgentRunDownstreamTarget,
+    AgentRunTarget,
+    AgentSession,
+)
 from bioflow_ai.models.base import Base
 from bioflow_ai.models.code import CodeDefine
 from bioflow_ai.models.downstream import DownstreamNodeRun, DownstreamRun, DownstreamWorkflow
@@ -14,6 +21,7 @@ __all__ = [
     'AgentEvent',
     'AgentMessage',
     'AgentRun',
+    'AgentRunDownstreamTarget',
     'AgentRunTarget',
     'AgentSession',
     'Base',

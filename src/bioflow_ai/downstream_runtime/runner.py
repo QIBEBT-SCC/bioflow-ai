@@ -175,7 +175,7 @@ def run_pipeline(
     """Validate and execute a downstream workflow in one Python process with in-memory handoff."""
     os.environ['MPLBACKEND'] = 'Agg'
     ws = workspace.resolve()
-    resolved_run_uid = run_uid or str(uuid.uuid4())
+    resolved_run_uid = run_uid or os.environ.get('BIOFLOW_DS_RUN_UID') or str(uuid.uuid4())
 
     (ws / '.cache').mkdir(parents=True, exist_ok=True)
     (ws / 'outputs').mkdir(parents=True, exist_ok=True)

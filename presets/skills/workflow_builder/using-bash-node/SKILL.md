@@ -32,8 +32,8 @@ Use Bash when the output depends on upstream files or directories and can be exp
 Do not use a Bash node for:
 
 - running bioinformatics command-line software; use an existing tool node or create a tool node so that the software version and container are explicit;
-- a systematic downstream statistical analysis, data-mining procedure, or visualization workflow in Python or R; use `downstream_summary` to describe that analysis;
-- invoking Python or R inside Bash. If a deterministic workflow adapter genuinely requires Python and its output feeds another node, use a Python code node; use `downstream_summary` for systematic analysis.
+- a systematic downstream statistical analysis, data-mining procedure, or visualization workflow in Python or R; mark the required upstream outputs with `sample_mark` or `project_mark` (with clear descriptions) so the downstream analysis subsystem can consume them after upstream execution;
+- invoking Python or R inside Bash. If a deterministic workflow adapter genuinely requires Python and its output feeds another node, use a Python code node; use `sample_mark`/`project_mark` + the downstream analysis subsystem for systematic analysis.
 
 ## Available Operations
 

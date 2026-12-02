@@ -24,13 +24,13 @@ from bioflow_ai.schemas.downstream import (
     DownstreamTriggerMode,
 )
 from bioflow_ai.services._transaction import committing
-from bioflow_ai.services.code.workspace import PYTHON_CODE_IMAGE
 from bioflow_ai.services.downstream.events import (
     publish_downstream_event,
     publish_workspace_changed,
     workflow_mutex,
 )
 from bioflow_ai.services.downstream.workspace import (
+    DOWNSTREAM_PYTHON_IMAGE,
     build_downstream_mounts,
     needs_env_sync,
     sync_downstream_env,
@@ -206,6 +206,7 @@ def ingest_run_result(
     container_output: str = '',
     timed_out: bool = False,
     cancelled: bool = False,
+    keep_running: bool = False,
 ) -> DownstreamRun:
     """Persist ``_run_result.json`` (or fallback ``_run_events.jsonl`` crash recovery) into DB."""
     run = downstream_crud.get_run(session, run_uid)
@@ -252,10 +253,13 @@ def ingest_run_result(
                     duration_ms=int(node_info.get('duration_ms') or 0),
                 )
         run_status_str = str(parsed_result.get('status') or 'failed')
-        run.status = DownstreamRunStatus.SUCCEEDED if run_status_str == 'succeeded' else DownstreamRunStatus.FAILED
         run.env_hash = parsed_result.get('env_hash') or compute_env_hash(workspace)
         run.error_message = parsed_result.get('error_message')
-        run.end_time = utc_now()
+        if keep_running:
+            run.status = DownstreamRunStatus.RUNNING
+        else:
+            run.status = DownstreamRunStatus.SUCCEEDED if run_status_str == 'succeeded' else DownstreamRunStatus.FAILED
+            run.end_time = utc_now()
         workflow.latest_run_uid = run.uid
         workflow.update_time = utc_now()
         session.flush()
@@ -304,12 +308,65 @@ def ingest_run_result(
                 status=DownstreamNodeRunStatus.CANCELLED,
             )
 
-    run.status = DownstreamRunStatus.CANCELLED if cancelled else DownstreamRunStatus.FAILED
     run.env_hash = compute_env_hash(workspace)
     run.error_message = crash_msg
-    run.end_time = utc_now()
+    if keep_running and not cancelled:
+        run.status = DownstreamRunStatus.RUNNING
+    else:
+        run.status = DownstreamRunStatus.CANCELLED if cancelled else DownstreamRunStatus.FAILED
+        run.end_time = utc_now()
     workflow.latest_run_uid = run.uid
     workflow.update_time = utc_now()
+    session.flush()
+    return run
+
+
+def finalize_agent_step_run(
+    session: Session,
+    run_uid: uuid.UUID,
+    workspace: Path,
+    *,
+    cancelled: bool = False,
+    error_message: str | None = None,
+) -> DownstreamRun | None:
+    """Finalize an interactive ``agent_step`` ``DownstreamRun`` when the agent session finishes."""
+    run = downstream_crud.get_run(session, run_uid)
+    if run is None:
+        return None
+    workflow = downstream_crud.get_workflow(session, run.workflow_uid)
+    if cancelled:
+        run.status = DownstreamRunStatus.CANCELLED
+        run.error_message = error_message or 'Agent run was cancelled.'
+    elif error_message:
+        run.status = DownstreamRunStatus.FAILED
+        run.error_message = error_message
+    else:
+        graph, _ = load_graph(workspace)
+        current_node_ids = {node.id for node in graph.nodes} if graph is not None else set()
+        node_runs = downstream_crud.list_node_runs(session, run_uid)
+        relevant_runs = [nr for nr in node_runs if not current_node_ids or nr.node_id in current_node_ids]
+        failed_runs = [nr for nr in relevant_runs if nr.status == DownstreamNodeRunStatus.FAILED]
+        if failed_runs:
+            run.status = DownstreamRunStatus.FAILED
+            run.error_message = run.error_message or failed_runs[0].error_message
+        else:
+            incomplete_runs = [
+                nr
+                for nr in relevant_runs
+                if nr.status not in {DownstreamNodeRunStatus.SUCCEEDED, DownstreamNodeRunStatus.CACHED}
+            ]
+            if incomplete_runs:
+                run.status = DownstreamRunStatus.FAILED
+                incomplete_ids = ', '.join(sorted(nr.node_id for nr in incomplete_runs))
+                run.error_message = run.error_message or f'Downstream nodes did not complete: {incomplete_ids}.'
+            else:
+                run.status = DownstreamRunStatus.SUCCEEDED
+                run.error_message = None
+    run.env_hash = compute_env_hash(workspace)
+    run.end_time = utc_now()
+    if workflow is not None:
+        workflow.latest_run_uid = run.uid
+        workflow.update_time = utc_now()
     session.flush()
     return run
 
@@ -403,7 +460,7 @@ def execute_downstream_run_sync(run_uid: uuid.UUID) -> None:
         timed_out = False
         try:
             exit_code, output = run_command(
-                PYTHON_CODE_IMAGE,
+                DOWNSTREAM_PYTHON_IMAGE,
                 mounts,
                 command,
                 workdir='/workspace',

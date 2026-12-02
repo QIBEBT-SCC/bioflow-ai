@@ -81,7 +81,6 @@ def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, An
                         'add_exist_code',
                         'add_new_code',
                         'add_note',
-                        'add_downstream_summary',
                     },
                     'workflow_manager': {'delete_node', 'fix_edge'},
                     'subgraph_node_manager': {'add'},

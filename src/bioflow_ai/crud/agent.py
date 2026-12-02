@@ -7,7 +7,14 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from bioflow_ai.models.agent import AgentEvent, AgentMessage, AgentRun, AgentRunTarget, AgentSession
+from bioflow_ai.models.agent import (
+    AgentEvent,
+    AgentMessage,
+    AgentRun,
+    AgentRunDownstreamTarget,
+    AgentRunTarget,
+    AgentSession,
+)
 from bioflow_ai.schemas.agent import ACTIVE_AGENT_RUN_STATUSES, AgentEventType
 
 
@@ -36,6 +43,27 @@ def get_run(session: Session, run_uid: uuid.UUID) -> AgentRun | None:
 
 def get_run_target(session: Session, run_uid: uuid.UUID) -> AgentRunTarget | None:
     return session.get(AgentRunTarget, run_uid)
+
+
+def get_run_downstream_target(session: Session, run_uid: uuid.UUID) -> AgentRunDownstreamTarget | None:
+    return session.get(AgentRunDownstreamTarget, run_uid)
+
+
+def get_latest_session_downstream_target(session: Session, session_uid: uuid.UUID) -> AgentRunDownstreamTarget | None:
+    statement = (
+        select(AgentRunDownstreamTarget)
+        .join(AgentRun, AgentRun.uid == AgentRunDownstreamTarget.agent_run_uid)
+        .where(AgentRun.session_uid == session_uid)
+        .order_by(AgentRun.create_time.desc(), AgentRun.uid.desc())
+        .limit(1)
+    )
+    return session.scalar(statement)
+
+
+def insert_run_downstream_target(session: Session, target: AgentRunDownstreamTarget) -> AgentRunDownstreamTarget:
+    session.add(target)
+    session.flush()
+    return target
 
 
 def list_completed_diagnoses(
@@ -214,11 +242,17 @@ def insert_run_records(
     message: AgentMessage,
     event: AgentEvent,
     target: AgentRunTarget | None,
+    downstream_target: AgentRunDownstreamTarget | None = None,
 ) -> None:
     """Flush the parent run before staging records that reference it."""
     session.add(run)
     session.flush()
-    session.add_all([message, event, *([target] if target is not None else [])])
+    records: list[object] = [message, event]
+    if target is not None:
+        records.append(target)
+    if downstream_target is not None:
+        records.append(downstream_target)
+    session.add_all(records)
 
 
 def insert_session(session: Session, agent_session: AgentSession) -> None:

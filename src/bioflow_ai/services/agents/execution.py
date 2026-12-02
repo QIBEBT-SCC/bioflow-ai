@@ -6,6 +6,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, ConfigDict
 
+from bioflow_ai.llm.agents.fs_agent.downstream_builder import build_downstream_builder
 from bioflow_ai.llm.agents.fs_agent.project_planner import build_project_planner
 from bioflow_ai.llm.agents.tool_agent import CreateToolAgent
 from bioflow_ai.llm.agents.workflow_agent.workflow_assistant import build_workflow_assistant
@@ -13,7 +14,14 @@ from bioflow_ai.llm.agents.workflow_agent.workflow_builder import build_workflow
 from bioflow_ai.llm.agents.workflow_agent.workflow_fixer import build_workflow_fixer
 from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
 
-RouteTask = Literal['workflow-builder', 'workflow-assistant', 'workflow-fixer', 'project-planner', 'tool-generator']
+RouteTask = Literal[
+    'workflow-builder',
+    'workflow-assistant',
+    'workflow-fixer',
+    'downstream-builder',
+    'project-planner',
+    'tool-generator',
+]
 
 AgentFactory = Callable[[Optional[BaseCheckpointSaver]], CompiledStateGraph]
 
@@ -44,6 +52,10 @@ AGENTS: dict[RouteTask, AgentSpec] = {
     'workflow-fixer': AgentSpec(
         description='Repair the current workflow template from the user request and any available diagnosis.',
         factory=build_workflow_fixer,
+    ),
+    'downstream-builder': AgentSpec(
+        description='Build, run, and visually verify downstream Python/Polars analysis and plotting workflows.',
+        factory=build_downstream_builder,
     ),
     'project-planner': AgentSpec(
         description='Register project samples from raw data and produce an approved analysis plan.',

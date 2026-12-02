@@ -606,6 +606,9 @@ def patch_layout(
 ) -> dict[str, DownstreamNodePosition]:
     """Update canvas node positions in DB without modifying workspace files or fingerprints."""
     workflow = _require_workflow(session, project_id, wf_uid)
+    if downstream_crud.get_active_run(session, wf_uid) is not None:
+        msg = 'Cannot update layout while a downstream run is active.'
+        raise DownstreamConflictError(msg)
     with committing(session):
         workflow.ui_layout = {k: {'x': v.x, 'y': v.y} for k, v in data.ui_layout.items()}
         workflow.update_time = utc_now()
@@ -627,6 +630,9 @@ def delete_workflow(session: Session, project_id: int, wf_uid: uuid.UUID) -> Non
 def sync_env(session: Session, project_id: int, wf_uid: uuid.UUID, *, force: bool = True) -> DownstreamEnvSyncResponse:
     """Explicitly sync the workflow's global ``uv`` environment."""
     workflow = _require_workflow(session, project_id, wf_uid)
+    if downstream_crud.get_active_run(session, wf_uid) is not None:
+        msg = 'Cannot sync environment while a downstream run is active.'
+        raise DownstreamConflictError(msg)
     workspace = Path(workflow.workspace_dir)
     with workflow_mutex(wf_uid):
         try:

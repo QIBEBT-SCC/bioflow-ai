@@ -20,9 +20,10 @@ from bioflow_ai.schemas.downstream import (
     AvailableProjectFile,
     AvailableSampleCollection,
 )
-from bioflow_ai.services.code.workspace import PYTHON_CODE_IMAGE
+from bioflow_ai.schemas.tool_config import ImageConfig
 from bioflow_ai.services.resource.collections import collection_has_entries, project_collections_root
 
+DOWNSTREAM_PYTHON_IMAGE = ImageConfig.from_str('docker.io/aye1032/biokit-coding:3.13-1.0.0')
 DEFAULT_RUNTIME_DEPENDENCIES: tuple[str, ...] = ('polars', 'matplotlib', 'pyarrow', 'loguru')
 DEFAULT_DEV_DEPENDENCIES: tuple[str, ...] = ('ruff', 'ty')
 
@@ -119,7 +120,7 @@ def init_downstream_workspace(workspace: Path, *, sync_env: bool = True) -> tupl
         *build_uv_mounts(),
     ]
     command = _uv_sync_command(index_url, include_init=True)
-    status, output = run_command(PYTHON_CODE_IMAGE, mounts, command, workdir='/workspace')
+    status, output = run_command(DOWNSTREAM_PYTHON_IMAGE, mounts, command, workdir='/workspace')
     log_path.write_text(output, encoding='utf-8')
 
     main_py = workspace / 'main.py'
@@ -149,7 +150,7 @@ def sync_downstream_env(workspace: Path, *, force: bool = False) -> tuple[bool, 
         *build_uv_mounts(),
     ]
     command = _uv_sync_command(index_url, include_init=False)
-    status, output = run_command(PYTHON_CODE_IMAGE, mounts, command, workdir='/workspace')
+    status, output = run_command(DOWNSTREAM_PYTHON_IMAGE, mounts, command, workdir='/workspace')
     log_path.write_text(output, encoding='utf-8')
     if status != 0:
         msg = f'Downstream uv sync failed (exit {status}):\n{output}'

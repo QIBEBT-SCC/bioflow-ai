@@ -122,16 +122,6 @@ class AddNoteSchema(BaseModel):
     )
 
 
-class AddSummarySchema(BaseModel):
-    """Add a downstream summary node."""
-
-    prompt: str = Field(description='Guidance for downstream analysis requirements.')
-    input_edges: list[BuildEdge] = Field(
-        default_factory=list,
-        description='The node has one `input_files` handle; connect every file required for downstream analysis.',
-    )
-
-
 VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'search_code': SearchCodeSchema,
     'view_code': ViewCodeSchema,
@@ -139,7 +129,6 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'add_exist_code': AddExistCodeSchema,
     'add_new_code': AddNewCodeSchema,
     'add_note': AddNoteSchema,
-    'add_downstream_summary': AddSummarySchema,
 }
 FIX_ONLY_OPERATES: dict[str, type[BaseModel] | None] = {
     'read_code': ReadCodeSchema,
@@ -154,7 +143,7 @@ HELP_MESSAGE = (
 
 @tool(parse_docstring=True)
 async def utility_node_manager(action: str, params: dict[str, Any], runtime: ToolRuntime[ProjectContext]) -> Command:
-    """Manage built-in processors, reusable or generated CODE nodes, notes, and downstream summaries.
+    """Manage built-in processors, reusable or generated CODE nodes, and notes.
 
     Common built-in processors (add directly via `add_processor`):
     - `select_file_in_folder`: Select one file by exact file name from an upstream folder.
@@ -336,26 +325,6 @@ async def utility_node_manager(action: str, params: dict[str, Any], runtime: Too
                     }
                 )
             return _add_note_node(validate_param.note_content, validate_param.anchor_node_id, runtime)
-
-        case 'add_downstream_summary':
-            try:
-                validate_param = AddSummarySchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('add_downstream_summary', e, AddSummarySchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _add_downstream_node(
-                validate_param.prompt,
-                validate_param.input_edges,
-                runtime,
-            )
 
         case _:
             return Command(
@@ -893,60 +862,6 @@ def _add_note_node(
             'messages': [
                 ToolMessage(
                     content=node_formatter(new_node, heading='Added Note Node'),
-                    tool_call_id=runtime.tool_call_id,
-                )
-            ],
-        }
-    )
-
-
-def _add_downstream_node(
-    prompt: str,
-    input_edges: list[BuildEdge],
-    runtime: ToolRuntime[ProjectContext],
-) -> Command:
-    """Add one downstream-summary node."""
-    exist_nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
-    input_handles = [Handle(name='input_files', description='The files required for downstream analyse')]
-
-    node_id, next_node_index = allocate_node_id(exist_nodes, runtime.state.get('next_node_index'))
-    new_node = BuildNode(
-        id=node_id,
-        name='downstream_summary',
-        type='downstream_summary',
-        input_handles=input_handles,
-        output_handles=[],
-        data={'prompt': prompt},
-    )
-
-    input_edges = bind_candidate_edges(node_id, input_edges)
-
-    result = validate_workflow(
-        workflow_document(
-            runtime.state,
-            nodes=[*exist_nodes, new_node],
-            edges=[*runtime.state.get('exist_edges', []), *input_edges],
-            project_id=runtime.context.project_id,
-        )
-    )
-    if not result.valid:
-        return Command(update={'messages': [ToolMessage(content=result.message, tool_call_id=runtime.tool_call_id)]})
-
-    node_name_map = {node.id: node.name for node in exist_nodes}
-    used_files = [
-        f'  - `{edge.source_node}` ({node_name_map[edge.source_node]}): `{edge.source_handle}`' for edge in input_edges
-    ]
-    content = node_formatter(new_node, heading='Added Downstream Summary Node')
-    if used_files:
-        content += '\n- connected_sources:\n' + '\n'.join(used_files)
-    return Command(
-        update={
-            'exist_nodes': [new_node],
-            'exist_edges': input_edges,
-            'next_node_index': next_node_index,
-            'messages': [
-                ToolMessage(
-                    content=content,
                     tool_call_id=runtime.tool_call_id,
                 )
             ],

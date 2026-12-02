@@ -118,6 +118,7 @@ override-dependencies = [
 only-include = [
     "src/bioflow_ai",
     "presets/code",
+    "presets/downstream",
     "presets/download_resources",
     "presets/skills",
     "presets/sql",
@@ -136,6 +137,7 @@ exclude = ["/src/bioflow_ai/cli/maintenance"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "presets/code" = "bioflow_ai/_resources/presets/code"
+"presets/downstream" = "bioflow_ai/_resources/presets/downstream"
 "presets/skills" = "bioflow_ai/_resources/presets/skills"
 "presets/sql" = "bioflow_ai/_resources/presets/sql"
 "deploy/config.example.toml" = "bioflow_ai/_resources/deploy/config.example.toml"
