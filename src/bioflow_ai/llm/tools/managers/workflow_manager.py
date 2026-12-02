@@ -570,19 +570,9 @@ def _view_workflow(runtime: ToolRuntime[ProjectContext]) -> Command:
 def _view_node(node_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     for n in effective_nodes(runtime.state.get('exist_nodes', []), runtime.state.get('exist_edges', [])):
         if n.id == node_id:
-            if n.type.startswith('code_'):
-                content = orjson.dumps(
-                    {
-                        'id': n.id,
-                        'name': n.name,
-                        'type': n.type,
-                        'description': n.data.get('description', ''),
-                    }
-                ).decode()
-            else:
-                content = node_formatter(n)
-                if n.type == 'tool':
-                    content += node_memory_hint(str(n.data['tool_uid']))
+            content = node_formatter(n, heading=f'Node `{n.id}`', include_code=False)
+            if n.type == 'tool':
+                content += node_memory_hint(str(n.data['tool_uid']))
             return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
 
     return Command(

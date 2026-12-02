@@ -1,6 +1,5 @@
 from typing import Any, Optional
 
-import orjson
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -26,6 +25,7 @@ from bioflow_ai.utils.formatters import (
     format_validation_error,
     manager_help_command,
     node_formatter,
+    node_schema_formatter,
 )
 from bioflow_ai.utils.llm.artifacts import latest_tool_artifact
 
@@ -182,11 +182,11 @@ async def resource_node_manager(action: str, params: dict[str, Any], runtime: To
 def _view_resource(resource_type: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     if resource_type == 'genome':
         content = (
-            'The system currently includes the following nodes for reference genomes (available resource_type):\n'
+            '## Genome Resource Types\n'
             '- `ncbi_genome`: Loads reference genomes and annotation files for any species from NCBI RefSeq based on species name or ID.\n'
             '- `GRCh38`: Loads the human reference genome released by GENCODE.\n'
             '- `GRCm39`: Loads the mouse reference genome released by GENCODE.\n\n'
-            'Refer to the respective nodes for more details.'
+            'Inspect the specific `resource_type` with `action="view"` for handle details.'
         )
         return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
 
@@ -203,16 +203,14 @@ def _view_resource(resource_type: str, runtime: ToolRuntime[ProjectContext]) -> 
         )
 
     resource_schema = RESOURCES[resource_type]
-    node_obj = {
-        'name': resource_type,
-        'type': resource_type,
-        'description': resource_schema.get('description', ''),
-        'input_handles': [{'name': h.name, 'description': h.description} for h in resource_schema['input_handles']],
-        'output_handles': [{'name': h.name, 'description': h.description} for h in resource_schema['output_handles']],
-    }
-    return Command(
-        update={'messages': [ToolMessage(content=orjson.dumps(node_obj).decode(), tool_call_id=runtime.tool_call_id)]}
+    content = node_schema_formatter(
+        heading=f'Resource `{resource_type}`',
+        node_type=resource_type,
+        description=resource_schema.get('description', ''),
+        input_handles=resource_schema['input_handles'],
+        output_handles=resource_schema['output_handles'],
     )
+    return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
 
 
 def _view_marks(
@@ -239,31 +237,19 @@ def _search_db(query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
         exist_dbs = db_crud.get_by_name_fuzzy(session, query, 10, offset=0)
 
     if exist_dbs:
-        db_blocks = [
-            (
-                f'<db id="{db.id}">\n'
-                f'  <name>{db.name}</name>\n'
-                f'  <description>{db.description}</description>\n'
-                f'  <path>{db.path}</path>\n'
-                f'</db>'
-            )
-            if db.path
-            else (
-                f'<db id="{db.id}">\n'
-                f'  <name>{db.name}</name>\n'
-                f'  <description>{db.description}</description>\n'
-                f'  <download_command>{db.download_command}</download_command>\n'
-                f'</db>'
-            )
-            for db in exist_dbs
-        ]
-        content = f'Based on the keywords, the following db nodes are available:\n\n{"\n".join(db_blocks)}'
+        db_blocks = []
+        for db in exist_dbs:
+            lines = [f'### [{db.id}] {db.name}']
+            if db.description and db.description.strip():
+                lines.append(f'- description: {db.description.strip()}')
+            if db.path:
+                lines.append(f'- path: `{db.path}`')
+            else:
+                lines.append(f'- download_command: `{db.download_command}`')
+            db_blocks.append('\n'.join(lines))
+        content = f'## Matching Biological Databases ({len(exist_dbs)})\n\n' + '\n\n'.join(db_blocks)
     else:
-        content = (
-            'Based on the keywords you provided, no results found. Use another keyword to search.'
-            'Or consider use `create_db` action '
-            'explaining that a database is needed here and how to download it.'
-        )
+        content = f'No biological databases matched "{query}". Try another keyword or use `action="create_db"`.'
 
     return Command(
         update={
@@ -410,7 +396,7 @@ def _add_resource(
             'next_node_index': next_node_index,
             'messages': [
                 ToolMessage(
-                    content=f'add new resource node:\n{node_formatter(new_node)}',
+                    content=node_formatter(new_node, heading='Added Resource Node'),
                     tool_call_id=runtime.tool_call_id,
                 )
             ],
