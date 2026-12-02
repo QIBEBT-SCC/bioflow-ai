@@ -259,8 +259,8 @@ def manager_help_command(
 def handle_formatter(handles: Sequence[Handle], *, indent: int = 2) -> list[str]:
     """将工作流节点的 ``Handle`` 列表格式化为紧凑的 Markdown 子列表(含 ``shared_writable`` 标记).
 
-    使用位置: 由本模块 ``node_schema_formatter``, ``node_formatter`` 与 ``search_nodes_formatter``
-    内部复用, 用于统一输出 ``input_handles`` 和 ``output_handles``.
+    使用位置: 由本模块 ``node_formatter`` 与 ``search_nodes_formatter`` 内部复用,
+    用于统一输出 ``input_handles`` 和 ``output_handles``.
     """
     prefix = ' ' * indent
     lines: list[str] = []
@@ -278,38 +278,6 @@ def _format_scalar_or_json(value: Any) -> str:
     if isinstance(value, (dict, list)):
         return f'`{orjson.dumps(value, option=orjson.OPT_NON_STR_KEYS).decode()}`'
     return f'`{value}`'
-
-
-def node_schema_formatter(
-    *,
-    heading: str,
-    node_type: str,
-    description: str,
-    input_handles: Sequence[Handle],
-    output_handles: Sequence[Handle],
-) -> str:
-    """将静态资源节点或内置 Processor 节点的类型定义格式化为紧凑 Markdown.
-
-    使用位置: ``workflow_builder``, ``subgraph_builder`` 和 ``workflow_fixer`` 中的
-    ``resource_node_manager``(``view``) 与 ``utility_node_manager``(``view`` 查看内置 Processor).
-    """
-    lines = [
-        f'## {heading}',
-        f'- type: `{node_type}`',
-    ]
-    if description.strip():
-        lines.append(f'- description: {description.strip()}')
-    if input_handles:
-        lines.append('- input_handles:')
-        lines.extend(handle_formatter(input_handles))
-    else:
-        lines.append('- input_handles: none')
-    if output_handles:
-        lines.append('- output_handles:')
-        lines.extend(handle_formatter(output_handles))
-    else:
-        lines.append('- output_handles: none')
-    return '\n'.join(lines)
 
 
 def node_formatter(

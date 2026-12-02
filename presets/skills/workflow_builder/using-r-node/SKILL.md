@@ -9,13 +9,19 @@ Use an R code node for a bounded, deterministic file transformation whose output
 
 Prefer a tool node for bioinformatics command-line software and `downstream_summary` for terminal statistical analysis, clustering, visualization, biological interpretation, or other systematic scientific analysis. When additional R packages are needed, the script itself checks availability and installs missing packages.
 
+## Related Nodes
+
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `bind_param` | `utility_node_manager` (`add_processor`) | `parameter` | `file` | `file_with_param` |
+
 ## Inputs and Request
 
 Every upstream input must pass through its own `bind_param` processor before connecting to the R node:
 
-- Connect file or directory inputs to `input_files`.
-- Connect dynamic text value inputs (`value_string`, `read_file_content`, or a subgraph boundary input carrying text) to
-  `input_values`.
+- Connect each upstream source to `bind_param`'s `file` input handle, and connect `bind_param`'s `file_with_param` output handle to:
+  - `input_files` for file or directory inputs;
+  - `input_values` for dynamic text value inputs (`value_string`, `read_file_content`, or a subgraph boundary input carrying text).
 
 Use a distinct named option such as `--counts`, `--metadata`, or `--organism` for each input; option names must be
 unique across both handles. Use `input_values` only for dynamic values such as `sample:<key>` metadata, upstream

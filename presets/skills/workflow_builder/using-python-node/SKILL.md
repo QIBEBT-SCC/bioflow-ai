@@ -16,13 +16,20 @@ The fact that an operation can be implemented in Python is not enough reason to 
 
 The strongest signal for a Python code node is that a later workflow node cannot run until this small transformation produces a file, while implementing it in Bash would be fragile or obscure.
 
+## Related Nodes
+
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `bind_param` | `utility_node_manager` (`add_processor`) | `parameter` | `file` | `file_with_param` |
+| `text_file` | `resource_node_manager` (`add`) | `file_name`, `content` | - | `file_path` |
+
 ## Inputs and Request
 
 Every upstream input must pass through its own `bind_param` processor node before connecting to the Python node:
 
-- Connect file or directory inputs to `input_files`.
-- Connect text value inputs (`value_string` or `read_file_content`, or a subgraph boundary input carrying text) to
-  `input_values`.
+- Connect each upstream source to `bind_param`'s `file` input handle, and connect `bind_param`'s `file_with_param` output handle to:
+  - `input_files` for file or directory inputs;
+  - `input_values` for text value inputs (`value_string`, `read_file_content`, or a subgraph boundary input carrying text).
 
 Give each binding a descriptive long option such as `--input-json`, `--metadata-table`, or `--organism`; option names
 must be unique across both `input_files` and `input_values`. Use `input_values` only for dynamic values such as sample

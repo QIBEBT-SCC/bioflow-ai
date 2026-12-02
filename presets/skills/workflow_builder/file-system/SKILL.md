@@ -24,6 +24,14 @@ Inspect initial resources, published workflow marks, and planned draft marks acr
 resource_node_manager(action="view_marks", params={})
 ```
 
+## Related Nodes
+
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `project_mark` | `utility_node_manager` (`add_processor`) | `mark_name`, `description` | `file` | - |
+| `sample_mark` | `utility_node_manager` (`add_processor`) | `mark_name`, `description` | `file` | - |
+| `sample_mark_collection` | `resource_node_manager` (`add`) | `mark_name` | - | `folder_path` |
+
 ## Cross-Workflow Transfer
 
 | Need | Producer | Consumer |

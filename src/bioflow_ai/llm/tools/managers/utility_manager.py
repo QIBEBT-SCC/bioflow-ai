@@ -1,4 +1,3 @@
-import re
 from typing import Any, Literal
 
 from langchain_core.messages import ToolMessage
@@ -27,23 +26,22 @@ from bioflow_ai.utils.formatters import (
     format_validation_error,
     manager_help_command,
     node_formatter,
-    node_schema_formatter,
 )
 from bioflow_ai.utils.llm.retrievers import retrieve_auxiliary_nodes
 
 # ---- Schemas ----
 
 
-class SearchSchema(BaseModel):
-    """Search reusable CODE definitions and processors by functionality."""
+class SearchCodeSchema(BaseModel):
+    """Search reusable CODE definitions by functionality."""
 
-    query: str = Field(description='Briefly describe the CODE node, processor, or function to be searched for')
+    query: str = Field(description='Briefly describe the reusable CODE function to search for')
 
 
-class ViewSchema(BaseModel):
-    """View one processor or reusable CODE definition returned by search."""
+class ViewCodeSchema(BaseModel):
+    """View one reusable CODE definition returned by search_code."""
 
-    node_id: str = Field(description='Processor name or reusable CODE UID returned by search')
+    code_uid: str = Field(description='UID of the reusable CODE definition returned by search_code')
 
 
 class ReadCodeSchema(BaseModel):
@@ -77,9 +75,9 @@ class AddProcessorSchema(BaseModel):
 
 
 class AddExistCodeSchema(BaseModel):
-    """Add an existing reusable CODE definition returned by search."""
+    """Add an existing reusable CODE definition returned by search_code."""
 
-    code_uid: str = Field(description='UID of the reusable CODE definition returned by search')
+    code_uid: str = Field(description='UID of the reusable CODE definition returned by search_code')
     input_edges: list[BuildEdge] = Field(
         default_factory=list,
         description=(
@@ -112,7 +110,7 @@ class AddNewCodeSchema(BaseModel):
 
 
 class AddNoteSchema(BaseModel):
-    """Add a note node to the workflow."""
+    """Add a note node to the workflow. When a note is used to describe a node, set `anchor_node_id` to the ID of an existing non-note node; for a global workflow note, omit this parameter."""
 
     note_content: str = Field(description='Specific content of the notes (as brief and precise as possible)')
     anchor_node_id: str | None = Field(
@@ -135,8 +133,8 @@ class AddSummarySchema(BaseModel):
 
 
 VALID_OPERATES: dict[str, type[BaseModel] | None] = {
-    'search': SearchSchema,
-    'view': ViewSchema,
+    'search_code': SearchCodeSchema,
+    'view_code': ViewCodeSchema,
     'add_processor': AddProcessorSchema,
     'add_exist_code': AddExistCodeSchema,
     'add_new_code': AddNewCodeSchema,
@@ -156,11 +154,28 @@ HELP_MESSAGE = (
 
 @tool(parse_docstring=True)
 async def utility_node_manager(action: str, params: dict[str, Any], runtime: ToolRuntime[ProjectContext]) -> Command:
-    """Manage processors, reusable or generated CODE nodes, notes, and summaries.
+    """Manage built-in processors, reusable or generated CODE nodes, notes, and downstream summaries.
+
+    Common built-in processors (add directly via `add_processor`):
+    - `select_file_in_folder`: Select one file by exact file name from an upstream folder.
+      args: `file_name` | in: `folder_path` | out: `file_path`
+    - `copy2folder`: Copy multiple input files into one named output folder.
+      args: `folder_name` | in: `files` | out: `folder_path`
+    - `rename_file`: Rename one file to a plain file name (no directory path).
+      args: `new_file_name` | in: `old_file` | out: `renamed_file`
+    - `compress`: Compress one file or directory (`.zip`/`.tar*` for files/dirs; `.gz`/`.bz2`/`.xz` for files only).
+      args: `compressed_file_name`, `compression_format` | in: `input_path` | out: `compressed_path`
+    - `decompress`: Automatically detect and decompress a compressed file or archive directory.
+      in: `compressed_path` | out: `output_path`
+
+    Specialized processors (`bind_param`, `read_file_content`, `join_path`, `collect_file_collection`,
+    `collect_mount_dirs`, `project_mark`, `sample_mark`) are documented in their corresponding Skills; load
+    the relevant Skill and call `add_processor` directly.
+    Use `search_code` and `view_code` to search and inspect reusable CODE definitions in the catalog.
 
     Args:
-        action: Action to be performed
-        params: Parameters used in the action
+        action: Action to be performed.
+        params: Parameters used in the action.
     """
     is_workflow_fix = isinstance(runtime.context, WorkflowFixContext)
     valid_operates = {**VALID_OPERATES, **FIX_ONLY_OPERATES} if is_workflow_fix else VALID_OPERATES
@@ -180,37 +195,37 @@ async def utility_node_manager(action: str, params: dict[str, Any], runtime: Too
         case 'help':
             return manager_help_command(params, valid_operates, HELP_MESSAGE, runtime.tool_call_id)
 
-        case 'search':
+        case 'search_code':
             try:
-                validate_param = SearchSchema.model_validate(params)
+                validate_param = SearchCodeSchema.model_validate(params)
             except ValidationError as e:
                 return Command(
                     update={
                         'messages': [
                             ToolMessage(
-                                content=format_validation_error('search', e, SearchSchema),
+                                content=format_validation_error('search_code', e, SearchCodeSchema),
                                 tool_call_id=runtime.tool_call_id,
                             )
                         ]
                     }
                 )
-            return await _search_nodes(validate_param.query, runtime)
+            return await _search_codes(validate_param.query, runtime)
 
-        case 'view':
+        case 'view_code':
             try:
-                validate_param = ViewSchema.model_validate(params)
+                validate_param = ViewCodeSchema.model_validate(params)
             except ValidationError as e:
                 return Command(
                     update={
                         'messages': [
                             ToolMessage(
-                                content=format_validation_error('view', e, ViewSchema),
+                                content=format_validation_error('view_code', e, ViewCodeSchema),
                                 tool_call_id=runtime.tool_call_id,
                             )
                         ]
                     }
                 )
-            return _view_node(validate_param.node_id, runtime)
+            return _view_code(validate_param.code_uid, runtime)
 
         case 'read_code':
             try:
@@ -430,65 +445,18 @@ async def _update_panel_code(params: UpdateCodeSchema, runtime: ToolRuntime[Proj
     )
 
 
-def _format_utility_search_results(
-    processors: list[dict[str, Any]],
-    codes: list[dict[str, Any]],
-) -> str:
-    """Format utility node search results as compact Markdown."""
-    sections = ['## Matching Utility Nodes']
-    if processors:
-        sections.append('### Processors')
-        sections.extend(f'- `{item["name"]}`: {str(item["description"]).strip()}' for item in processors)
-    if codes:
-        if processors:
-            sections.append('')
-        sections.append('### Reusable CODE')
-        sections.extend(
-            f'- `{item["code_uid"]}` ({item["node_type"]}): {str(item["description"]).strip()}' for item in codes
-        )
+def _format_code_search_results(codes: list[dict[str, Any]]) -> str:
+    """Format reusable CODE search results as compact Markdown."""
+    sections = [f'## Matching Reusable CODE ({len(codes)})']
+    sections.extend(
+        f'- `{item["code_uid"]}` ({item["node_type"]}): {str(item["description"]).strip()}' for item in codes
+    )
     return '\n'.join(sections)
 
 
-async def _search_nodes(query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
-    normalized_query = query.casefold()
-    named_processors = [
-        {'name': name, 'description': schema['description']}
-        for name, schema in PROCESSORS.items()
-        if any(
-            re.search(rf'(?<![a-z0-9_]){re.escape(alias)}(?![a-z0-9_])', normalized_query)
-            for alias in {name.casefold(), schema['name'].casefold()}
-        )
-    ]
-    if named_processors:
-        content = _format_utility_search_results(named_processors, [])
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content=content,
-                        tool_call_id=runtime.tool_call_id,
-                        artifact={'result_count': len(named_processors)},
-                    )
-                ]
-            }
-        )
-
+async def _search_codes(query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     results = await retrieve_auxiliary_nodes(query)
 
-    if not results:
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content='No matching processor or reusable CODE nodes found.',
-                        tool_call_id=runtime.tool_call_id,
-                        artifact={'result_count': 0},
-                    )
-                ]
-            }
-        )
-
-    processors: list[dict[str, Any]] = []
     codes: list[dict[str, Any]] = []
     for result in results:
         kind = result.metadata.get('kind')
@@ -500,43 +468,38 @@ async def _search_nodes(query: str, runtime: ToolRuntime[ProjectContext]) -> Com
                     'description': result.page_content,
                 }
             )
-        else:
-            processors.append(
-                {
-                    'name': result.metadata['name'],
-                    'description': result.page_content,
-                }
-            )
 
-    content = _format_utility_search_results(processors, codes)
+    if not codes:
+        return Command(
+            update={
+                'messages': [
+                    ToolMessage(
+                        content='No matching reusable CODE definitions found. Use `action="add_new_code"` if custom code is needed.',
+                        tool_call_id=runtime.tool_call_id,
+                        artifact={'result_count': 0},
+                    )
+                ]
+            }
+        )
+
+    content = _format_code_search_results(codes)
     return Command(
         update={
             'messages': [
                 ToolMessage(
                     content=content,
                     tool_call_id=runtime.tool_call_id,
-                    artifact={'result_count': len(processors) + len(codes)},
+                    artifact={'result_count': len(codes)},
                 )
             ]
         }
     )
 
 
-def _view_node(node_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
-    if node_id in PROCESSORS:
-        processor_schema = PROCESSORS[node_id]
-        content = node_schema_formatter(
-            heading=f'Processor `{node_id}`',
-            node_type=node_id,
-            description=processor_schema.get('description', ''),
-            input_handles=processor_schema['input_handles'],
-            output_handles=processor_schema['output_handles'],
-        )
-        return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
-
+def _view_code(code_uid: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     with Session(engine) as session:
         try:
-            code = code_crud.get(session, node_id)
+            code = code_crud.get(session, code_uid)
         except ValueError:
             code = None
 
@@ -545,7 +508,7 @@ def _view_node(node_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
                 update={
                     'messages': [
                         ToolMessage(
-                            content=f'Error: No processor or reusable CODE definition found for {node_id}.',
+                            content=f'Error: No reusable CODE definition found for UID {code_uid}.',
                             tool_call_id=runtime.tool_call_id,
                         )
                     ]
@@ -559,7 +522,7 @@ def _view_node(node_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
                 update={
                     'messages': [
                         ToolMessage(
-                            content=f'Error: Reusable CODE definition {node_id} has unsupported type {code.node_type}.',
+                            content=f'Error: Reusable CODE definition {code_uid} has unsupported type {code.node_type}.',
                             tool_call_id=runtime.tool_call_id,
                         )
                     ]
@@ -598,30 +561,47 @@ def _add_processor(
     input_edges: list[BuildEdge],
     runtime: ToolRuntime[ProjectContext],
 ) -> Command:
-    exist_nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
-    node_id, next_node_index = allocate_node_id(exist_nodes, runtime.state.get('next_node_index'))
-
     if processor_name not in PROCESSORS:
+        valid_processors = ', '.join(sorted(PROCESSORS))
         return Command(
             update={
                 'messages': [
                     ToolMessage(
-                        content='Error: Unknown processor name.',
+                        content=f'Error: Unknown processor name "{processor_name}". Valid processors: {valid_processors}.',
                         tool_call_id=runtime.tool_call_id,
                     )
                 ]
             }
         )
 
+    processor_schema = PROCESSORS[processor_name]
     arguments = arguments or {}
-    input_handles = PROCESSORS[processor_name]['input_handles']
+    try:
+        processor_schema['args'].model_validate(arguments)
+    except ValidationError as e:
+        return Command(
+            update={
+                'messages': [
+                    ToolMessage(
+                        content=format_validation_error(
+                            f'add_processor ({processor_name})', e, processor_schema['args']
+                        ),
+                        tool_call_id=runtime.tool_call_id,
+                    )
+                ]
+            }
+        )
+
+    exist_nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
+    node_id, next_node_index = allocate_node_id(exist_nodes, runtime.state.get('next_node_index'))
+    input_handles = processor_schema['input_handles']
 
     new_node = BuildNode(
         id=node_id,
-        name=PROCESSORS[processor_name]['name'],
+        name=processor_schema['name'],
         type=processor_name,
         input_handles=input_handles,
-        output_handles=PROCESSORS[processor_name]['output_handles'],
+        output_handles=processor_schema['output_handles'],
         data=arguments,
     )
 

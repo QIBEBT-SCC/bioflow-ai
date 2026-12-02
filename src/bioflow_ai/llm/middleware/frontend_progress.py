@@ -119,8 +119,10 @@ WORKFLOW_MANAGERS = {
 
 WORKFLOW_OPERATIONS = {
     'search': 'search',
+    'search_code': 'search',
     'search_db': 'search',
     'view': 'inspect',
+    'view_code': 'inspect',
     'view_marks': 'inspect',
     'view_workflow': 'inspect',
     'view_node': 'inspect',

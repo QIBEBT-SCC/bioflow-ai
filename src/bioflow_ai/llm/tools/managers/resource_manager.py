@@ -25,15 +25,8 @@ from bioflow_ai.utils.formatters import (
     format_validation_error,
     manager_help_command,
     node_formatter,
-    node_schema_formatter,
 )
 from bioflow_ai.utils.llm.artifacts import latest_tool_artifact
-
-
-class ViewResourceSchema(BaseModel):
-    """View details of a specific resource node type."""
-
-    resource_type: str = Field(description='The name of the resource node type to view details for')
 
 
 class SearchDbSchema(BaseModel):
@@ -68,7 +61,6 @@ class AddResourceSchema(BaseModel):
 
 
 VALID_OPERATES: dict[str, type[BaseModel] | None] = {
-    'view': ViewResourceSchema,
     'view_marks': None,
     'search_db': SearchDbSchema,
     'create_db': CreateDbSchema,
@@ -76,39 +68,35 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
 }
 
 HELP_MESSAGE = (
-    'Specify the action to inspect, for example: resource_node_manager(action="help", params={"action": "view"}).'
+    'Specify the action to inspect, e.g.: resource_node_manager(action="help", params={"action": "add"}).'
 )
 
 
 @tool(parse_docstring=True)
 async def resource_node_manager(action: str, params: dict[str, Any], runtime: ToolRuntime[ProjectContext]) -> Command:
-    """Resource node manager, execute operations related to resource nodes.
+    """Resource node manager for adding files, databases, and reference genomes to the workflow.
 
-    Resources include files, databases, variables, and so on.
+    Common resource types (add directly without a separate view call):
+    - `file`: Generic file or directory input (including single-end reads and `proj:`/`sample:` references).
+      args: `file_path` | out: `file_path`
+    - `sequence`: Paired-end FASTQ reads input (supports `sample:`/`proj:` references).
+      args: `r1`, `r2` | out: `r1`, `r2`
+    - `db`: Public biological database (call `search_db` or `create_db` first to obtain `db_id`).
+      args: `db_id` | out: `file_path`
+    - `GRCh38` / `GRCm39`: Human (GENCODE GRCh38) or mouse (GENCODE GRCm39) reference genome and aligner indexes.
+      out: `genome_fasta`, `annotation_gff`, `annotation_gtf`, `bowtie2_index`, `bwa_index`, `hisat2_index`, `minimap2_index`, `star_index`
+    - `ncbi_genome`: Any-species NCBI RefSeq reference genome and aligner indexes (connect `value_string` upstream first).
+      in: `species_name`, `ncbi_tax_id` | out: `genome_fasta`, `annotation_gff`, `annotation_gtf`, `bowtie2_index`, `bwa_index`, `hisat2_index`, `minimap2_index`, `star_index`
+
+    Other specialized resources are documented in their corresponding Skills; load the relevant Skill and call `add` directly.
 
     Args:
-        action: Action to be performed
-        params: Parameters used in the action
+        action: One of view_marks, search_db, create_db, add, or help.
+        params: Parameters used in the action.
     """
     match action:
         case 'help':
             return manager_help_command(params, VALID_OPERATES, HELP_MESSAGE, runtime.tool_call_id)
-
-        case 'view':
-            try:
-                validate_param = ViewResourceSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('view', e, ViewResourceSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _view_resource(validate_param.resource_type, runtime)
 
         case 'view_marks':
             return _view_marks(runtime)
@@ -177,40 +165,6 @@ async def resource_node_manager(action: str, params: dict[str, Any], runtime: To
                     ]
                 }
             )
-
-
-def _view_resource(resource_type: str, runtime: ToolRuntime[ProjectContext]) -> Command:
-    if resource_type == 'genome':
-        content = (
-            '## Genome Resource Types\n'
-            '- `ncbi_genome`: Loads reference genomes and annotation files for any species from NCBI RefSeq based on species name or ID.\n'
-            '- `GRCh38`: Loads the human reference genome released by GENCODE.\n'
-            '- `GRCm39`: Loads the mouse reference genome released by GENCODE.\n\n'
-            'Inspect the specific `resource_type` with `action="view"` for handle details.'
-        )
-        return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
-
-    if resource_type not in RESOURCES:
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content=f'Error: Unknown resource type: {resource_type}.',
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ]
-            }
-        )
-
-    resource_schema = RESOURCES[resource_type]
-    content = node_schema_formatter(
-        heading=f'Resource `{resource_type}`',
-        node_type=resource_type,
-        description=resource_schema.get('description', ''),
-        input_handles=resource_schema['input_handles'],
-        output_handles=resource_schema['output_handles'],
-    )
-    return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
 
 
 def _view_marks(
@@ -309,9 +263,6 @@ def _add_resource(
     runtime: ToolRuntime[ProjectContext],
     arguments: Optional[dict[str, Any]] = None,
 ) -> Command:
-    exist_nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
-    node_id, next_node_index = allocate_node_id(exist_nodes, runtime.state.get('next_node_index'))
-
     if resource_type not in RESOURCES:
         return Command(
             update={
@@ -325,29 +276,28 @@ def _add_resource(
         )
 
     resource_schema = RESOURCES[resource_type]
+    arguments = arguments or {}
+    try:
+        resource_schema['args'].model_validate(arguments)
+    except ValidationError as e:
+        return Command(
+            update={
+                'messages': [
+                    ToolMessage(
+                        content=format_validation_error(f'add ({resource_type})', e, resource_schema['args']),
+                        tool_call_id=runtime.tool_call_id,
+                    )
+                ]
+            }
+        )
 
-    if arguments is None:
-        arguments = {}
+    exist_nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
+    node_id, next_node_index = allocate_node_id(exist_nodes, runtime.state.get('next_node_index'))
 
-    node_data = {}
+    node_data: dict[str, Any]
     match resource_type:
-        case 'value_string':
-            node_data = arguments
-        case 'genome':
-            return Command(
-                update={
-                    'messages': [
-                        ToolMessage(
-                            content='You should use a specific reference genome node type rather than "genome" as the value for `resource_type`.',
-                            tool_call_id=runtime.tool_call_id,
-                        )
-                    ]
-                }
-            )
         case 'ncbi_genome' | 'GRCh38' | 'GRCm39':
             node_data = {'required_index': []}
-        case 'db':
-            node_data = arguments
         case _:
             node_data = arguments
 
