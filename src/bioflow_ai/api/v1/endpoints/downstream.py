@@ -6,7 +6,8 @@ import uuid
 from typing import Annotated, Any, Literal, NoReturn
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from bioflow_ai.core.auth import UserDep
@@ -34,6 +35,7 @@ from bioflow_ai.schemas.downstream import (
     ParseSignatureResponse,
 )
 from bioflow_ai.services.downstream import events as downstream_events
+from bioflow_ai.services.downstream import export as downstream_export
 from bioflow_ai.services.downstream import workflow as downstream_service
 from bioflow_ai.services.downstream import workspace as downstream_workspace
 from bioflow_ai.services.file_preview.browser import serve_file
@@ -396,3 +398,32 @@ async def get_downstream_output_file(
     except downstream_service.DownstreamServiceError as error:
         _raise_service_error(error)
     return await serve_file(path, inline=not download)
+
+
+@router.get('/{wf_uid}/export')
+def export_downstream_workflow(
+    project_id: int,
+    wf_uid: uuid.UUID,
+    session: SessionDep,
+    current_user: UserDep,
+    *,
+    include_data: bool = True,
+    max_data_mb: Annotated[int, Query(ge=0, le=500)] = downstream_export.DEFAULT_MAX_DATA_MB,
+) -> FileResponse:
+    del current_user
+    try:
+        pkg = downstream_export.build_downstream_export_zip(
+            session,
+            project_id,
+            wf_uid,
+            include_data=include_data,
+            max_data_mb=max_data_mb,
+        )
+    except downstream_service.DownstreamServiceError as error:
+        _raise_service_error(error)
+    return FileResponse(
+        path=pkg.archive_path,
+        media_type='application/zip',
+        headers={'Content-Disposition': downstream_export.build_content_disposition(pkg)},
+        background=BackgroundTask(downstream_export.cleanup_export_archive, pkg.archive_path),
+    )
