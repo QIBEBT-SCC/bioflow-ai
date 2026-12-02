@@ -48,7 +48,7 @@ async def authorize_project_request(
     sample_suffix = path.partition('/samples')[2]
     private_sample_content = '/samples' in path and sample_suffix.rstrip('/') not in {'', '/count'}
     private_content = private_sample_content or any(
-        segment in path for segment in ('/runs', '/agent-files', '/file-mappings', '/package')
+        segment in path for segment in ('/runs', '/agent-files', '/file-mappings', '/package', '/downstream')
     )
     personal_action = path.endswith(('/star', '/unstar'))
 

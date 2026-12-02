@@ -1,27 +1,30 @@
-"""Direct Polars-backed CSV and TSV previews."""
+"""Direct Polars-backed CSV, TSV, and Parquet previews."""
 
 # Stable UI-facing parser messages are intentionally raised at their call sites.
 # ruff: noqa: EM101, EM102, TRY003
 
 import math
+from collections.abc import Mapping
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, NoReturn
 
 import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 
 class TablePreviewError(ValueError):
-    """A CSV/TSV preview request that cannot be evaluated."""
+    """A CSV/TSV/Parquet preview request that cannot be evaluated."""
 
 
 def table_file_kind(path: Path) -> str:
-    """Return the delimiter-defined table kind."""
+    """Return the table format kind."""
     suffix = path.suffix.lower()
-    if suffix in {'.csv', '.tsv'}:
+    if suffix in {'.csv', '.tsv', '.parquet'}:
         return suffix[1:]
-    raise TablePreviewError('Table preview supports CSV and TSV files only.')
+    raise TablePreviewError('Table preview supports CSV, TSV, and Parquet files only.')
 
 
 def _read_table(path: Path) -> tuple[pl.DataFrame, str]:
@@ -56,7 +59,26 @@ def _data_kind(dtype: pl.DataType) -> str:
 
 def table_metadata(path: Path) -> dict[str, Any]:
     """Read a table and describe its rows, columns, and inferred types."""
-    frame, kind = _read_table(path)
+    kind = table_file_kind(path)
+    if kind == 'parquet':
+        try:
+            num_rows = pq.read_metadata(path).num_rows
+            schema = pl.scan_parquet(path).collect_schema()
+            file_size = path.stat().st_size
+        except (OSError, pl.exceptions.PolarsError, pa.ArrowInvalid) as error:
+            raise TablePreviewError('File is not valid Parquet data.') from error
+        return {
+            'kind': kind,
+            'supported': True,
+            'file_size': file_size,
+            'row_count': num_rows,
+            'delimiter': None,
+            'columns': [
+                {'name': name, 'dtype': str(dtype), 'kind': _data_kind(dtype)} for name, dtype in schema.items()
+            ],
+        }
+
+    frame, _ = _read_table(path)
     return {
         'kind': kind,
         'supported': True,
@@ -106,11 +128,11 @@ def _filter_value(dtype: pl.DataType, value: str | None) -> Any:
     return value
 
 
-def _apply_filters(frame: pl.DataFrame, filters: list[dict[str, Any]]) -> pl.DataFrame:
-    expressions = []
+def _filter_expressions(schema: Mapping[str, pl.DataType], filters: list[dict[str, Any]]) -> list[pl.Expr]:
+    expressions: list[pl.Expr] = []
     for item in filters:
         name = item['column']
-        if name not in frame.schema:
+        if name not in schema:
             raise TablePreviewError('A filter references a column that is not present.')
         operator = item['operator']
         column = pl.col(name)
@@ -120,7 +142,7 @@ def _apply_filters(frame: pl.DataFrame, filters: list[dict[str, Any]]) -> pl.Dat
         if operator == 'is_not_null':
             expressions.append(column.is_not_null())
             continue
-        value = _filter_value(frame.schema[name], item.get('value'))
+        value = _filter_value(schema[name], item.get('value'))
         if operator == 'contains':
             expressions.append(column.cast(pl.String).str.contains(str(value), literal=True).fill_null(value=False))
         elif operator == 'equals':
@@ -128,8 +150,8 @@ def _apply_filters(frame: pl.DataFrame, filters: list[dict[str, Any]]) -> pl.Dat
         elif operator == 'not_equals':
             expressions.append((column != value).fill_null(value=False))
         elif operator in {'gt', 'gte', 'lt', 'lte'}:
-            if _data_kind(frame.schema[name]) not in {'integer', 'number', 'temporal'}:
-                raise TablePreviewError(f'{operator} is not valid for {frame.schema[name]}.')
+            if _data_kind(schema[name]) not in {'integer', 'number', 'temporal'}:
+                raise TablePreviewError(f'{operator} is not valid for {schema[name]}.')
             comparisons = {
                 'gt': column > value,
                 'gte': column >= value,
@@ -139,6 +161,11 @@ def _apply_filters(frame: pl.DataFrame, filters: list[dict[str, Any]]) -> pl.Dat
             expressions.append(comparisons[operator].fill_null(value=False))
         else:
             raise TablePreviewError('Unknown table filter operator.')
+    return expressions
+
+
+def _apply_filters(frame: pl.DataFrame, filters: list[dict[str, Any]]) -> pl.DataFrame:
+    expressions = _filter_expressions(frame.schema, filters)
     return frame.filter(*expressions) if expressions else frame
 
 
@@ -156,6 +183,31 @@ def _cell(value: Any) -> Any:
     return value
 
 
+def _profile_expressions(column: str, dtype: pl.DataType) -> tuple[str, list[pl.Expr]]:
+    data_kind = _data_kind(dtype)
+    expressions = [
+        pl.len().alias('count'),
+        pl.col(column).null_count().alias('null_count'),
+        pl.col(column).n_unique().alias('unique_count'),
+    ]
+    if data_kind in {'integer', 'number'}:
+        expressions.extend(
+            [
+                pl.col(column).min().alias('minimum'),
+                pl.col(column).max().alias('maximum'),
+                pl.col(column).mean().alias('mean'),
+            ]
+        )
+    elif data_kind == 'temporal':
+        expressions.extend(
+            [
+                pl.col(column).min().alias('minimum'),
+                pl.col(column).max().alias('maximum'),
+            ]
+        )
+    return data_kind, expressions
+
+
 def query_table(
     path: Path,
     *,
@@ -166,9 +218,45 @@ def query_table(
     filters: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Load a table, apply simple operations, and return one page."""
-    frame, _ = _read_table(path)
+    kind = table_file_kind(path)
     if len(columns) != len(set(columns)):
         raise TablePreviewError('Selected columns must be distinct.')
+
+    if kind == 'parquet':
+        try:
+            lf = pl.scan_parquet(path)
+            schema = lf.collect_schema()
+        except (OSError, pl.exceptions.PolarsError) as error:
+            raise TablePreviewError('File is not valid Parquet data.') from error
+        if any(column not in schema for column in columns):
+            raise TablePreviewError('A selected column is not present in this table.')
+        expressions = _filter_expressions(schema, filters)
+        if expressions:
+            lf = lf.filter(*expressions)
+            total = int(lf.select(pl.len()).collect().item())
+        else:
+            try:
+                total = pq.read_metadata(path).num_rows
+            except (OSError, pa.ArrowInvalid) as error:
+                raise TablePreviewError('File is not valid Parquet data.') from error
+        if sort:
+            if sort['column'] not in schema:
+                raise TablePreviewError('The sort column is not present in this table.')
+            lf = lf.sort(sort['column'], descending=sort['direction'] == 'desc', nulls_last=True)
+        try:
+            result = lf.select(columns).slice(offset, limit).collect()
+        except (OSError, pl.exceptions.PolarsError) as error:
+            raise TablePreviewError('File is not valid Parquet data.') from error
+        return {
+            'columns': columns,
+            'rows': [[_cell(value) for value in row] for row in result.rows()],
+            'offset': offset,
+            'limit': limit,
+            'total': total,
+            'has_more': offset + result.height < total,
+        }
+
+    frame, _ = _read_table(path)
     if any(column not in frame.schema for column in columns):
         raise TablePreviewError('A selected column is not present in this table.')
     frame = _apply_filters(frame, filters)
@@ -190,35 +278,41 @@ def query_table(
 
 def profile_column(path: Path, *, column: str, filters: list[dict[str, Any]]) -> dict[str, Any]:
     """Load a table and summarize one column after filtering."""
+    kind = table_file_kind(path)
+    if kind == 'parquet':
+        try:
+            lf = pl.scan_parquet(path)
+            schema = lf.collect_schema()
+        except (OSError, pl.exceptions.PolarsError) as error:
+            raise TablePreviewError('File is not valid Parquet data.') from error
+        if column not in schema:
+            raise TablePreviewError('The profile column is not present in this table.')
+        expressions_filter = _filter_expressions(schema, filters)
+        if expressions_filter:
+            lf = lf.filter(*expressions_filter)
+        dtype = schema[column]
+        data_kind, expressions = _profile_expressions(column, dtype)
+        try:
+            row = lf.select(expressions).collect().row(0, named=True)
+        except (OSError, pl.exceptions.PolarsError) as error:
+            raise TablePreviewError('File is not valid Parquet data.') from error
+        return {
+            'column': column,
+            'dtype': str(dtype),
+            'kind': data_kind,
+            **{name: _cell(value) for name, value in row.items()},
+        }
+
     frame, _ = _read_table(path)
     if column not in frame.schema:
         raise TablePreviewError('The profile column is not present in this table.')
     frame = _apply_filters(frame, filters)
-    data_kind = _data_kind(frame.schema[column])
-    expressions = [
-        pl.len().alias('count'),
-        pl.col(column).null_count().alias('null_count'),
-        pl.col(column).n_unique().alias('unique_count'),
-    ]
-    if data_kind in {'integer', 'number'}:
-        expressions.extend(
-            [
-                pl.col(column).min().alias('minimum'),
-                pl.col(column).max().alias('maximum'),
-                pl.col(column).mean().alias('mean'),
-            ]
-        )
-    elif data_kind == 'temporal':
-        expressions.extend(
-            [
-                pl.col(column).min().alias('minimum'),
-                pl.col(column).max().alias('maximum'),
-            ]
-        )
+    dtype = frame.schema[column]
+    data_kind, expressions = _profile_expressions(column, dtype)
     row = frame.select(expressions).row(0, named=True)
     return {
         'column': column,
-        'dtype': str(frame.schema[column]),
+        'dtype': str(dtype),
         'kind': data_kind,
         **{name: _cell(value) for name, value in row.items()},
     }

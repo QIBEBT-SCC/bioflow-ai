@@ -12,6 +12,7 @@ from bioflow_ai.api.v1.endpoints import (
     auth,
     code,
     code_agent,
+    downstream,
     genome,
     library,
     notification,
@@ -107,6 +108,12 @@ def create_app(*, log_requests: bool = False) -> FastAPI:
         project.router,
         prefix='/api/v1/projects',
         tags=['project'],
+        dependencies=[*protected, Depends(authorize_project_request)],
+    )
+    app.include_router(
+        downstream.router,
+        prefix='/api/v1/projects/{project_id}/downstream',
+        tags=['downstream'],
         dependencies=[*protected, Depends(authorize_project_request)],
     )
     app.include_router(

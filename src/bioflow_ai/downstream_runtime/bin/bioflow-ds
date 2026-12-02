@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ -x /workspace/.venv/bin/python ]; then
+  exec /workspace/.venv/bin/python /opt/bioflow-ds/cli.py "$@"
+fi
+exec python3 /opt/bioflow-ds/cli.py "$@"
