@@ -7,7 +7,7 @@ description: Workflow-builder guidance for choosing an R code node, preparing it
 
 Use an R code node for a bounded, deterministic file transformation whose output is required by a later workflow node and is naturally expressed in base R. The node runs one script with R 4.4.3 in a fixed container.
 
-Prefer a tool node for bioinformatics command-line software. Use an R code node for R/Bioconductor-specific statistical steps (such as `DESeq2`, `edgeR`, `limma`, `clusterProfiler`, or `Seurat`) that lack a clean Python alternative and mark their table outputs with `project_mark` for handoff; leave general downstream statistical aggregation and Python/Polars visualization to the downstream analysis subsystem. When additional R packages are needed, the script itself checks availability and installs missing packages.
+Prefer a tool node for bioinformatics command-line software. Use an R code node for R/Bioconductor-specific statistical steps (such as `DESeq2`, `edgeR`, `limma`, `clusterProfiler`, or `Seurat`) that lack a clean Python alternative, and mark their table outputs (`project_mark` or `sample_mark` matching workflow scope) only when a subsequent workflow or downstream script analysis needs to read them; leave general downstream statistical aggregation and Python/Polars visualization to the downstream analysis subsystem. When additional R packages are needed, the script itself checks availability and installs missing packages.
 
 ## Related Nodes
 

@@ -12,7 +12,7 @@ The fact that an operation can be implemented in Python is not enough reason to 
 - a `text_file` resource when the content is already known while designing the workflow;
 - a Bash code node when standard Linux commands, `fd`, `rg`, `jq`, `yq`, or `mlr` express the transformation clearly;
 - a tool node for bioinformatics command-line software;
-- `sample_mark` / `project_mark` (handing outputs to the dedicated downstream analysis subsystem) for statistical analysis, clustering, visualization, data mining, biological interpretation, or other systematic scientific analysis.
+- the dedicated downstream analysis subsystem (marking only the specific upstream outputs it directly reads via `sample_mark` / `project_mark`) for statistical analysis, clustering, visualization, data mining, biological interpretation, or other systematic scientific analysis.
 
 The strongest signal for a Python code node is that a later workflow node cannot run until this small transformation produces a file, while implementing it in Bash would be fragile or obscure.
 
@@ -61,4 +61,4 @@ result that another node must consume, with `file_name` exactly matching the pla
    returned code, including its dependencies and output file names.
 6. Add `select_file_in_folder` nodes for files consumed later in the workflow.
 
-Avoid using this node for a terminal report or plot merely because the code is short. If the output represents the scientific conclusion rather than an intermediate artifact needed by the DAG, mark the upstream outputs with `sample_mark` / `project_mark` and handle the analysis in the downstream analysis subsystem.
+Avoid using this node for a terminal report or plot merely because the code is short. If the output represents the scientific conclusion rather than an intermediate artifact needed by the DAG, leave the analysis to the downstream analysis subsystem and mark only the specific upstream output(s) it needs to read.

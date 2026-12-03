@@ -67,7 +67,7 @@ binning output directory
   -> collect_file_collection (glob chosen from actual bin names)
   -> saved "Annotate one bin" subgraph
        input genome_fasta -> Prokka -> selected annotation outputs
-  -> results_folder -> downstream summary
+  -> results_folder -> folder-consuming tool or CODE merge
 ```
 
 If Prokka also needs a constant database or configuration, declare a second subgraph input and connect that input to a shared source on the parent graph. The annotation subgraph still describes one bin, independently of how many bins the producer emits.
