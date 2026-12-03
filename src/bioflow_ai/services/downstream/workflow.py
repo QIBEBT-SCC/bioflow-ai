@@ -759,7 +759,10 @@ def read_node_log(
     )
 
 
-def _node_cache_parquet_and_freshness(
+_TABLE_SUFFIXES = frozenset({'.csv', '.tsv', '.parquet'})
+
+
+def _resolve_node_table_file_and_freshness(
     session: Session,
     project_id: int,
     wf_uid: uuid.UUID,
@@ -770,13 +773,38 @@ def _node_cache_parquet_and_freshness(
     if (err := validate_node_id(node_id)) is not None:
         raise DownstreamValidationError(err)
 
+    graph, _, _, freshness_map, cache_index, _ = _compute_workflow_state(session, workflow)
+    node = graph.node_map().get(node_id)
+    freshness = freshness_map.get(node_id, 'stale')
+
+    if node is not None and node.type == 'ds_project_file':
+        entry_path = resolve_host_entry_paths(session, project_id, graph).get(node_id)
+        if entry_path is None or not entry_path.is_file() or entry_path.suffix.lower() not in _TABLE_SUFFIXES:
+            msg = f'Table file for node `{node_id}` is not available.'
+            raise DownstreamNotFoundError(msg)
+        return entry_path, 'fresh'
+
+    if node is not None and node.type == 'ds_export':
+        cached = (cache_index.get('nodes') or {}).get(node_id) if isinstance(cache_index, dict) else None
+        out_rel = cached.get('output_path') if isinstance(cached, dict) else None
+        rel_str = str(out_rel) if out_rel else (node.output or '')
+        if not rel_str:
+            msg = f'Exported table for node `{node_id}` does not exist yet.'
+            raise DownstreamNotFoundError(msg)
+        try:
+            export_path = resolve_within_outputs(workspace, Path(rel_str), allow_root=False)
+        except ValueError as error:
+            raise DownstreamValidationError(str(error)) from error
+        if not export_path.is_file() or export_path.suffix.lower() not in _TABLE_SUFFIXES:
+            msg = f'Exported table `{rel_str}` does not exist or is not a table file.'
+            raise DownstreamNotFoundError(msg)
+        return export_path, freshness
+
     parquet_path = workspace / '.cache' / f'{node_id}.parquet'
     if not parquet_path.is_file():
         msg = f'Cached table for node `{node_id}` does not exist yet.'
         raise DownstreamNotFoundError(msg)
-
-    _, _, _, freshness_map, _, _ = _compute_workflow_state(session, workflow)
-    return parquet_path, freshness_map.get(node_id, 'stale')
+    return parquet_path, freshness
 
 
 def get_node_table_meta_and_page(
@@ -788,13 +816,13 @@ def get_node_table_meta_and_page(
     offset: int = 0,
     limit: int = 50,
 ) -> dict[str, Any]:
-    """Return Parquet schema metadata and an initial page of rows with ``is_stale`` indicator."""
-    parquet_path, freshness = _node_cache_parquet_and_freshness(session, project_id, wf_uid, node_id)
+    """Return table schema metadata and an initial page of rows with ``is_stale`` indicator."""
+    table_path, freshness = _resolve_node_table_file_and_freshness(session, project_id, wf_uid, node_id)
     try:
-        meta = table_metadata(parquet_path)
+        meta = table_metadata(table_path)
         col_names = [col['name'] for col in meta['columns']]
         page = (
-            query_table(parquet_path, offset=offset, limit=limit, columns=col_names, sort=None, filters=[])
+            query_table(table_path, offset=offset, limit=limit, columns=col_names, sort=None, filters=[])
             if col_names
             else {'columns': [], 'rows': [], 'offset': offset, 'limit': limit, 'total': 0, 'has_more': False}
         )
@@ -815,16 +843,16 @@ def query_node_table(
     node_id: str,
     body: DownstreamTableQueryRequest,
 ) -> dict[str, Any]:
-    """Query filtered/sorted/paginated rows from ``.cache/<node_id>.parquet``."""
-    parquet_path, freshness = _node_cache_parquet_and_freshness(session, project_id, wf_uid, node_id)
+    """Query filtered/sorted/paginated rows from a node table file."""
+    table_path, freshness = _resolve_node_table_file_and_freshness(session, project_id, wf_uid, node_id)
     try:
         columns = body.columns
         if not columns:
-            meta = table_metadata(parquet_path)
+            meta = table_metadata(table_path)
             columns = [col['name'] for col in meta['columns']]
         result = (
             query_table(
-                parquet_path,
+                table_path,
                 offset=body.offset,
                 limit=body.limit,
                 columns=columns,
@@ -846,11 +874,11 @@ def profile_node_table(
     node_id: str,
     body: DownstreamTableProfileRequest,
 ) -> dict[str, Any]:
-    """Summarize one column of ``.cache/<node_id>.parquet``."""
-    parquet_path, freshness = _node_cache_parquet_and_freshness(session, project_id, wf_uid, node_id)
+    """Summarize one column of a node table file."""
+    table_path, freshness = _resolve_node_table_file_and_freshness(session, project_id, wf_uid, node_id)
     try:
         result = profile_column(
-            parquet_path,
+            table_path,
             column=body.column,
             filters=[item.model_dump() for item in body.filters],
         )
