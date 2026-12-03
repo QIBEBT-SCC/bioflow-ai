@@ -212,6 +212,10 @@ def _process_one(node_uid: uuid.UUID) -> tuple[ToolOutput | None, str | None]:
             paths = {**node.prepared_data['shared_paths'], node.prepared_data['kwargs']['item_port_id']: item['path']}
             child.workflow = _child_graph(child.workflow, paths, sample_name)
             child.start_time = utc_now()
+            # Clear premature settlement left on waiting items by older dispatchers.
+            child.status = RunStatus.PENDING
+            child.settled = False
+            child.end_time = None
             compile_run(session, child, sample_name=sample_name)
             capacity -= 1
         if any(not child.settled for child in children):

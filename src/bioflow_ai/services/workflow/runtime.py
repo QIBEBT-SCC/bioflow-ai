@@ -104,6 +104,9 @@ def _settle_run_if_complete(session: Session, run_uid: uuid.UUID) -> bool:
     if run is None:
         raise ValueError
 
+    # Waiting ForEach items are persisted before the coordinator compiles their nodes.
+    if run.parent_node_uid is not None and run.start_time is None:
+        return False
     if run_crud.count_unsettled_children(session, run_uid):
         return False
     if node_run_crud.count_by_status(session, run_uid, ACTIVE_NODE_STATUSES):
