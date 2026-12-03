@@ -12,6 +12,7 @@ from loguru import logger
 from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.downstream as downstream_crud
+from bioflow_ai.core.config import get_settings
 from bioflow_ai.downstream_runtime.fingerprint import compute_env_hash, compute_workspace_revision
 from bioflow_ai.downstream_runtime.graph_io import load_graph
 from bioflow_ai.infrastructure.containers import ContainerCommandTimeoutError, run_command
@@ -32,8 +33,6 @@ from bioflow_ai.services.downstream.events import (
 from bioflow_ai.services.downstream.workspace import (
     DOWNSTREAM_PYTHON_IMAGE,
     build_downstream_mounts,
-    needs_env_sync,
-    sync_downstream_env,
 )
 from bioflow_ai.utils.system import utc_now
 
@@ -371,8 +370,8 @@ def finalize_agent_step_run(
     return run
 
 
-def _build_cli_command(run: DownstreamRun) -> str:
-    cmd = ['/workspace/.venv/bin/python', '/opt/bioflow-ds/cli.py', 'run']
+def _build_cli_command(run: DownstreamRun, *, index_url: str) -> str:
+    cmd = ['uv', 'run', '--default-index', index_url, 'python', '/opt/bioflow-ds/cli.py', 'run']
     if run.trigger_mode == DownstreamTriggerMode.SINGLE_NODE and run.target_node_id:
         cmd.append(run.target_node_id)
     elif run.trigger_mode == DownstreamTriggerMode.FROM_NODE and run.target_node_id:
@@ -410,27 +409,7 @@ def execute_downstream_run_sync(run_uid: uuid.UUID) -> None:
             {'run_uid': str(run_uid), 'workflow_uid': str(workflow_uid)},
         )
 
-        # Ensure environment is synced if uv.lock / pyproject.toml changed.
-        if needs_env_sync(workspace):
-            try:
-                sync_downstream_env(workspace)
-            except Exception as error:
-                with Session(engine) as session, committing(session):
-                    run = downstream_crud.get_run(session, run_uid)
-                    workflow = downstream_crud.get_workflow(session, workflow_uid)
-                    if run is not None:
-                        run.status = DownstreamRunStatus.FAILED
-                        run.error_message = str(error)
-                        run.end_time = utc_now()
-                    if workflow is not None:
-                        workflow.latest_run_uid = run_uid
-                publish_downstream_event(
-                    workflow_uid,
-                    'run_finished',
-                    {'run_uid': str(run_uid), 'status': 'failed', 'error_message': str(error)},
-                )
-                return
-
+        index_url = str(get_settings().code.PYTHON_INDEX_URL)
         with Session(engine) as session:
             run = downstream_crud.get_run(session, run_uid)
             if run is None:
@@ -442,9 +421,9 @@ def execute_downstream_run_sync(run_uid: uuid.UUID) -> None:
                 workspace,
                 graph=graph,
                 include_runtime=True,
-                include_uv=False,
+                include_uv=True,
             )
-            command = _build_cli_command(run)
+            command = _build_cli_command(run, index_url=index_url)
 
         logs_dir = workspace / '.logs'
         logs_dir.mkdir(parents=True, exist_ok=True)

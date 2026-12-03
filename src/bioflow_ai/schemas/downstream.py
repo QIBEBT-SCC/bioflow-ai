@@ -320,7 +320,6 @@ class DownstreamWorkflowDetail(BaseModel):
     dev_dependencies: list[str] = Field(default_factory=list)
     pyproject_toml: str = ''
     env_hash: str
-    env_synced: bool
     revision: str
     diagnostics: list[DownstreamDiagnosticPublic] = Field(default_factory=list)
     latest_run: DownstreamRunPublic | None = None

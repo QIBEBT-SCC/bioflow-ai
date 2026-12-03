@@ -58,29 +58,6 @@ def downstream_runtime_host_dir() -> Path:
     return Path(downstream_runtime.__file__).resolve().parent
 
 
-def _synced_hash_file(workspace: Path) -> Path:
-    return workspace / '.venv' / '.synced_hash'
-
-
-def needs_env_sync(workspace: Path) -> bool:
-    """Return whether ``uv sync`` must run before executing nodes in ``workspace``."""
-    venv_python = workspace / '.venv' / 'bin' / 'python'
-    hash_file = _synced_hash_file(workspace)
-    if not venv_python.exists() or not hash_file.is_file():
-        return True
-    recorded = hash_file.read_text(encoding='utf-8').strip()
-    return recorded != compute_env_hash(workspace)
-
-
-def refresh_synced_hash(workspace: Path) -> str:
-    """Persist the current environment lock hash into ``.venv/.synced_hash``."""
-    env_hash = compute_env_hash(workspace)
-    hash_file = _synced_hash_file(workspace)
-    if (workspace / '.venv').is_dir():
-        atomic_write_text(hash_file, env_hash + '\n')
-    return env_hash
-
-
 def _uv_sync_command(index_url: str, *, include_init: bool = False) -> str:
     add_cmd = ['uv', 'add', '--no-sync', '--default-index', index_url]
     commands: list[str] = []
@@ -131,18 +108,13 @@ def init_downstream_workspace(workspace: Path, *, sync_env: bool = True) -> tupl
         msg = f'Downstream uv workspace initialization failed (exit {status}):\n{output}'
         raise RuntimeError(msg)
 
-    refresh_synced_hash(workspace)
     return status, output
 
 
-def sync_downstream_env(workspace: Path, *, force: bool = False) -> tuple[bool, str, str]:
-    """Sync the workflow's global ``.venv`` when ``uv.lock``/``pyproject.toml`` changed."""
+def sync_downstream_env(workspace: Path) -> tuple[str, str]:
+    """Explicitly sync the workflow's container ``.venv`` with ``pyproject.toml`` / ``uv.lock``."""
     (workspace / '.logs').mkdir(parents=True, exist_ok=True)
     log_path = workspace / '.logs' / '00_env_sync.log'
-    if not force and not needs_env_sync(workspace):
-        env_hash = compute_env_hash(workspace)
-        existing_log = log_path.read_text(encoding='utf-8') if log_path.is_file() else 'Environment already in sync.\n'
-        return False, env_hash, existing_log
 
     index_url = str(get_settings().code.PYTHON_INDEX_URL)
     mounts = [
@@ -156,8 +128,7 @@ def sync_downstream_env(workspace: Path, *, force: bool = False) -> tuple[bool, 
         msg = f'Downstream uv sync failed (exit {status}):\n{output}'
         raise RuntimeError(msg)
 
-    env_hash = refresh_synced_hash(workspace)
-    return True, env_hash, output
+    return compute_env_hash(workspace), output
 
 
 def list_available_inputs(session: Session, project_id: int) -> AvailableInputsResponse:

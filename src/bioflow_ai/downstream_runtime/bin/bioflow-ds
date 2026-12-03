@@ -1,4 +1,18 @@
 #!/bin/sh
+case "${1:-}" in
+  "" | -h | --help | validate)
+    if command -v python3 >/dev/null 2>&1; then
+      exec python3 /opt/bioflow-ds/cli.py "$@"
+    fi
+    if [ -x /workspace/.venv/bin/python ]; then
+      exec /workspace/.venv/bin/python /opt/bioflow-ds/cli.py "$@"
+    fi
+    exec uv run --no-sync --project /workspace python /opt/bioflow-ds/cli.py "$@"
+    ;;
+esac
+if command -v uv >/dev/null 2>&1 && [ -f /workspace/pyproject.toml ]; then
+  exec uv run --project /workspace python /opt/bioflow-ds/cli.py "$@"
+fi
 if [ -x /workspace/.venv/bin/python ]; then
   exec /workspace/.venv/bin/python /opt/bioflow-ds/cli.py "$@"
 fi

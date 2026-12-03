@@ -34,12 +34,10 @@ from bioflow_ai.services.downstream.execution import ingest_run_result
 from bioflow_ai.services.downstream.workspace import (
     DOWNSTREAM_PYTHON_IMAGE,
     build_downstream_mounts,
-    refresh_synced_hash,
 )
 from bioflow_ai.utils.llm.truncation import truncate_output
 
 _PATCH_PATH_RE = re.compile(r'^\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(.+?)\s*$', re.MULTILINE)
-_UV_MUTATE_RE = re.compile(r'(?:^|[;&|\s])uv\s+(?:add|remove|sync)\b')
 _DS_RUN_RE = re.compile(r'(?:^|[;&|\s/])(?:bioflow-ds\s+run|[^\s]*cli\.py\s+run)\b')
 _PROTECTED_TOP_DIRS = frozenset({'data', '.venv', '.cache', '.logs'})
 _SIGNAL_EXIT_CODE_BASE = 128
@@ -139,16 +137,12 @@ def _post_command_sync_and_ingest(
     wf_uid: uuid.UUID,
     ds_run_uid: uuid.UUID,
     *,
-    uv_mutated: bool,
     ds_ran: bool,
     exit_code: int | None,
     output: str,
     timed_out: bool,
     prev_revision: str,
 ) -> None:
-    if uv_mutated and exit_code == 0:
-        refresh_synced_hash(workspace)
-
     logs_dir = workspace / '.logs'
     has_run_artifacts = (logs_dir / '_run_result.json').is_file() or (logs_dir / '_run_events.jsonl').is_file()
     crashed_or_timed_out = timed_out or exit_code is None or exit_code < 0 or exit_code >= _SIGNAL_EXIT_CODE_BASE
@@ -175,9 +169,7 @@ def _post_command_sync_and_ingest(
             )
 
     new_revision = compute_workspace_revision(workspace)
-    if uv_mutated and exit_code == 0:
-        publish_workspace_changed(wf_uid, new_revision, reason='agent_env_sync')
-    elif has_run_artifacts or ds_ran:
+    if has_run_artifacts or ds_ran:
         publish_workspace_changed(wf_uid, new_revision, reason='agent_run')
     elif new_revision != prev_revision:
         publish_workspace_changed(wf_uid, new_revision, reason='agent_command')
@@ -215,7 +207,6 @@ async def downstream_run_command(
     wf_uid = uuid.UUID(runtime.context.downstream_workflow_uid)
     ds_run_uid = uuid.UUID(runtime.context.downstream_run_uid)
     index_url = str(get_settings().code.PYTHON_INDEX_URL)
-    uv_mutated = bool(_UV_MUTATE_RE.search(command))
     ds_ran = bool(_DS_RUN_RE.search(command))
 
     mounts, wrapped_command, prev_revision = await asyncio.to_thread(
@@ -247,7 +238,6 @@ async def downstream_run_command(
                 workspace,
                 wf_uid,
                 ds_run_uid,
-                uv_mutated=uv_mutated,
                 ds_ran=ds_ran,
                 exit_code=None,
                 output=output,
@@ -269,7 +259,6 @@ async def downstream_run_command(
             workspace,
             wf_uid,
             ds_run_uid,
-            uv_mutated=uv_mutated,
             ds_ran=ds_ran,
             exit_code=code,
             output=output,

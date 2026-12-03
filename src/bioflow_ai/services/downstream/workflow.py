@@ -72,7 +72,6 @@ from bioflow_ai.services.downstream.workspace import (
     build_available_input_map,
     downstream_workspace_dir,
     init_downstream_workspace,
-    needs_env_sync,
     resolve_host_entry_paths,
     sync_downstream_env,
 )
@@ -426,7 +425,6 @@ def get_workflow_detail(session: Session, project_id: int, wf_uid: uuid.UUID) ->
         dev_dependencies=raw_dev_deps,
         pyproject_toml=pyproject_text,
         env_hash=compute_env_hash(workspace),
-        env_synced=not needs_env_sync(workspace),
         revision=compute_workspace_revision(workspace),
         diagnostics=diagnostics,
         latest_run=DownstreamRunPublic.model_validate(latest_run) if latest_run is not None else None,
@@ -628,7 +626,8 @@ def delete_workflow(session: Session, project_id: int, wf_uid: uuid.UUID) -> Non
 
 
 def sync_env(session: Session, project_id: int, wf_uid: uuid.UUID, *, force: bool = True) -> DownstreamEnvSyncResponse:
-    """Explicitly sync the workflow's global ``uv`` environment."""
+    """Explicitly sync the workflow's container ``uv`` environment."""
+    del force
     workflow = _require_workflow(session, project_id, wf_uid)
     if downstream_crud.get_active_run(session, wf_uid) is not None:
         msg = 'Cannot sync environment while a downstream run is active.'
@@ -636,12 +635,12 @@ def sync_env(session: Session, project_id: int, wf_uid: uuid.UUID, *, force: boo
     workspace = Path(workflow.workspace_dir)
     with workflow_mutex(wf_uid):
         try:
-            synced, env_hash, log = sync_downstream_env(workspace, force=force)
+            env_hash, log = sync_downstream_env(workspace)
         except Exception as error:
             raise DownstreamEnvSyncError(str(error)) from error
         revision = compute_workspace_revision(workspace)
         publish_workspace_changed(wf_uid, revision, reason='env_synced')
-    return DownstreamEnvSyncResponse(synced=synced, env_hash=env_hash, log=log)
+    return DownstreamEnvSyncResponse(synced=True, env_hash=env_hash, log=log)
 
 
 def dispatch_execution(
