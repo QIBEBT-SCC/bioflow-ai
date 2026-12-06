@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
@@ -12,8 +12,15 @@ from bioflow_ai.schemas.workflow_run import RunStatus
 
 
 def get(session: Session, uid: uuid.UUID, *, lock: bool = False) -> WorkflowRun | None:
-    """Load a run, optionally taking a row lock in the caller's transaction."""
-    return session.get(WorkflowRun, uid, with_for_update=True if lock else None)
+    """Load a run, optionally taking a ``FOR NO KEY UPDATE`` row lock."""
+    if not lock:
+        return session.get(WorkflowRun, uid)
+    return session.scalar(
+        select(WorkflowRun)
+        .where(WorkflowRun.uid == uid)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
 
 
 def insert(session: Session, run: WorkflowRun) -> None:
@@ -37,7 +44,7 @@ def find_project_run(
         if sample_uid is None
         else statement.where(WorkflowRun.sample_uid == sample_uid)
     )
-    return session.scalar(statement.with_for_update())
+    return session.scalar(statement.with_for_update(key_share=True))
 
 
 def get_page(
@@ -95,13 +102,52 @@ def list_for_workflow(
     return list(session.scalars(select(WorkflowRun).where(*filters).order_by(WorkflowRun.sample_uid)))
 
 
-def list_children(session: Session, parent_node_uid: uuid.UUID, *, lock: bool = False) -> list[WorkflowRun]:
-    """Load child runs in item order, optionally locking them."""
+def list_children(session: Session, parent_node_uid: uuid.UUID) -> list[WorkflowRun]:
+    """Load child runs in item order without locking them."""
     statement = (
         select(WorkflowRun).where(WorkflowRun.parent_node_uid == parent_node_uid).order_by(WorkflowRun.item_index)
     )
-    if lock:
-        statement = statement.with_for_update()
+    return list(session.scalars(statement))
+
+
+def count_active_children(session: Session, parent_node_uid: uuid.UUID) -> int:
+    """Count started child runs that have not settled yet."""
+    return (
+        session.scalar(
+            select(func.count(WorkflowRun.uid)).where(
+                WorkflowRun.parent_node_uid == parent_node_uid,
+                WorkflowRun.start_time.is_not(None),
+                WorkflowRun.settled.is_(False),
+            )
+        )
+        or 0
+    )
+
+
+def count_unsettled_children_for_node(session: Session, parent_node_uid: uuid.UUID) -> int:
+    """Count unsettled child runs under one ForEach node."""
+    return (
+        session.scalar(
+            select(func.count(WorkflowRun.uid)).where(
+                WorkflowRun.parent_node_uid == parent_node_uid,
+                WorkflowRun.settled.is_(False),
+            )
+        )
+        or 0
+    )
+
+
+def lock_unstarted_children(session: Session, parent_node_uid: uuid.UUID, limit: int) -> list[WorkflowRun]:
+    """Lock up to ``limit`` waiting child runs in item order without blocking on started items."""
+    if limit <= 0:
+        return []
+    statement = (
+        select(WorkflowRun)
+        .where(WorkflowRun.parent_node_uid == parent_node_uid, WorkflowRun.start_time.is_(None))
+        .order_by(WorkflowRun.item_index)
+        .limit(limit)
+        .with_for_update(key_share=True, skip_locked=True)
+    )
     return list(session.scalars(statement))
 
 
@@ -133,8 +179,17 @@ def count_unsettled_children(session: Session, run_uid: uuid.UUID) -> int:
 
 
 def list_unsettled_uids(session: Session) -> list[uuid.UUID]:
-    """Load run identities awaiting settlement."""
-    return list(session.scalars(select(WorkflowRun.uid).where(WorkflowRun.settled.is_(False))))
+    """Load run identities awaiting settlement, excluding waiting ForEach items."""
+    return list(
+        session.scalars(
+            select(WorkflowRun.uid)
+            .where(
+                WorkflowRun.settled.is_(False),
+                or_(WorkflowRun.parent_node_uid.is_(None), WorkflowRun.start_time.is_not(None)),
+            )
+            .order_by(WorkflowRun.uid)
+        )
+    )
 
 
 def update_unstarted_children(session: Session, parent_node_uid: uuid.UUID, values: dict[str, Any]) -> None:

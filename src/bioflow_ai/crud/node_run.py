@@ -34,9 +34,21 @@ _NON_TIMELINE_NODE_TYPES = (
 )
 
 
-def get(session: Session, uid: uuid.UUID, *, lock: bool = False) -> NodeRun | None:
-    """Load a node with an optional row lock."""
-    return session.get(NodeRun, uid, with_for_update=True if lock else None)
+def get(session: Session, uid: uuid.UUID, *, lock: bool = False, skip_locked: bool = False) -> NodeRun | None:
+    """Load a node with an optional ``FOR NO KEY UPDATE`` row lock."""
+    if not lock:
+        return session.get(NodeRun, uid)
+    return session.scalar(
+        select(NodeRun)
+        .where(NodeRun.uid == uid)
+        .with_for_update(key_share=True, skip_locked=skip_locked)
+        .execution_options(populate_existing=True)
+    )
+
+
+def get_run_uid(session: Session, uid: uuid.UUID) -> uuid.UUID | None:
+    """Return the immutable owning ``run_uid`` without locking the node row."""
+    return session.scalar(select(NodeRun.run_uid).where(NodeRun.uid == uid))
 
 
 def insert(session: Session, node: NodeRun) -> None:
@@ -69,9 +81,11 @@ def list_for_runs(session: Session, run_uids: Sequence[uuid.UUID]) -> list[NodeR
 
 def get_all_by_uid(session: Session, uids: Collection[uuid.UUID], *, lock: bool = False) -> list[NodeRun]:
     """Load nodes in stable lock order."""
+    if not uids:
+        return []
     statement = select(NodeRun).where(NodeRun.uid.in_(uids)).order_by(NodeRun.uid)
     if lock:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update(key_share=True)
     return list(session.scalars(statement))
 
 
@@ -198,7 +212,7 @@ def lock_ready_uids(session: Session, limit: int) -> list[uuid.UUID]:
             .where(NodeRun.status == NodeRunStatus.READY, NodeRun.node_type != 'foreach')
             .order_by(NodeRun.create_time, NodeRun.uid)
             .limit(limit)
-            .with_for_update(skip_locked=True)
+            .with_for_update(key_share=True, skip_locked=True)
         )
     )
 
