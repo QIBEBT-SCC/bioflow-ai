@@ -2,12 +2,15 @@
 
 import platform
 import socket
+import time
 import uuid
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
 from bioflow_ai.core.config import get_settings
@@ -15,11 +18,30 @@ from bioflow_ai.crud import node_dependency as dependency_crud
 from bioflow_ai.crud import node_run as node_run_crud
 from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.models.workflow import NodeRun
+from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.passthrough import inherited_log_path
 from bioflow_ai.schemas.workflow_config import ToolOutput
 from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, NodeRunStatus, RunStatus
 from bioflow_ai.utils.system import utc_now
+
+_DB_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2, 0.4)
+
+
+def _is_transient_db_error(error: BaseException) -> bool:
+    return isinstance(error, OperationalError) or (isinstance(error, DBAPIError) and error.connection_invalidated)
+
+
+def _run_with_db_retry[T](operation: Callable[[], T]) -> T:
+    """Retry short database transactions on transient deadlocks or connection resets."""
+    for attempt, delay in enumerate(_DB_RETRY_DELAYS_SECONDS, start=1):
+        try:
+            return operation()
+        except DBAPIError as exc:
+            if not _is_transient_db_error(exc):
+                raise
+            logger.warning(f'Transient workflow database error on attempt {attempt}; retrying in {delay}s: {exc}')
+            time.sleep(delay)
+    return operation()
 
 
 class WorkflowRuntimeInvariantError(RuntimeError):
@@ -59,34 +81,42 @@ def claim_node(node_run_uid: uuid.UUID, worker_id: str | None) -> dict[str, Any]
 
     Duplicate or stale messages return ``None``.
     """
-    now = utc_now()
-    with Session(engine) as session, session.begin():
-        claimed = node_run_crud.update_if_status(
-            session,
-            [node_run_uid],
-            [NodeRunStatus.QUEUED],
-            {
-                'status': NodeRunStatus.RUNNING,
-                'start_time': now,
-                'heartbeat_at': now,
-                'worker_id': worker_id,
-                'system': platform.platform(),
-                'hostname': socket.gethostname(),
-            },
-        )
-        if not claimed:
-            return None
-        node = node_run_crud.get(session, node_run_uid)
-        if node is None:
-            raise ValueError
-        run = run_crud.get(session, node.run_uid, lock=True)
-        if run is None:
-            raise ValueError
 
-        if run.status == RunStatus.PENDING:
-            run.status = RunStatus.RUNNING
-            run.start_time = now
-        return node.prepared_data
+    def _claim() -> dict[str, Any] | None:
+        now = utc_now()
+        with Session(engine) as session, session.begin():
+            run_uid = node_run_crud.get_run_uid(session, node_run_uid)
+            if run_uid is None:
+                return None
+            # Lock the owning WorkflowRun before updating NodeRun so FK checks never invert lock order.
+            run = run_crud.get(session, run_uid, lock=True)
+            if run is None:
+                raise ValueError
+            claimed = node_run_crud.update_if_status(
+                session,
+                [node_run_uid],
+                [NodeRunStatus.QUEUED],
+                {
+                    'status': NodeRunStatus.RUNNING,
+                    'start_time': now,
+                    'heartbeat_at': now,
+                    'worker_id': worker_id,
+                    'system': platform.platform(),
+                    'hostname': socket.gethostname(),
+                },
+            )
+            if not claimed:
+                return None
+            node = node_run_crud.get(session, node_run_uid)
+            if node is None:
+                raise ValueError
+
+            if run.status == RunStatus.PENDING:
+                run.status = RunStatus.RUNNING
+                run.start_time = run.start_time or now
+            return node.prepared_data
+
+    return _run_with_db_retry(_claim)
 
 
 def heartbeat_node(node_run_uid: uuid.UUID) -> bool:
@@ -99,22 +129,18 @@ def heartbeat_node(node_run_uid: uuid.UUID) -> bool:
         )
 
 
-def _settle_run_if_complete(session: Session, run_uid: uuid.UUID) -> bool:
-    run = run_crud.get(session, run_uid, lock=True)
-    if run is None:
-        raise ValueError
-
+def _settle_run_if_complete(session: Session, run: WorkflowRun) -> bool:
     # Waiting ForEach items are persisted before the coordinator compiles their nodes.
     if run.parent_node_uid is not None and run.start_time is None:
         return False
-    if run_crud.count_unsettled_children(session, run_uid):
+    if run_crud.count_unsettled_children(session, run.uid):
         return False
-    if node_run_crud.count_by_status(session, run_uid, ACTIVE_NODE_STATUSES):
+    if node_run_crud.count_by_status(session, run.uid, ACTIVE_NODE_STATUSES):
         return False
     run.settled = True
     run.end_time = utc_now()
     has_failed = run.status == RunStatus.FAILED or bool(
-        node_run_crud.count_by_status(session, run_uid, [NodeRunStatus.FAILED])
+        node_run_crud.count_by_status(session, run.uid, [NodeRunStatus.FAILED])
     )
     run.status = RunStatus.FAILED if has_failed else RunStatus.SUCCEEDED
     return True
@@ -122,27 +148,37 @@ def _settle_run_if_complete(session: Session, run_uid: uuid.UUID) -> bool:
 
 def mark_node_succeeded(node_run_uid: uuid.UUID, output: ToolOutput) -> bool:
     """Commit output, then independently unlock every newly-ready direct successor."""
-    now = utc_now()
-    with Session(engine) as session, session.begin():
-        node = node_run_crud.get(session, node_run_uid, lock=True)
-        if node is None or node.status != NodeRunStatus.RUNNING:
-            return False
-        # Lock the run before successors, matching mark_node_failed's lock order.
-        run_crud.get(session, node.run_uid, lock=True)
-        node.tool_output = output
-        node.status = NodeRunStatus.SUCCEEDED
-        node.heartbeat_at = now
-        node.end_time = now
 
-        successor_ids = dependency_crud.list_successor_uids(session, [node.uid])
-        if successor_ids:
-            for successor in node_run_crud.get_all_by_uid(session, successor_ids, lock=True):
-                if successor.status != NodeRunStatus.PENDING:
-                    continue
-                if not dependency_crud.count_incomplete_predecessors(session, successor.uid):
-                    successor.status = NodeRunStatus.READY
-        _settle_run_if_complete(session, node.run_uid)
-    return True
+    def _mark() -> bool:
+        now = utc_now()
+        with Session(engine) as session, session.begin():
+            run_uid = node_run_crud.get_run_uid(session, node_run_uid)
+            if run_uid is None:
+                return False
+            # Always lock WorkflowRun before any NodeRun inside the run.
+            run = run_crud.get(session, run_uid, lock=True)
+            if run is None:
+                raise ValueError
+            node = node_run_crud.get(session, node_run_uid, lock=True)
+            if node is None or node.status != NodeRunStatus.RUNNING:
+                return False
+            node.tool_output = output
+            node.status = NodeRunStatus.SUCCEEDED
+            node.heartbeat_at = now
+            node.end_time = now
+            session.flush()
+
+            successor_ids = dependency_crud.list_successor_uids(session, [node.uid])
+            if successor_ids:
+                for successor in node_run_crud.get_all_by_uid(session, successor_ids, lock=True):
+                    if successor.status != NodeRunStatus.PENDING:
+                        continue
+                    if not dependency_crud.count_incomplete_predecessors(session, successor.uid):
+                        successor.status = NodeRunStatus.READY
+            _settle_run_if_complete(session, run)
+        return True
+
+    return _run_with_db_retry(_mark)
 
 
 def _descendant_ids(session: Session, root_uid: uuid.UUID) -> set[uuid.UUID]:
@@ -156,40 +192,74 @@ def _descendant_ids(session: Session, root_uid: uuid.UUID) -> set[uuid.UUID]:
     return descendants
 
 
-def mark_node_failed(node_run_uid: uuid.UUID, error: BaseException | str) -> bool:
+def mark_node_failed(
+    node_run_uid: uuid.UUID,
+    error: BaseException | str,
+    *,
+    output: ToolOutput | None = None,
+) -> bool:
     """Fail one node, block only its descendants, and leave independent branches active."""
-    now = utc_now()
-    with Session(engine) as session, session.begin():
-        node = node_run_crud.get(session, node_run_uid, lock=True)
-        if node is None:
-            return False
-        # ForEach nodes are coordinated by the dispatcher and can fail before they start running.
-        failable = (
-            {NodeRunStatus.RUNNING, NodeRunStatus.READY} if node.node_type == 'foreach' else {NodeRunStatus.RUNNING}
-        )
-        if node.status not in failable:
-            return False
-        run = run_crud.get(session, node.run_uid, lock=True)
-        if run is None:
-            raise ValueError
 
-        node.status = NodeRunStatus.FAILED
-        node.error_message = str(error)[:4000]
-        node.heartbeat_at = now
-        node.end_time = now
-        if node.node_type == 'foreach':
-            run_crud.update_unstarted_children(
-                session, node.uid, {'status': RunStatus.FAILED, 'settled': True, 'end_time': now}
+    def _mark() -> bool:
+        now = utc_now()
+        with Session(engine) as session, session.begin():
+            run_uid = node_run_crud.get_run_uid(session, node_run_uid)
+            if run_uid is None:
+                return False
+            # Always lock WorkflowRun before any NodeRun inside the run.
+            run = run_crud.get(session, run_uid, lock=True)
+            if run is None:
+                raise ValueError
+            node = node_run_crud.get(session, node_run_uid, lock=True)
+            if node is None:
+                return False
+            # ForEach nodes are coordinated by the dispatcher and can fail before they start running.
+            failable = (
+                {NodeRunStatus.RUNNING, NodeRunStatus.READY} if node.node_type == 'foreach' else {NodeRunStatus.RUNNING}
             )
+            if node.status not in failable:
+                return False
 
-        # A descendant needs this node to succeed before it can leave PENDING.
-        descendants = _descendant_ids(session, node.uid)
-        if descendants:
-            node_run_crud.update_if_status(
-                session, descendants, [NodeRunStatus.PENDING], {'status': NodeRunStatus.BLOCKED, 'end_time': now}
-            )
-        _settle_run_if_complete(session, node.run_uid)
-    return True
+            node.status = NodeRunStatus.FAILED
+            node.error_message = str(error)[:4000]
+            node.heartbeat_at = now
+            node.end_time = now
+            if output is not None:
+                node.tool_output = output
+            session.flush()
+            if node.node_type == 'foreach':
+                run_crud.update_unstarted_children(
+                    session, node.uid, {'status': RunStatus.FAILED, 'settled': True, 'end_time': now}
+                )
+
+            # A descendant needs this node to succeed before it can leave PENDING.
+            descendants = _descendant_ids(session, node.uid)
+            if descendants:
+                node_run_crud.update_if_status(
+                    session, descendants, [NodeRunStatus.PENDING], {'status': NodeRunStatus.BLOCKED, 'end_time': now}
+                )
+            _settle_run_if_complete(session, run)
+        return True
+
+    return _run_with_db_retry(_mark)
+
+
+def _reconcile_unsettled_run(run_uid: uuid.UUID) -> bool:
+    def _reconcile() -> bool:
+        with Session(engine) as session, session.begin():
+            run = run_crud.get(session, run_uid, lock=True)
+            if run is None or run.settled:
+                return False
+            if _settle_run_if_complete(session, run):
+                return True
+            if (
+                run.status == RunStatus.FAILED
+                and node_run_crud.count_by_status(session, run.uid, [NodeRunStatus.FAILED]) > 0
+            ):
+                run.status = RunStatus.RUNNING if run.start_time is not None else RunStatus.PENDING
+            return False
+
+    return _run_with_db_retry(_reconcile)
 
 
 def recover_runtime() -> None:
@@ -209,17 +279,14 @@ def recover_runtime() -> None:
         if mark_node_failed(node_uid, f'Worker heartbeat timed out after {stale_after}'):
             stale += 1
 
-    with Session(engine) as session, session.begin():
-        for run_uid in run_crud.list_unsettled_uids(session):
-            if _settle_run_if_complete(session, run_uid):
+    with Session(engine) as session:
+        unsettled_uids = run_crud.list_unsettled_uids(session)
+
+    for run_uid in unsettled_uids:
+        try:
+            if _reconcile_unsettled_run(run_uid):
                 settled += 1
-            else:
-                run = run_crud.get(session, run_uid, lock=True)
-                if (
-                    run is not None
-                    and run.status == RunStatus.FAILED
-                    and node_run_crud.count_by_status(session, run_uid, [NodeRunStatus.FAILED]) > 0
-                ):
-                    run.status = RunStatus.RUNNING if run.start_time is not None else RunStatus.PENDING
+        except OperationalError:
+            logger.exception(f'Transient database failure while reconciling run {run_uid}')
     if stale or settled:
         logger.info(f'Workflow recovery: stale={stale}, settled={settled}')
