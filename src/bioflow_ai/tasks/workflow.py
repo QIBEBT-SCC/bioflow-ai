@@ -50,14 +50,15 @@ def execute_node(self: Task, node_run_id: str) -> None:
     )
     heartbeat.start()
     try:
-        with node_execution_context(node_uid):
-            output = execute_prepared_node(prepared_data)
+        try:
+            with node_execution_context(node_uid):
+                output = execute_prepared_node(prepared_data)
+        except Exception as error:
+            runtime.persist_failure_log(node_uid, error)
+            runtime.mark_node_failed(node_uid, error)
+            logger.exception(f'Node {node_uid} failed')
+            raise
         runtime.mark_node_succeeded(node_uid, output)
-    except Exception as error:
-        runtime.persist_failure_log(node_uid, error)
-        runtime.mark_node_failed(node_uid, error)
-        logger.exception(f'Node {node_uid} failed')
-        raise
     finally:
         stop_heartbeat.set()
         heartbeat.join(timeout=1)
