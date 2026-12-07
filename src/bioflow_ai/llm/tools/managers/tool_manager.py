@@ -300,10 +300,7 @@ async def _create_tool(params: CreateToolSchema, runtime: ToolRuntime[ProjectCon
             'id_mapper': merged_mapper,
             'messages': [
                 ToolMessage(
-                    content=(
-                        'New tool node has been saved to the database for addition to the workflow:\n'
-                        f'{search_nodes_formatter([tool_node], merged_mapper)}'
-                    ),
+                    content=f'## Created Tool Node\n\n{search_nodes_formatter([tool_node], merged_mapper)}',
                     tool_call_id=runtime.tool_call_id,
                 )
             ],
@@ -382,7 +379,7 @@ def _recheck_attempted_searches(params: CreateToolSchema, runtime: ToolRuntime[P
         merged_mapper = merge_mappers(exist_mapper, BidirectionalMapper(datas=cast('list[HasUid]', shown)))
 
     hidden = len(unseen) - len(tool_nodes)
-    more = f'\n\n{hidden} more unseen matches are not shown.' if hidden > 0 else ''
+    more = f'\n\n> {hidden} more unseen matches are not shown.' if hidden > 0 else ''
     return Command(
         update={
             'id_mapper': merged_mapper,
@@ -390,12 +387,10 @@ def _recheck_attempted_searches(params: CreateToolSchema, runtime: ToolRuntime[P
             'messages': [
                 ToolMessage(
                     content=(
-                        f'Tool node `{params.name}` was not created yet. Before creating it, `attempted_searches` were '
-                        'run again and found matching tool nodes that were not in your earlier search results '
-                        '(another task may have just added them):\n'
+                        f'## Unseen Matching Tool Nodes ({len(tool_nodes)}/{len(unseen)} shown)\n'
+                        'Found matching tool nodes from `attempted_searches` not present in earlier results:\n\n'
                         f'{search_nodes_formatter(tool_nodes, merged_mapper)}{more}\n\n'
-                        'If one of them meets the requirement, add it with action="add". Otherwise call '
-                        'action="create" again with the same parameters.'
+                        'Add a matching node with `action="add"`, or retry `action="create"` with the same parameters if none fit.'
                     ),
                     tool_call_id=runtime.tool_call_id,
                     artifact={'result_count': len(unseen)},
@@ -415,8 +410,7 @@ async def _search_tool(patterns: list[str], runtime: ToolRuntime[ProjectContext]
         merged_mapper = merge_mappers(exist_mapper, new_mapper)
 
         truncated_hint = (
-            f'\n\n{total} tool nodes matched; only the first {len(tool_nodes)} are shown. '
-            'Add more patterns to narrow down the results.'
+            f'\n\n> Showing {len(tool_nodes)}/{total} matches. Add more patterns to narrow down.'
             if total > len(tool_nodes)
             else ''
         )
@@ -427,7 +421,7 @@ async def _search_tool(patterns: list[str], runtime: ToolRuntime[ProjectContext]
                 'messages': [
                     ToolMessage(
                         content=(
-                            f'The following tool nodes have commands matching all patterns:\n'
+                            f'## Matching Tool Nodes ({len(tool_nodes)}/{total})\n\n'
                             f'{search_nodes_formatter(tool_nodes, merged_mapper)}{truncated_hint}'
                         ),
                         tool_call_id=runtime.tool_call_id,
@@ -442,12 +436,8 @@ async def _search_tool(patterns: list[str], runtime: ToolRuntime[ProjectContext]
             'messages': [
                 ToolMessage(
                     content=(
-                        'No tool node command matches all patterns. '
-                        'Remove some patterns or search for the program name alone (e.g., ["STAR"]), '
-                        'then add restrictions gradually. '
-                        'Only after reviewing broader searches and confirming that no existing node can meet the '
-                        'requirement, use action="create" with `attempted_searches` listing the actual search '
-                        'parameters and `reason` explaining why no result can be reused.'
+                        'No tool nodes matched all patterns. '
+                        'Broaden the search (e.g. program name only like `["STAR"]`) before calling `action="create"`.'
                     ),
                     tool_call_id=runtime.tool_call_id,
                     artifact={'result_count': 0},
@@ -528,7 +518,7 @@ def _add_tool_node(
             'next_node_index': next_node_index,
             'messages': [
                 ToolMessage(
-                    content=f'add new tool node:\n{node_formatter(new_node)}' + node_memory_hint(tool_uid),
+                    content=node_formatter(new_node, heading='Added Tool Node') + node_memory_hint(tool_uid),
                     tool_call_id=runtime.tool_call_id,
                 )
             ],
@@ -628,7 +618,7 @@ async def _update_tool_node(node_id: str, new_args: str, reason: str, runtime: T
                 'exist_nodes': Overwrite(new_nodes),
                 'messages': [
                     ToolMessage(
-                        content='The modifiable parameters of the tool node have been updated.',
+                        content=f'## Updated Tool Node `{node_id}`\n- args_editable: `{new_args}`\n- command: `{new_command}`',
                         tool_call_id=runtime.tool_call_id,
                     )
                 ],

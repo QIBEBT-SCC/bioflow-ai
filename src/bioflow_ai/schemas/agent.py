@@ -16,6 +16,7 @@ class AgentName(StrEnum):
     WORKFLOW_BUILDER = 'workflow-builder'
     WORKFLOW_ASSISTANT = 'workflow-assistant'
     WORKFLOW_FIXER = 'workflow-fixer'
+    DOWNSTREAM_BUILDER = 'downstream-builder'
     PROJECT_PLANNER = 'project-planner'
     TOOL_GENERATOR = 'tool-generator'
 
@@ -195,6 +196,7 @@ class AgentRunCreate(AgentLanguagePreference):
     pdfs: list[PDFMessagePart] = Field(default_factory=list, max_length=MAX_IMAGES)
     node: WorkflowNodeReference | None = None
     source_run_uid: uuid.UUID | None = None
+    downstream_workflow_uid: uuid.UUID | None = None
 
     @field_validator('agent_name', mode='before')
     @classmethod
@@ -209,12 +211,21 @@ class AgentRunCreate(AgentLanguagePreference):
 
     @model_validator(mode='after')
     def validate_request(self) -> 'AgentRunCreate':
-        """Require non-empty text for every run and restrict node attachments to supported agents."""
+        """Require non-empty text for every run and restrict node/downstream attachments to supported agents."""
         if not self.text.strip():
             message = 'A non-empty text request is required'
             raise ValueError(message)
         if self.node is not None and self.agent_name not in NODE_SUPPORTED_AGENTS:
             message = 'Node attachments are only supported by workflow-assistant and workflow-fixer.'
+            raise ValueError(message)
+        if self.source_run_uid is not None and self.downstream_workflow_uid is not None:
+            message = 'source_run_uid and downstream_workflow_uid cannot both be provided.'
+            raise ValueError(message)
+        if self.downstream_workflow_uid is not None and self.agent_name not in {
+            AgentName.AUTO,
+            AgentName.DOWNSTREAM_BUILDER,
+        }:
+            message = 'downstream_workflow_uid is only supported by auto and downstream-builder.'
             raise ValueError(message)
         return self
 

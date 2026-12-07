@@ -184,11 +184,12 @@ async def _search(query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
                 item,
                 images_by_wf.get(item.uid, ()),
                 heading=item.name,
+                heading_level='###',
                 include_ports=False,
             )
             for item in items
         ]
-    content = '\n\n'.join(sections) if sections else 'No subgraphs found.'
+    content = f'## Matching Subgraphs ({len(items)})\n\n' + '\n\n'.join(sections) if sections else 'No subgraphs found.'
     return Command(
         update={
             'messages': [
@@ -343,7 +344,7 @@ def _add(uid: uuid.UUID, input_edges: list[BuildEdge], runtime: ToolRuntime[Proj
     ] or ['- None']
     lines = [
         '## Added Subgraph Node',
-        f'- node_id: {node_id}',
+        f'- id: `{node_id}`',
         f'- name: {item.name}',
         '',
         '### Inputs',
@@ -365,7 +366,7 @@ def _add(uid: uuid.UUID, input_edges: list[BuildEdge], runtime: ToolRuntime[Proj
                 '',
                 '### Foreach Manifest Contract',
                 '```json',
-                orjson.dumps(contract, option=orjson.OPT_INDENT_2).decode(),
+                orjson.dumps(contract).decode(),
                 '```',
             ]
         )

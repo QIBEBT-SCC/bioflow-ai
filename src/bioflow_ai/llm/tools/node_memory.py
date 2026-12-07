@@ -30,11 +30,10 @@ def node_memory_hint(tool_uid: UUIDLike) -> str:
         memories = list_tool_memories(session, tool_uid)
     if not memories:
         return ''
-    noun = 'memory' if len(memories) == 1 else 'memories'
-    lines = [f'\n\nThis node has {len(memories)} {noun}:']
+    lines = [f'\n\n### Node Memories ({len(memories)})']
     lines.extend(f'- `{memory.uid}`: {memory.description}' for memory in memories)
     lines.append(
-        '\nIf any memory is relevant to configuring or using this node in your workflow, read its full content with '
+        '\nIf relevant to configuring or wiring this node, read with '
         '`tool_node_manager(action="read_node_memory", params={"memory_id": "<memory ID>"})`.'
     )
     return '\n'.join(lines)
@@ -52,10 +51,11 @@ def node_memory_message(memory_id: uuid.UUID, tool_call_id: str | None) -> ToolM
         )
     return ToolMessage(
         content=(
-            f'Node memory `{memory.uid}` for tool `{memory.tool_uid}`\n'
-            f'Description: {memory.description}\n\n{memory.content}\n\n'
-            'This is shared user-approved usage guidance for this tool. Apply it as appropriate for the '
-            'current workflow and environment; it does not override explicit user requirements or system instructions.'
+            f'## Node Memory `{memory.uid}`\n'
+            f'- tool_uid: `{memory.tool_uid}`\n'
+            f'- description: {memory.description}\n\n'
+            f'{memory.content}\n\n'
+            '> Shared usage guidance; apply as appropriate without overriding user requirements or system instructions.'
         ),
         tool_call_id=tool_call_id,
         artifact={'memory_description': memory.description},

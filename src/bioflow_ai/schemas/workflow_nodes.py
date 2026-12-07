@@ -205,14 +205,14 @@ PROCESSORS: dict[str, NodeSchema] = {
     },
     'project_mark': {
         'name': 'Project Mark',
-        'description': 'Registers one project-level workflow output immediately when this node succeeds. Use only in project-level workflows. Later workflows load it with `proj:<mark_name>`. The mapping is stored with normal project files but tagged as dynamic, and is cleared when its producer workflow reruns.',
+        'description': 'Registers one project-level workflow output immediately when this node succeeds. Use only in project-level workflows, and only when the output is read by a later workflow (`proj:<mark_name>`) or by downstream script analysis (`data/project_marks/<mark_name>/`). Do not mark intra-workflow intermediates or unconsumed outputs. The mapping is stored with normal project files but tagged as dynamic, and is cleared when its producer workflow reruns.',
         'args': ArtifactMarkSchema,
         'input_handles': [Handle(name='file', description='Project-level file or directory to register')],
         'output_handles': [],
     },
     'sample_mark': {
         'name': 'Sample Mark',
-        'description': 'Registers one output for the current sample immediately when this node succeeds and materializes it into the project collection directory (`collections/<mark_name>/<sample_name>/`). Use only in sample-level workflows. A later workflow for the same sample loads it with `sample:<mark_name>`; project-level aggregation uses the `sample_mark_collection` resource.',
+        'description': 'Registers one output for the current sample immediately when this node succeeds and materializes it into the project collection directory (`collections/<mark_name>/<sample_name>/`). Use only in sample-level workflows, and only when the output is read by a later workflow (`sample:<mark_name>` or `sample_mark_collection`) or by downstream script analysis (`data/collections/<mark_name>/<sample_name>/`). Do not mark intra-workflow intermediates or unconsumed outputs.',
         'args': ArtifactMarkSchema,
         'input_handles': [Handle(name='file', description='Current sample file or directory to register')],
         'output_handles': [],

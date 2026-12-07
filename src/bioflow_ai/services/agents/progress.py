@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from typing import Any
 
+from bioflow_ai.downstream_runtime.fingerprint import compute_workspace_revision
 from bioflow_ai.models.agent import AgentRun
 from bioflow_ai.schemas.agent import AgentName
 from bioflow_ai.utils.jsonable import to_json_object
@@ -196,4 +197,16 @@ def result_payload(
                 {'resource': 'workflow', 'uid': str(uid), 'project_id': run.project_id}
                 for uid in dict.fromkeys(values.get('changed_workflow_uids') or [workflow_uid])
             )
+    elif run.agent_name == AgentName.DOWNSTREAM_BUILDER.value:
+        ds_wf_uid = getattr(context, 'downstream_workflow_uid', None)
+        ds_run_uid = getattr(context, 'downstream_run_uid', None)
+        workspace_path = getattr(context, 'workspace_path', None)
+        revision = compute_workspace_revision(workspace_path) if workspace_path is not None else None
+        result.update(
+            downstream_workflow_uid=ds_wf_uid,
+            downstream_run_uid=ds_run_uid,
+            revision=revision,
+        )
+        if ds_wf_uid:
+            changes.append({'resource': 'downstream_workflow', 'uid': str(ds_wf_uid), 'project_id': run.project_id})
     return result, changes

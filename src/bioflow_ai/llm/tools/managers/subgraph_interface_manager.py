@@ -4,7 +4,6 @@ import datetime
 import uuid
 from typing import TYPE_CHECKING, Any
 
-import orjson
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -29,7 +28,7 @@ from bioflow_ai.services.workflow import catalog as workflow_catalog
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation.adapters import build_graph, subgraph_graph
 from bioflow_ai.services.workflow.validation.resolution import extract_draft_marks, resolve_workflow
-from bioflow_ai.utils.formatters import format_validation_error, manager_help_command
+from bioflow_ai.utils.formatters import format_interface_ports, format_validation_error, manager_help_command
 
 if TYPE_CHECKING:
     from bioflow_ai.llm.states import BuildNode
@@ -121,9 +120,22 @@ def _add_inputs(values: AddInputs, runtime: ToolRuntime[ProjectContext]) -> Comm
     )
     if not result.valid:
         return _message(runtime, result.message)
+    port_lines = [
+        f'  - `{port["id"]}` ({port["name"]}): {port["description"]}'
+        if port['description']
+        else f'  - `{port["id"]}` ({port["name"]})'
+        for port in added
+    ]
     return _message(
         runtime,
-        orjson.dumps({'source_node': INPUT_NODE_ID, 'new_inputs': added}).decode(),
+        '\n'.join(
+            [
+                '## Added Subgraph Inputs',
+                f'- source_node: `{INPUT_NODE_ID}`',
+                '- new_inputs:',
+                *port_lines,
+            ]
+        ),
         exist_nodes=Overwrite(updated_nodes),
     )
 
@@ -187,11 +199,34 @@ def _set_outputs(values: SetOutputs, runtime: ToolRuntime[ProjectContext]) -> Co
     result = validate_workflow(workflow_document(runtime.state, outputs=outputs, project_id=runtime.context.project_id))
     if not result.valid:
         return _message(runtime, result.message)
+    output_lines = [
+        f'- `{output["id"]}` ({output["name"]}) <- `{output["source_node"]}`.`{output["source_handle"]}`'
+        + (f': {output["description"]}' if output['description'] else '')
+        for output in outputs
+    ] or ['- None']
     return _message(
         runtime,
-        orjson.dumps({'outputs': outputs}).decode(),
+        '\n'.join(['## Updated Subgraph Outputs', *output_lines]),
         subgraph_outputs=outputs,
         subgraph_outputs_set=True,
+    )
+
+
+def _format_saved_subgraph(uid: uuid.UUID, interface: Any) -> str:
+    """Format saved subgraph UID and interface ports in compact Markdown."""
+    inputs = interface.inputs if interface is not None else []
+    outputs = interface.outputs if interface is not None else []
+    return '\n'.join(
+        [
+            '## Saved Subgraph',
+            f'- uid: `{uid}`',
+            '',
+            '### Inputs',
+            *format_interface_ports(inputs),
+            '',
+            '### Outputs',
+            *format_interface_ports(outputs),
+        ]
     )
 
 
@@ -201,16 +236,7 @@ async def _save_subgraph(runtime: ToolRuntime[ProjectContext]) -> Command:
             saved = session.get(Workflow, runtime.state['subgraph_uid'])
             if saved is None or saved.owner_id != runtime.context.user_id:
                 return _message(runtime, 'Previously saved subgraph is unavailable.')
-            interface = saved.workflow.interface
-            return _message(
-                runtime,
-                orjson.dumps(
-                    {
-                        'uid': str(saved.uid),
-                        'interface': interface.model_dump(mode='json') if interface is not None else None,
-                    }
-                ).decode(),
-            )
+            return _message(runtime, _format_saved_subgraph(saved.uid, saved.workflow.interface))
     drafts = snapshot_active_workflow(runtime.state)
     draft = drafts.get('subgraph')
     if draft is None or not draft.name.strip() or not draft.description.strip():
@@ -259,15 +285,9 @@ async def _save_subgraph(runtime: ToolRuntime[ProjectContext]) -> Command:
                     public=True,
                 ),
             )
-    saved_interface = saved.workflow.interface
     return _message(
         runtime,
-        orjson.dumps(
-            {
-                'uid': str(saved.uid),
-                'interface': saved_interface.model_dump(mode='json') if saved_interface is not None else None,
-            }
-        ).decode(),
+        _format_saved_subgraph(saved.uid, saved.workflow.interface),
         subgraph_uid=saved.uid,
         updated=True,
     )

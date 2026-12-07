@@ -7,6 +7,12 @@ description: Aggregate outputs from sample-level runs in a project-level workflo
 
 Use `sample_mark_collection` in a `project_level` workflow when many `sample_level` runs publish the same `sample_mark`.
 
+## Related Nodes
+
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `sample_mark_collection` | `resource_node_manager` (`add`) | `mark_name` | - | `folder_path` |
+
 ## Output Contract
 
 - Set `mark_name` to one sample mark. `sample_mark_collection` outputs one read-only directory on `folder_path`.

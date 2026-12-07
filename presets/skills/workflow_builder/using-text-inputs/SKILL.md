@@ -7,26 +7,29 @@ description: >-
 
 # Use Text Values in Workflows
 
+## Related Nodes
+
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `value_string` | `resource_node_manager` (`add`) | `value` | - | `value` |
+| `text_file` | `resource_node_manager` (`add`) | `file_name`, `content` | - | `file_path` |
+| `read_file_content` | `utility_node_manager` (`add_processor`) | `file_name` | `folder_path` | `value` |
+
 ## 1. Available Text Input Methods
 
 ### Literal text: String Value
 
-Add the `value_string` resource with `resource_node_manager` using `action="add"`,
-`resource_type="value_string"`, and `arguments={"value": "human"}`. Its output handle is `value`.
-The value can also contain multiple lines; use the exact text required by the consumer.
+Use `value_string` with `arguments={"value": "human"}`. The value can also contain multiple lines; use the exact text required by the consumer.
 
 The resource type is `value_string`, not `string_value`. Text other than a leading `sample:` reference
 is returned literally; this field does not interpolate placeholders or resolve project references.
 
 ### Text from a file: Read File Content
 
-The `read_file_content` processor reads a UTF-8 file and outputs its contents through `value`:
+The `read_file_content` processor reads a UTF-8 file from an upstream directory and outputs its contents through `value`:
 
-- Add it with `utility_node_manager`, `action="add_processor"`, and
-  `processor_name="read_file_content"`.
-- Connect an upstream **directory** output to `folder_path`.
-- Set `arguments.file_name` to a relative filename or glob within that directory, such as
-  `organism.txt`. Do not pass a file path to `folder_path`.
+- Connect an upstream **directory** output to `folder_path` (do not pass a file path).
+- Set `arguments.file_name` to a relative filename or glob within that directory, such as `organism.txt`.
 - The file must be at most 5 MiB. A glob selects the first matching regular file in sorted path
   order; it does not concatenate files. Contents retain their whitespace and line endings.
 
@@ -35,9 +38,7 @@ to `read_file_content.folder_path`, then connect `read_file_content.value` to th
 If the consumer expects one token, ensure the producer writes that token rather than a report or
 an unwanted trailing newline.
 
-The `text_file` resource serves a different purpose: `arguments={"file_name": "config.txt",
-"content": "..."}` creates a real text file and outputs its **path** through `file_path`. Use that
-resource when a downstream tool needs a configuration file or another file input. Its output is
+The `text_file` resource serves a different purpose: it creates a real UTF-8 text file and outputs its **path** through `file_path`. Use `text_file` when a downstream tool needs a configuration file or another file input. Its output is
 not the file's text value. Use `read_file_content` when an existing or generated file's contents
 must become a text value.
 

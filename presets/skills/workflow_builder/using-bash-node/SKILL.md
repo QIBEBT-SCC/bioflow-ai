@@ -9,6 +9,13 @@ Use the simplest node that matches the operation. For a small file whose name an
 
 When Bash is required, the usual pattern uses a Bash code node together with the `bind_param` and `select_file_in_folder` processor nodes.
 
+## Related Nodes
+
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `bind_param` | `utility_node_manager` (`add_processor`) | `parameter` | `file` | `file_with_param` |
+| `text_file` | `resource_node_manager` (`add`) | `file_name`, `content` | - | `file_path` |
+
 ## Choosing between Text File and Bash
 
 Use a `text_file` resource for static text such as:
@@ -25,8 +32,8 @@ Use Bash when the output depends on upstream files or directories and can be exp
 Do not use a Bash node for:
 
 - running bioinformatics command-line software; use an existing tool node or create a tool node so that the software version and container are explicit;
-- a systematic downstream statistical analysis, data-mining procedure, or visualization workflow in Python or R; use `downstream_summary` to describe that analysis;
-- invoking Python or R inside Bash. If a deterministic workflow adapter genuinely requires Python and its output feeds another node, use a Python code node; use `downstream_summary` for systematic analysis.
+- a systematic downstream statistical analysis, data-mining procedure, or visualization workflow in Python or R; leave that to the downstream analysis subsystem and mark only the specific upstream outputs it reads (`sample_mark` or `project_mark`);
+- invoking Python or R inside Bash. If a deterministic workflow adapter genuinely requires Python or R and its output feeds another workflow node, use a Python or R code node instead.
 
 ## Available Operations
 
@@ -66,8 +73,8 @@ downstream nodes.
 ### bind_param Node
 
 To map input files, directories, or text values to parameters defined in the Bash code, first connect the upstream node
-to a `bind_param` node and set the node's `parameter` field to the corresponding option, such as `-f` or `-s`.
-The output of this node is bound to that parameter and connected to the code node's `input_files` (for paths) or
+to a `bind_param` node (`file` input handle) and set the node's `parameter` field to the corresponding option, such as `-f` or `-s`.
+The `file_with_param` output handle of this node is bound to that parameter and connected to the code node's `input_files` (for paths) or
 `input_values` (for text values). Note that this node can bind only one parameter at a time;
 if the code node requires multiple input parameters, multiple `bind_param` nodes must be used with unique options.
 

@@ -10,7 +10,7 @@ from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.models import qwen3_embedding
 from bioflow_ai.llm.vectorstores import MilvusVectorStore
 from bioflow_ai.schemas.tools import ToolNodePublic
-from bioflow_ai.services.code.catalog import AUXILIARY_NODE_COLLECTION
+from bioflow_ai.services.code.catalog import AUXILIARY_NODE_COLLECTION, CODE_NODE_KIND
 from bioflow_ai.utils.uid_mapper import BidirectionalMapper, HasUid
 
 
@@ -50,7 +50,7 @@ async def retrieve_tools(
 
 
 async def retrieve_auxiliary_nodes(query: str) -> list[Document]:
-    """Search reusable CODE definitions and static processors by function."""
+    """Search reusable CODE definitions by functionality."""
     embedding = qwen3_embedding()
     vectorstore = MilvusVectorStore(
         collection_name=AUXILIARY_NODE_COLLECTION,
@@ -58,8 +58,12 @@ async def retrieve_auxiliary_nodes(query: str) -> list[Document]:
         uri=get_settings().knowledge_base.MILVUS_URL,
     )
 
-    task = 'Provide a search query to search for reusable code or data processors with relevant functions'
+    task = 'Provide a search query to search for reusable code definitions with relevant functions'
     query = f'Instruct: {task}\nQuery:{query}'
 
     async with vectorstore:
-        return await vectorstore.amax_marginal_relevance_search(query, k=10)
+        return await vectorstore.amax_marginal_relevance_search(
+            query,
+            k=10,
+            filter_expression=f'kind == "{CODE_NODE_KIND}"',
+        )

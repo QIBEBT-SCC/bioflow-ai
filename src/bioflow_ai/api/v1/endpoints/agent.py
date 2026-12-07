@@ -282,9 +282,11 @@ def create_agent_run(
             data.agent_name,
             data.text,
             source_run_uid=data.source_run_uid,
+            downstream_workflow_uid=data.downstream_workflow_uid,
             images=data.images,
             pdfs=data.pdfs,
             node=data.node,
+            language=data.language.value if data.language else None,
         )
         run = _dispatch_run(session, run, data.language.value if data.language else None)
     except (agent_service.AgentServiceError, ObjectStorageError) as error:
@@ -440,6 +442,8 @@ def retry_agent_run(
         )
         agent_session = agent_service.get_owned_session(session, old_run.session_uid, current_user.id)
         target = agent_crud.get_run_target(session, old_run.uid)
+        ds_target = agent_crud.get_run_downstream_target(session, old_run.uid)
+        language = data.language.value if data and data.language else None
         run = agent_service.create_run(
             session,
             agent_session,
@@ -447,11 +451,12 @@ def retry_agent_run(
             text,
             retry_of_uid=old_run.uid,
             source_run_uid=target.source_run_uid if target is not None else None,
+            downstream_workflow_uid=ds_target.downstream_workflow_uid if ds_target is not None else None,
             images=images,
             pdfs=pdfs,
             node=node,
+            language=language,
         )
-        language = data.language.value if data and data.language else None
         run = _dispatch_run(session, run, language)
     except (agent_service.AgentServiceError, ObjectStorageError) as error:
         _raise_service_error(error)

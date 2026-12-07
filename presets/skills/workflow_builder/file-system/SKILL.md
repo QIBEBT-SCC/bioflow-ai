@@ -1,6 +1,6 @@
 ---
 name: file-system
-description: Load project or sample files (`proj:<keyword>`, `sample:<tag>`), inspect existing marks with `view_marks`, and choose `project_mark`, `sample_mark`, or `sample_mark_collection` for cross-workflow data transfer.
+description: Load project or sample files (proj:<keyword>, sample:<tag>), inspect existing marks with view_marks, and use project_mark, sample_mark, or sample_mark_collection for cross-workflow transfer or downstream analysis handoff.
 ---
 
 # File System and Dynamic Marks
@@ -24,7 +24,19 @@ Inspect initial resources, published workflow marks, and planned draft marks acr
 resource_node_manager(action="view_marks", params={})
 ```
 
-## Cross-Workflow Transfer
+## Related Nodes
+
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `project_mark` | `utility_node_manager` (`add_processor`) | `mark_name`, `description` | `file` | - |
+| `sample_mark` | `utility_node_manager` (`add_processor`) | `mark_name`, `description` | `file` | - |
+| `sample_mark_collection` | `resource_node_manager` (`add`) | `mark_name` | - | `folder_path` |
+
+## When to Add Marks (Two Cases Only)
+
+Add `sample_mark` or `project_mark` **only** when at least one of these two cases applies:
+
+1. **Used by a subsequent workflow** (cross-workflow transfer):
 
 | Need | Producer | Consumer |
 |---|---|---|
@@ -32,7 +44,12 @@ resource_node_manager(action="view_marks", params={})
 | Sample output -> later workflow for same sample | `sample_mark` (`sample_level`) | `file` with `sample:<mark_name>` |
 | Sample outputs -> project-level aggregation | `sample_mark` (`sample_level`) | `sample_mark_collection` (`project_level`) |
 
-Use direct edges within the same workflow. For multi-sample aggregation patterns, see `adapt-sample-mark-collections`.
+2. **Used by downstream script analysis** (downstream statistical / visualization subsystem):
+   - `sample_mark` (`sample_level`): materializes per-sample outputs into `data/collections/<mark_name>/<sample_name>/` for the downstream analysis subsystem.
+   - `project_mark` (`project_level`): materializes project outputs into `data/project_marks/<mark_name>/` for the downstream analysis subsystem.
+   - Always write a clear `description` stating the file format and biological content.
+
+**Do not add `sample_mark` or `project_mark` in any other case.** Connect nodes within the same workflow via direct edges. Never mark intermediate files consumed only inside the current workflow (e.g., trimmed reads, intermediate BAMs, aligner indexes) or standalone reports/outputs that neither a subsequent workflow nor downstream script analysis reads. For multi-sample aggregation patterns, see `adapt-sample-mark-collections`.
 
 ## Rules
 

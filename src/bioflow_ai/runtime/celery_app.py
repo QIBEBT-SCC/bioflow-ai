@@ -26,6 +26,7 @@ celery_app.conf.update(
         'bioflow_ai.tasks.load_tasks.load_genome.download_genome_admin_task': {'queue': 'resource'},
         'bioflow_ai.tasks.load_tasks.load_genome.build_genome_index_admin_task': {'queue': 'resource'},
         'bioflow_ai.tasks.workflow.execute_node': {'queue': 'workflow-v2'},
+        'bioflow_ai.tasks.downstream.execute_downstream_run': {'queue': 'workflow-v2'},
     },
     enable_utc=True,
     timezone='Asia/Shanghai',
@@ -37,6 +38,7 @@ celery_app.autodiscover_tasks(
         'bioflow_ai.tasks.agent_run',
         'bioflow_ai.tasks.code_editing',
         'bioflow_ai.tasks.workflow',
+        'bioflow_ai.tasks.downstream',
     ],
     # ty: ignore[invalid-argument-type]
     None,
