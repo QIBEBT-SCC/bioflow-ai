@@ -8,7 +8,10 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+from loguru import logger
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from bioflow_ai.core.config import get_settings
@@ -36,12 +39,13 @@ from bioflow_ai.schemas.workflow_run import (
     WorkflowRunPublic,
     WorkflowRunRecord,
     WorkflowRunStatistics,
+    WorkflowRunSummary,
 )
 from bioflow_ai.services._transaction import committing
 from bioflow_ai.services.resource.collections import remove_sample_collection_entries
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
 from bioflow_ai.services.workflow.compiler import compile_run
-from bioflow_ai.services.workflow.subgraphs import flatten_workflow, inject_run_data
+from bioflow_ai.services.workflow.subgraphs import SubgraphError, flatten_workflow, inject_run_data
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 from bioflow_ai.utils.system import random_uid, utc_now
 
@@ -448,7 +452,11 @@ def build_preview_data(run: WorkflowRun, nodes: list[NodeRun]) -> dict[str, dict
     """Project current-generation file outputs onto presentation nodes without reading file contents."""
     node_by_definition = {node.definition_node_id: node for node in nodes}
     preview_by_definition: dict[str, dict[str, str | int]] = {}
-    flat_graph = flatten_workflow(lower_batch_subgraphs(run.workflow))
+    try:
+        flat_graph = flatten_workflow(lower_batch_subgraphs(run.workflow))
+    except (SubgraphError, ValidationError) as error:
+        logger.warning('Skipping preview data for run {}: {}', run.uid, error)
+        return {}
     flat_nodes = {node.id: node for node in flat_graph.nodes}
     for edge in flat_graph.edges:
         target = flat_nodes.get(edge.target)
@@ -520,6 +528,16 @@ def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunP
     return [_to_public(run, nodes_by_run[run.uid], item_statistics, parents.get(run.parent_node_uid)) for run in runs]
 
 
+def _build_run_record(
+    run: WorkflowRun,
+    parent_details: tuple[uuid.UUID, str, str] | None,
+) -> dict[str, Any]:
+    record = WorkflowRunRecord.model_validate(run).model_dump()
+    if parent_details is not None:
+        record['parent_run_uid'], record['parent_run_name'], record['parent_node_name'] = parent_details
+    return record
+
+
 def _to_public(
     run: WorkflowRun,
     nodes: list[NodeRun],
@@ -543,9 +561,7 @@ def _to_public(
         },
         build_preview_data(run, nodes),
     )
-    record = WorkflowRunRecord.model_validate(run).model_dump()
-    if parent_details is not None:
-        record['parent_run_uid'], record['parent_run_name'], record['parent_node_name'] = parent_details
+    record = _build_run_record(run, parent_details)
     return WorkflowRunPublic(
         **record,
         nodes=graph_nodes,
@@ -556,25 +572,53 @@ def _to_public(
     )
 
 
+def _summary_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunSummary]:
+    nodes_by_run: dict[uuid.UUID, list[NodeRun]] = {run.uid: [] for run in runs}
+    for node in node_run_crud.list_for_runs(session, list(nodes_by_run)):
+        nodes_by_run[node.run_uid].append(node)
+    parents = run_crud.get_parent_details(
+        session, [run.parent_node_uid for run in runs if run.parent_node_uid is not None]
+    )
+    summaries: list[WorkflowRunSummary] = []
+    for run in runs:
+        run_nodes = nodes_by_run[run.uid]
+        record = _build_run_record(run, parents.get(run.parent_node_uid))
+        summaries.append(
+            WorkflowRunSummary(
+                **record,
+                node_statistics=_node_statistics(run_nodes),
+                reused_duration_seconds=_reused_duration_seconds(run_nodes),
+            )
+        )
+    return summaries
+
+
 def list_runs(
     session: Session,
     *,
     owner_id: int | None,
     project_id: int | None = None,
+    workflow_uid: uuid.UUID | None = None,
     status: RunStatus | None = None,
     offset: int = 0,
     limit: int = 20,
 ) -> PaginatedWorkflowRuns:
-    """Return workflow runs for the requested owner and project."""
+    """Return workflow run summaries for the requested owner and project."""
     runs, total = run_crud.get_page(
-        session, owner_id=owner_id, project_id=project_id, status=status, offset=offset, limit=limit
+        session,
+        owner_id=owner_id,
+        project_id=project_id,
+        workflow_uid=workflow_uid,
+        status=status,
+        offset=offset,
+        limit=limit,
     )
     return PaginatedWorkflowRuns(
         total=total,
         offset=offset,
         limit=limit,
         has_more=offset + limit < total,
-        data=_public_runs(session, runs),
+        data=_summary_runs(session, runs),
     )
 
 

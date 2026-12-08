@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.workflow_run import RunStatus
@@ -52,19 +52,29 @@ def get_page(
     *,
     owner_id: int | None,
     project_id: int | None = None,
+    workflow_uid: uuid.UUID | None = None,
     status: RunStatus | None = None,
     offset: int = 0,
     limit: int = 20,
 ) -> tuple[list[WorkflowRun], int]:
-    """Load a page of top-level runs and its total count."""
+    """Load a page of top-level runs without deserializing graph definitions."""
     filters = [WorkflowRun.parent_node_uid.is_(None)]
     if owner_id is not None:
         filters.append(WorkflowRun.owner_id == owner_id)
     if project_id is not None:
         filters.append(WorkflowRun.project_id == project_id)
+    if workflow_uid is not None:
+        filters.append(WorkflowRun.workflow_uid == workflow_uid)
     if status is not None:
         filters.append(WorkflowRun.status == status)
-    statement = select(WorkflowRun).where(*filters).order_by(WorkflowRun.create_time.desc()).offset(offset).limit(limit)
+    statement = (
+        select(WorkflowRun)
+        .options(defer(WorkflowRun.workflow))
+        .where(*filters)
+        .order_by(WorkflowRun.create_time.desc())
+        .offset(offset)
+        .limit(limit)
+    )
     count_statement = select(func.count()).select_from(WorkflowRun).where(*filters)
     runs = list(session.scalars(statement))
     total = session.scalar(count_statement) or 0
