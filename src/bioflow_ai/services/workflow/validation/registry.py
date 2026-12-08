@@ -33,7 +33,7 @@ NODE_SPECS: dict[str, NodeSpec] = {
         input_handles=tuple(value['input_handles']),
         output_handles=tuple(value['output_handles']),
         args=value['args'],
-        input_policy='one' if name == 'collect_file_collection' else 'many',
+        input_policy='many',
     )
     for name, value in PROCESSORS.items()
 }

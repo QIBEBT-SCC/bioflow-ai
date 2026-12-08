@@ -23,20 +23,6 @@ class SimpleSchema(BaseModel):
     pass
 
 
-class FileCollectionSchema(BaseModel):
-    pattern: str = Field(min_length=1)
-    subfolder_prefix: str = Field(default='item', pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-
-    @field_validator('pattern')
-    @classmethod
-    def validate_pattern(cls, pattern: str) -> str:
-        """Keep the glob literal while rejecting an empty selection."""
-        if not pattern.strip():
-            message = 'pattern must be a non-empty glob string'
-            raise ValueError(message)
-        return pattern
-
-
 # 处理器节点
 class FrozenPathSchema(BaseModel):
     path: str = Field(min_length=1)
@@ -196,13 +182,6 @@ class TextFileResourceSchema(BaseModel):
 
 
 PROCESSORS: dict[str, NodeSchema] = {
-    'collect_file_collection': {
-        'name': 'ForEach',
-        'description': 'Select files from a directory by one relative glob pattern. Connect collection to one input of a subgraph; its other inputs are shared. subfolder_prefix names each child directory.',
-        'args': FileCollectionSchema,
-        'input_handles': [Handle(name='folder_path', description='Upstream directory')],
-        'output_handles': [Handle(name='collection', description='Versioned file collection manifest')],
-    },
     'project_mark': {
         'name': 'Project Mark',
         'description': 'Registers one project-level workflow output immediately when this node succeeds. Use only in project-level workflows, and only when the output is read by a later workflow (`proj:<mark_name>`) or by downstream script analysis (`data/project_marks/<mark_name>/`). Do not mark intra-workflow intermediates or unconsumed outputs. The mapping is stored with normal project files but tagged as dynamic, and is cleared when its producer workflow reruns.',
@@ -316,7 +295,7 @@ RESOURCES: dict[str, NodeSchema] = {
             'Returns the materialized project collection folder for a single `mark_name`. '
             'The directory layout is `<folder_path>/<sample_name>/<file_or_dir_contents>`, containing one '
             'subdirectory per sample that currently has this mark. Works as a normal folder input for Docker tools, '
-            'CODE nodes (via `bind_param`), `select_file_in_folder`, and `collect_file_collection`.'
+            'CODE nodes (via `bind_param`), `select_file_in_folder`, and ForEach subgraphs.'
         ),
         'args': SampleMarkCollectionSchema,
         'input_handles': [],

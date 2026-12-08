@@ -30,9 +30,9 @@ from bioflow_ai.services.resource.collections import (
     sample_collection_entry_dir,
 )
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
-from bioflow_ai.services.workflow.collection import read_collection
 from bioflow_ai.services.workflow.execution_context import resolve_path
 from bioflow_ai.services.workflow.output_validation import all_output_paths_exist, output_path_exists
+from bioflow_ai.services.workflow.ports import assign_output_folders
 from bioflow_ai.services.workflow.subgraphs import definition_id, flatten_workflow
 from bioflow_ai.services.workflow.validation._topology import order_nodes
 from bioflow_ai.services.workflow.validation.passthrough import PATH_INPUTS
@@ -233,11 +233,12 @@ def _compute_foreach_subgraph_fingerprint(
         sample_uid=sample_uid,
         sample_name=sample_name,
     )
-    outputs: list[tuple[str, str, str]] = []
+    port_folders = assign_output_folders(child.interface.outputs)
+    outputs: list[tuple[str, str, str, str]] = []
     for port in child.interface.outputs:
         source_id, handle = _output_source(child, port.source.node_id, port.source.handle)
-        outputs.append((port.id, inner_fps.get(source_id, ''), handle))
-    return {'has_interface': True, 'outputs': sorted(outputs)}
+        outputs.append((port.id, port_folders[port.id], inner_fps.get(source_id, ''), handle))
+    return {'has_interface': True, 'layout_version': 2, 'outputs': sorted(outputs)}
 
 
 def _node_self_config(
@@ -367,14 +368,11 @@ def _node_self_config(
     if node_type == 'join_path':
         return {'relative_path': str(data.get('relative_path', ''))}
 
-    if node_type == 'collect_file_collection':
-        return {'pattern': str(data.get('pattern', '')).strip()}
-
     if node_type == 'foreach':
         child = WorkflowDefinition.model_validate(data['workflow'])
         return {
             'item_port_id': str(data.get('item_port_id', '')),
-            'subfolder_prefix': str(data.get('subfolder_prefix', '')),
+            'pattern': str(data.get('pattern', '')).strip(),
             'subgraph': _compute_foreach_subgraph_fingerprint(
                 session,
                 child,
@@ -629,22 +627,21 @@ def node_artifacts_intact(
         raw = result.get('folder_path')
         return raw is not None and collection_has_entries(Path(str(raw)))
 
-    if node_type == 'collect_file_collection':
-        raw = result.get('collection')
-        if raw is None or not Path(str(raw)).is_file():
-            return False
-        try:
-            items = read_collection(str(raw))
-        except (OSError, ValueError, KeyError):
-            return False
-        return bool(items) and all(Path(item['path']).exists() for item in items)
-
     if node_type == 'foreach':
-        results_folder = result.get('results_folder')
-        if results_folder is None:
+        raw_workflow = (old_node.prepared_data or {}).get('kwargs', {}).get('workflow')
+        if raw_workflow is None:
             return False
-        folder = Path(str(results_folder))
-        return folder.is_dir() and (folder / 'manifest.json').is_file()
+        child = WorkflowDefinition.model_validate(raw_workflow)
+        if child.interface is None or not child.interface.outputs:
+            return False
+        for port in child.interface.outputs:
+            raw_folder = result.get(port.id)
+            if raw_folder is None:
+                return False
+            folder = Path(str(raw_folder))
+            if not folder.is_dir() or not any(entry.is_dir() for entry in folder.iterdir()):
+                return False
+        return True
 
     if node_type == 'downstream_summary':
         if not old_node.base_dir:

@@ -16,7 +16,6 @@ from bioflow_ai.models.workflow import WorkflowRun
 from bioflow_ai.schemas.react_flow import Node, TaskInput, WorkflowDefinition
 from bioflow_ai.schemas.tools import WorkflowToolDefinition
 from bioflow_ai.schemas.workflow_config import ToolOutput
-from bioflow_ai.services.workflow.collection import collect_file_collection
 from bioflow_ai.tasks.archive_operation import compress, decompress
 from bioflow_ai.tasks.code import execute_bash, execute_python, execute_r
 from bioflow_ai.tasks.file_operation import (
@@ -97,8 +96,6 @@ def node_numbered_dir_suffix(
         return 'sample_mark_collection'
     if node_type == 'collect_mount_dirs':
         return 'mount_dirs'
-    if node_type == 'collect_file_collection':
-        return 'file_collection'
     if node_type == 'foreach':
         return 'foreach'
     if node_type in _INDEXED_NODES:
@@ -289,16 +286,6 @@ def prepare_node(
             track_progress=False,
         )
 
-    if node_type == 'collect_file_collection':
-        pattern = data['pattern']
-        output_dir = _output_dir(context, dir_index, 'file_collection')
-        return PreparedExecutor(
-            kwargs={'inputs': inputs, 'pattern': pattern.strip(), 'output_dir': output_dir},
-            name=str(data.get('name') or 'ForEach'),
-            track_progress=False,
-            base_dir=output_dir,
-        )
-
     if node_type == 'foreach':
         child = WorkflowDefinition.model_validate(data['workflow'])
         output_dir = _output_dir(context, dir_index, 'foreach')
@@ -307,7 +294,7 @@ def prepare_node(
                 'inputs': inputs,
                 'workflow': child.model_dump(mode='json'),
                 'item_port_id': data['item_port_id'],
-                'subfolder_prefix': data['subfolder_prefix'],
+                'pattern': str(data['pattern']).strip(),
                 'output_dir': output_dir,
             },
             name=str(data.get('name') or 'ForEach'),
@@ -363,7 +350,6 @@ _EXECUTORS: dict[str, Callable[..., ToolOutput]] = {
     'select_file_in_folder': select_file,
     'read_file_content': read_file_content,
     'join_path': join_path,
-    'collect_file_collection': collect_file_collection,
     'rename_file': rename_file,
     'compress': compress,
     'decompress': decompress,

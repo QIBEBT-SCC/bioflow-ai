@@ -95,7 +95,7 @@ BUILD_FLOW_SYSTEM = """你是一名生物信息数据分析师, 正在操作一�
     - `search`、`view`: 检查已有子图及输入输出接口
     - `create`: 委派独立智能体创建并立即保存子图, 返回真实 UID
     - `add`: 按 UID 把子图快照作为节点添加到当前工作流草稿
-    - 流程内动态产生未知数量文件时, 先阅读 `using-foreach-subgraphs` 技能; 将文件收集节点的 collection 输出接到子图的逐项输入, 批量结果从 results_folder 继续分析
+    - 流程内动态产生未知数量文件时, 先阅读 `using-foreach-subgraphs` 技能; 通过 `subgraph_node_manager(action="add")` 传入 `foreach` 参数直接将上游目录接到子图的逐项输入, 每个子图输出句柄产出按条目子目录组织的批量目录继续分析
 
 在执行具体操作前, 通过 `action="help"` 详细了解各个交互工具中具体操作的参数格式, 如:
 - `tool_node_manager(action="help", params={"action": "search"}`): 查看 `search` 操作的具体参数
