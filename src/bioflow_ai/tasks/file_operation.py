@@ -20,8 +20,9 @@ from bioflow_ai.services.resource.collections import (
     sample_collection_dir,
     sync_sample_collection_entry,
 )
-from bioflow_ai.services.workflow.execution_context import get_node_output, get_prefix
+from bioflow_ai.services.workflow.execution_context import get_node_output, get_prefix, input_requires_isolated_copy
 from bioflow_ai.services.workflow.output_validation import output_path_exists
+from bioflow_ai.utils.file.operations import copy_or_link_to_folder
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 TEXT_FILE_CONTENT_MAX_BYTES = 5 * 1024 * 1024
@@ -187,22 +188,20 @@ def collect_files(
     inputs: dict[str, TaskInput | list[TaskInput]],
     output_dir: str,
 ) -> ToolOutput:
-    """Copy upstream files into one output folder."""
+    """Copy or hardlink upstream files and directories into one output folder."""
     input_files = inputs.get('files', [])
     kwargs = input_files if isinstance(input_files, list) else [input_files]
 
-    output_folder = Path(output_dir)
+    output_folder = Path(output_dir).absolute()
     output_folder.mkdir(parents=True, exist_ok=True)
 
     for kwarg in kwargs:
-        origin_file = Path(get_node_output(kwarg.source_uid, kwarg.source_k)[0])
-        if origin_file.exists():
-            new_file = output_folder / origin_file.name
-            if new_file.exists() or new_file.is_symlink():
-                new_file.unlink()
-            shutil.copy2(origin_file, new_file)
+        origin_path = Path(get_node_output(kwarg.source_uid, kwarg.source_k)[0])
+        if origin_path.exists():
+            force_copy = input_requires_isolated_copy(kwarg.source_uid)
+            copy_or_link_to_folder(origin_path, output_folder, hardlink=not force_copy)
         else:
-            logger.warning(f'file {origin_file} did not exist!')
+            logger.warning(f'path {origin_path} did not exist!')
 
     return ToolOutput(result={'folder_path': output_folder})
 
