@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from bioflow_ai.services.tools.execution import ResolvedToolInput
 
 PATH_INPUTS = {'select_file_in_folder': 'folder_path', 'join_path': 'base_path'}
-COLLECTIONS = {'collect_mount_dirs', 'collect_file_collection', 'foreach'}
+COLLECTIONS = {'collect_mount_dirs', 'foreach'}
 
 
 def _normalized_data_path(target: str) -> bool:

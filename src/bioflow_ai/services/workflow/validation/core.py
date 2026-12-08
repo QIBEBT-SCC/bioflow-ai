@@ -7,7 +7,14 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from bioflow_ai.schemas.react_flow import Edge, InterfaceInput, NodeBase, WorkflowDefinition, WorkflowInterface
+from bioflow_ai.schemas.react_flow import (
+    Edge,
+    InterfaceInput,
+    NodeBase,
+    SubgraphForeachConfig,
+    WorkflowDefinition,
+    WorkflowInterface,
+)
 from bioflow_ai.schemas.tool_config import ToolType
 from bioflow_ai.schemas.tools import Handle, WorkflowToolDefinition
 from bioflow_ai.schemas.workflow_build import BuildEdge, BuildNode
@@ -35,6 +42,7 @@ from bioflow_ai.services.workflow.validation.types import (
     ValidationContext,
     ValidationResult,
 )
+from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 # Outputs whose runtime value is a `mountlist:` manifest that only Tool execution can expand.
 MOUNTLIST_OUTPUTS = {
@@ -131,29 +139,8 @@ def run_rules(
         nodes: list[BuildNode] = []
         paths: dict[str, str] = {}
         normalized_nodes = []
-        raw_types = {
-            n.get('id'): n.get('type')
-            for n in value.get('nodes', [])
-            if isinstance(n, dict) and isinstance(n.get('id'), str)
-        }
-        batch_targets = {
-            edge.get('target')
-            for edge in value.get('edges', [])
-            if isinstance(edge, dict)
-            and isinstance(edge.get('source'), str)
-            and raw_types.get(edge['source']) == 'collect_file_collection'
-            and isinstance(edge.get('target'), str)
-        }
         if not value.get('nodes', []):
             report('graph.empty', 'Workflow needs at least one node', path + '/nodes', parents=parents)
-        batch_input_counts = Counter(
-            edge.get('target')
-            for edge in value.get('edges', [])
-            if isinstance(edge, dict)
-            and isinstance(edge.get('source'), str)
-            and raw_types.get(edge['source']) == 'collect_file_collection'
-            and isinstance(edge.get('target'), str)
-        )
         for index, item in enumerate(value.get('nodes', [])):
             location = f'{path}/nodes/{index}'
             try:
@@ -263,19 +250,28 @@ def run_rules(
                         node_id=node.id,
                         parents=parents,
                     )
-                is_batch = node.type == 'foreach' or node.id in batch_targets
+                foreach_cfg: SubgraphForeachConfig | None = None
+                raw_foreach = data.get('foreach') if node.type == 'subgraph' else None
+                if raw_foreach is not None:
+                    try:
+                        foreach_cfg = SubgraphForeachConfig.model_validate(raw_foreach)
+                    except ValidationError as error:
+                        invalid(error, location + '/data/foreach', parents, node.id)
+                    else:
+                        data = {**data, 'foreach': foreach_cfg.model_dump(mode='json')}
+                is_batch = node.type == 'foreach' or raw_foreach is not None
+                if foreach and is_batch:
+                    report(
+                        'foreach.nested',
+                        'Nested ForEach is unavailable inside ForEach',
+                        location + '/data/foreach',
+                        node_id=node.id,
+                        parents=parents,
+                    )
                 child = visit(
                     data.get('workflow'), location + '/data/workflow', (*parents, node.id), foreach=foreach or is_batch
                 )
                 iface = child.get('interface') if child else None
-                if is_batch and batch_input_counts[node.id] > 1:
-                    report(
-                        'foreach.inputs',
-                        'Only one collection input is supported',
-                        location,
-                        node_id=node.id,
-                        parents=parents,
-                    )
                 if iface is None:
                     report(
                         'subgraph.interface',
@@ -292,20 +288,14 @@ def run_rules(
                         Handle(name=port['id'], description=port.get('description', '')) for port in iface['outputs']
                     ]
                     if is_batch:
-                        consumed = {
-                            e.get('targetHandle', '').removeprefix(f'{node.id}-in-')
-                            for e in value.get('edges', [])
-                            if isinstance(e, dict)
-                            and e.get('target') == node.id
-                            and isinstance(e.get('source'), str)
-                            and raw_types.get(e['source']) == 'collect_file_collection'
-                            and isinstance(e.get('targetHandle'), str)
-                        }
-                        if any(port['id'] == 'collection' and port['id'] not in consumed for port in iface['inputs']):
+                        item_port_id = foreach_cfg.input_port_id if foreach_cfg else data.get('item_port_id')
+                        if (foreach_cfg is not None or node.type == 'foreach') and item_port_id not in {
+                            port['id'] for port in iface['inputs']
+                        }:
                             report(
-                                'foreach.reserved_port',
-                                'collection is reserved for the batch input',
-                                location,
+                                'foreach.input_port',
+                                'ForEach input_port_id must reference an exposed subgraph input',
+                                location + '/data/foreach/input_port_id',
                                 node_id=node.id,
                                 parents=parents,
                             )
@@ -317,15 +307,24 @@ def run_rules(
                                 node_id=node.id,
                                 parents=parents,
                             )
-                        outputs = [Handle(name='results_folder', description='ForEach results')]
-                    if node.type == 'foreach':
-                        inputs = [
-                            Handle(name='collection', description='Collection'),
-                            *[h for h in inputs if h.name != data.get('item_port_id')],
-                        ]
+                        seen_folders: set[str] = set()
+                        for out_index, port in enumerate(iface['outputs']):
+                            folder = to_safe_path_segment(
+                                str(port.get('name') or ''),
+                                fallback=to_safe_path_segment(str(port['id']), fallback='output'),
+                            )
+                            if folder in seen_folders:
+                                report(
+                                    'foreach.duplicate_output_name',
+                                    f'ForEach output handle names must map to unique folders: {port.get("name")!r}',
+                                    f'{location}/data/workflow/interface/outputs/{out_index}/name',
+                                    node_id=node.id,
+                                    parents=parents,
+                                )
+                            seen_folders.add(folder)
                 if child:
                     data = {**data, 'workflow': child}
-            if foreach and node.type in {'foreach', 'collect_file_collection', 'sample_mark', 'project_mark'}:
+            if foreach and node.type in {'foreach', 'sample_mark', 'project_mark'}:
                 report(
                     'foreach.node',
                     f'{node.type} is unavailable inside ForEach',
@@ -336,7 +335,7 @@ def run_rules(
             if node.type == 'foreach':
                 report(
                     'foreach.internal',
-                    'Use a collection connected to a subgraph instead of an embedded ForEach node',
+                    'Configure foreach on a subgraph node instead of an embedded ForEach node',
                     location,
                     node_id=node.id,
                     parents=parents,
@@ -368,7 +367,6 @@ def run_rules(
             if node.type in {'project_mark', 'sample_mark'}:
                 mark_nodes[str(node.data.get('mark_name', ''))].append(node)
         incoming = defaultdict(list)
-        outgoing = Counter()
         bindings = Counter()
         normalized_edges = []
         build_edges = []
@@ -415,7 +413,6 @@ def run_rules(
                 )
             incoming[target.id].append(binding)
             build_edges.append(binding)
-            outgoing[source.id] += 1
             key = (source.id, binding.source_handle, target.id, binding.target_handle)
             bindings[key] += 1
             if bindings[key] > 1:
@@ -424,16 +421,6 @@ def run_rules(
                 report(
                     'edge.presentation',
                     'Invalid presentation node connection',
-                    location,
-                    edge_id=edge.id,
-                    parents=parents,
-                )
-            if source.type == 'collect_file_collection' and (
-                binding.source_handle != 'collection' or target.type != 'subgraph'
-            ):
-                report(
-                    'collection.target',
-                    'Collection must connect to a subgraph input',
                     location,
                     edge_id=edge.id,
                     parents=parents,
@@ -473,14 +460,6 @@ def run_rules(
                                     loc,
                                     node_id=target.node_id,
                                     handle=target.handle,
-                                    parents=parents,
-                                )
-                            elif direction == 'output' and node.type == 'collect_file_collection':
-                                report(
-                                    'collection.interface',
-                                    'Expose the connected batch results_folder instead of a collection output',
-                                    loc,
-                                    node_id=node.id,
                                     parents=parents,
                                 )
                             elif node.type == 'note' or (
@@ -535,6 +514,19 @@ def run_rules(
                     node_id=node.id,
                     parents=parents,
                 )
+            if (
+                node.type in {'subgraph', 'foreach'}
+                and (node.type == 'foreach' or node.data.get('foreach') is not None)
+                and (error := _check_tool_node_edges(edges, node.input_handles))
+            ):
+                multiple = any(count > 1 for count in Counter(e.target_handle for e in edges).values())
+                report(
+                    'input.multiple' if multiple else 'input.missing',
+                    error,
+                    location,
+                    node_id=node.id,
+                    parents=parents,
+                )
             if node.type in CODE_NODE_TYPES:
                 if error := _check_code_node_edges(
                     incoming[node.id], [by_id[e.source_node] for e in incoming[node.id] if e.source_node in by_id]
@@ -563,14 +555,6 @@ def run_rules(
                 report(
                     'input.multiple',
                     'Image preview accepts one image_path input',
-                    location,
-                    node_id=node.id,
-                    parents=parents,
-                )
-            if node.type == 'collect_file_collection' and outgoing[node.id] > 1:
-                report(
-                    'collection.output',
-                    'Connect collection to exactly one subgraph input',
                     location,
                     node_id=node.id,
                     parents=parents,

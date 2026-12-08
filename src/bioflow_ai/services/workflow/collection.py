@@ -5,10 +5,6 @@ from pathlib import Path
 
 import orjson
 
-from bioflow_ai.schemas.react_flow import TaskInput
-from bioflow_ai.schemas.workflow_config import ToolOutput
-from bioflow_ai.services.workflow.execution_context import get_node_output
-
 COLLECTION_VERSION = 1
 
 
@@ -46,14 +42,6 @@ def freeze_file_collection(*, folder_value: str, pattern: str, output_dir: str) 
     manifest = target / 'collection.json'
     manifest.write_bytes(orjson.dumps({'version': COLLECTION_VERSION, 'items': items}))
     return manifest
-
-
-def collect_file_collection(*, inputs: dict[str, TaskInput], pattern: str, output_dir: str) -> ToolOutput:
-    """Freeze a deterministic set of regular files beneath one upstream folder."""
-    source = inputs['folder_path']
-    folder_value, sample_name = get_node_output(source.source_uid, source.source_k)
-    manifest = freeze_file_collection(folder_value=folder_value, pattern=pattern, output_dir=output_dir)
-    return ToolOutput(result={'collection': manifest}, sample_name=sample_name)
 
 
 def read_collection(path: str) -> list[dict[str, str]]:

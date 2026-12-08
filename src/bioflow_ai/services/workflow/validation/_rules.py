@@ -181,7 +181,6 @@ def _validate_node_context(
 ) -> str | None:
     """Check workflow scope and mark identities against supplied graph values."""
     if purpose == 'foreach' and node_type in {
-        'collect_file_collection',
         'sample_mark',
         'project_mark',
     }:

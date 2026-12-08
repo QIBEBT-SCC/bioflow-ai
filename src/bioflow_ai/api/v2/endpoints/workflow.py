@@ -273,13 +273,21 @@ def list_project_runs(
     project_id: int,
     session: SessionDep,
     current_user: MemberDep,
+    workflow_uid: uuid.UUID | None = None,
     offset: int = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PaginatedWorkflowRuns:
     """List current workflow generations for one owned project."""
     _owned_project(session, project_id, current_user)
     owner_id = _owner_filter(current_user)
-    return runs.list_runs(session, owner_id=owner_id, project_id=project_id, offset=offset, limit=limit)
+    return runs.list_runs(
+        session,
+        owner_id=owner_id,
+        project_id=project_id,
+        workflow_uid=workflow_uid,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @project_router.get('/{project_id}/runs/stats')

@@ -174,27 +174,6 @@ def format_code_inputs(inputs: list[dict[str, Any]]) -> str:
             '(passed directly as literal CLI strings, not filesystem paths):\n\n'
             + '\n'.join(format_item(item) for item in value_inputs)
         )
-    for item in file_inputs:
-        if not (input_format := item.get('format_contract')):
-            continue
-        schema = input_format['schema']
-        fields = ', '.join(
-            f'`{field}` ({description.replace("<", "").replace(">", "")})'
-            for field, description in schema['items'][0].items()
-            if field != 'outputs'
-        )
-        note = (
-            f'The input for `{item["parameter"]}` is a ForEach results directory containing '
-            f'`{input_format["manifest_file"]}`. The manifest has version `{schema["version"]}` and an `items` list. '
-            f'Each item contains {fields}, and `outputs`.'
-        )
-        ports = '; '.join(
-            f'`{port["id"]}` ({port["name"]}): {port["description"]}' for port in input_format['output_ports']
-        )
-        if ports:
-            note += f' Exported outputs: {ports}.'
-        note += ' ' + input_format['path_rule']
-        sections.append(note)
     return '\n\n'.join(sections)
 
 

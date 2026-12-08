@@ -99,14 +99,19 @@ class WorkflowRunRecord(BaseModel):
     end_time: datetime | None
 
 
-class WorkflowRunPublic(WorkflowRunRecord):
+class WorkflowRunSummary(WorkflowRunRecord):
+    """Lightweight workflow-run response for paginated listings."""
+
+    node_statistics: NodeRunStatistics = Field(default_factory=NodeRunStatistics)
+    reused_duration_seconds: float = 0.0
+
+
+class WorkflowRunPublic(WorkflowRunSummary):
     """Run response with graph progress for the current generation."""
 
     nodes: list[dict[str, Any]] = Field(default_factory=list)
     edges: list[Edge] = Field(default_factory=list)
     interface: WorkflowInterface | None = None
-    node_statistics: NodeRunStatistics = Field(default_factory=NodeRunStatistics)
-    reused_duration_seconds: float = 0.0
 
 
 class NodeRunRecord(BaseModel):
@@ -170,7 +175,7 @@ class PaginatedWorkflowRuns(BaseModel):
     offset: int
     limit: int
     has_more: bool
-    data: list[WorkflowRunPublic]
+    data: list[WorkflowRunSummary]
 
 
 class WorkflowRunStatistics(BaseModel):
