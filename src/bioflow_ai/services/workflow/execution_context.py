@@ -242,6 +242,40 @@ def tool_input_provenance(
         return (workspace, str(node.uid), dynamic_root) if workspace else (None, '', dynamic_root)
 
 
+def input_requires_isolated_copy(source_uid: str) -> bool:
+    """Resolve upstream path adapters and report whether the producing node requires a full copy."""
+    from bioflow_ai.models.workflow import NodeRun
+    from bioflow_ai.services.workflow.validation.passthrough import PATH_INPUTS, requires_isolated_copy
+
+    try:
+        current_uid = uuid.UUID(source_uid)
+    except (TypeError, ValueError):
+        return True
+
+    with Session(engine) as session:
+        seen: set[uuid.UUID] = set()
+        node = session.get(NodeRun, current_uid)
+        while node is not None:
+            if node.uid in seen:
+                return True
+            seen.add(node.uid)
+            base_input = PATH_INPUTS.get(node.node_type)
+            if base_input is None:
+                return requires_isolated_copy(node.node_type)
+            upstream = (node.prepared_data or {}).get('kwargs', {}).get('inputs', {}).get(base_input)
+            if not isinstance(upstream, dict):
+                return True
+            raw_uid = upstream.get('source_uid')
+            if not raw_uid:
+                return True
+            try:
+                next_uid = uuid.UUID(str(raw_uid))
+            except ValueError:
+                return True
+            node = session.get(NodeRun, next_uid)
+    return True
+
+
 def current_run_provenance() -> tuple[str, str]:
     """Supply trusted identity for newly published workspace artifacts.
 

@@ -236,9 +236,9 @@ PROCESSORS: dict[str, NodeSchema] = {
     },
     'copy2folder': {
         'name': 'Copy Files to Folder',
-        'description': 'This node is used to copy multiple files connected to the input handle into same folder. Use the `folder_name` parameter to specify the name of the output folder.',
+        'description': 'This node is used to copy or hardlink multiple files or directories connected to the input handle into one folder (hardlinking regular workflow outputs by default and performing full isolated copies for resource, value, and mark sources). Use the `folder_name` parameter to specify the name of the output folder.',
         'args': MoveFilesToFolderSchema,
-        'input_handles': [Handle(name='files', description='Input files')],
+        'input_handles': [Handle(name='files', description='Input files or directories')],
         'output_handles': [Handle(name='folder_path', description='Folder path')],
     },
     'collect_mount_dirs': {

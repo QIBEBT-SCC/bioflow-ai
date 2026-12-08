@@ -148,7 +148,7 @@ async def utility_node_manager(action: str, params: dict[str, Any], runtime: Too
     Common built-in processors (add directly via `add_processor`):
     - `select_file_in_folder`: Select one file by exact file name from an upstream folder.
       args: `file_name` | in: `folder_path` | out: `file_path`
-    - `copy2folder`: Copy multiple input files into one named output folder.
+    - `copy2folder`: Copy or hardlink multiple input files or directories into one named output folder (hardlinks regular workflow outputs; full copies resource/value/mark sources).
       args: `folder_name` | in: `files` | out: `folder_path`
     - `rename_file`: Rename one file to a plain file name (no directory path).
       args: `new_file_name` | in: `old_file` | out: `renamed_file`
