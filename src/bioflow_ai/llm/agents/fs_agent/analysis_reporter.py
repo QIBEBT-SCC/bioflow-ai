@@ -145,7 +145,7 @@ def build_summary_analysis_agent() -> 'CompiledStateGraph[Any, FolderContext, An
         middleware=[
             TodoMiddleware(),
             DisableParallelToolCallsMiddleware(),
-            ContextCompactionMiddleware(token_limit=100000),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
             CheckTaskReportMiddleware(),
             TokenStatisticMiddleware('write_report', **metadata),

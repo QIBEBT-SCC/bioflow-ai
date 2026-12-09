@@ -225,7 +225,7 @@ def build_workflow_builder(
                 disabled_tools=WORKFLOW_BUILDER_DISABLED_TOOLS,
                 disabled_tool_actions=WORKFLOW_BUILDER_DISABLED_TOOL_ACTIONS,
             ),
-            ContextCompactionMiddleware(token_limit=100000),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
             SaveMessagesMiddleware('workflow_builder'),
             ChatAttachmentMiddleware(),

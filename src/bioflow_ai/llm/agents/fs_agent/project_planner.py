@@ -171,7 +171,7 @@ def _build_project_planner(
             EndLoopMiddleware(),
             RequireToolCallMiddleware(FINISH_REMINDER.format(ASK_HUMAN_HINT if allow_human_input else '')),
             ChatAttachmentMiddleware(),
-            ContextCompactionMiddleware(token_limit=100000),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
             TokenStatisticMiddleware('project_planner', **metadata),
         ],

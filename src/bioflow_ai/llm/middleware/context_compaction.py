@@ -13,6 +13,9 @@ from langgraph.runtime import Runtime
 
 from bioflow_ai.llm.models import get_long_context_model
 
+DEFAULT_CONTEXT_WINDOW = 128_000
+DEFAULT_COMPACTION_RATIO = 0.9
+
 COMPACTION_PROMPT = """You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
 
 Include:
@@ -41,10 +44,16 @@ class ContextCompactionMiddleware(AgentMiddleware[Any, Any]):
 
     state_schema = ContextCompactionState
 
-    def __init__(self, token_limit: int | None = None) -> None:
+    def __init__(
+        self,
+        context_window: int | None = None,
+        *,
+        ratio: float = DEFAULT_COMPACTION_RATIO,
+    ) -> None:
         super().__init__()
 
-        self.token_limit = token_limit
+        effective_window = context_window if context_window and context_window > 0 else DEFAULT_CONTEXT_WINDOW
+        self.token_limit = int(effective_window * ratio)
         self._prompt = ChatPromptTemplate.from_messages(
             [MessagesPlaceholder('messages'), HumanMessage(content=COMPACTION_PROMPT)]
         )
@@ -61,7 +70,7 @@ class ContextCompactionMiddleware(AgentMiddleware[Any, Any]):
 
     def _should_compact(self, state: ContextCompactionState) -> bool:
         return (
-            self.token_limit is not None
+            self.token_limit > 0
             and len(state['messages']) > state.get('msg_to_keep', 1)
             and count_tokens_approximately(state['messages']) >= self.token_limit
         )

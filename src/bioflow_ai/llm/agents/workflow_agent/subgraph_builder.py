@@ -1,7 +1,7 @@
 # ruff: noqa: RUF001
 """Delegated builder for one immediately persisted reusable subgraph."""
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from langchain.agents import create_agent
 
@@ -32,6 +32,8 @@ from bioflow_ai.llm.tools.managers.subgraph_node_manager import subgraph_node_ma
 if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
 
+    from bioflow_ai.llm.llm_client import LLMMetadata
+
 
 SYSTEM_PROMPT = """你是 BioFlowAI 的子图构建智能体。你的面板已有且仅有一个子图草稿。根据父智能体提交的单文件处理任务，构建、验证并立即保存一个可复用子图。
 
@@ -54,6 +56,7 @@ SYSTEM_PROMPT = """你是 BioFlowAI 的子图构建智能体。你的面板已�
 def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, Any]':
     """Create an isolated one-subgraph agent for the parent manager to invoke."""
     model = get_long_context_model()
+    metadata = cast('LLMMetadata', model.metadata)
     return create_agent(
         model,
         [
@@ -94,7 +97,7 @@ def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, An
                     },
                 },
             ),
-            ContextCompactionMiddleware(token_limit=100000),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
         ],
         state_schema=SubgraphBuildState,

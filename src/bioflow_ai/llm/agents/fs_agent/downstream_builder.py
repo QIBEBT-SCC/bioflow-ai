@@ -104,7 +104,7 @@ def build_downstream_builder(
             DisableParallelToolCallsMiddleware(),
             DownstreamBuilderProgressMiddleware(),
             ChatAttachmentMiddleware(),
-            ContextCompactionMiddleware(token_limit=100000),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
             TokenStatisticMiddleware('downstream_builder', **metadata),
         ],

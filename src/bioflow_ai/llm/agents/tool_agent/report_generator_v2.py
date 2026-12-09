@@ -229,7 +229,7 @@ def build_test_run_agent() -> 'CompiledStateGraph[Any, TestRunContext, Any, Any]
             ),
             ParentHandoffMiddleware(),
             ToolCreationProgressMiddleware(),
-            ContextCompactionMiddleware(token_limit=100000),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
             CheckStateExistMiddleware('test_run_report', 'write_tool_report'),
             TodoMiddleware(),
