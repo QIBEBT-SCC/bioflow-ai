@@ -27,7 +27,7 @@ Your task is to scan the upstream analysis results for a given sample in `/data/
 ## Agent Tools
 - `add_todos`: Batch add todos (initial state `pending`)
 - `update_todo`: Update todo status (`pending` → `in_progress` → `completed`)
-- `run_command`: Execute shell commands within the container using the commands listed below
+- `shell`: Execute shell commands within the container using the commands listed below
 
 ## Shell Commands
 ### Directory & File Exploration
