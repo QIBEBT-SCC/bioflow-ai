@@ -175,7 +175,7 @@ def _post_command_sync_and_ingest(
         publish_workspace_changed(wf_uid, new_revision, reason='agent_command')
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def downstream_run_command(
     command: str,
     runtime: ToolRuntime[DownstreamBuilderContext],

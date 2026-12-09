@@ -51,7 +51,7 @@ SYSTEM_PROMPT = """你的任务是把用户的原始数据和分析需求转化�
     └── PLAN.md
 ```
 默认工作目录决定工具未指定工作目录时如何解析相对路径，不限制另一个挂载目录的访问；`set_base_dir` 传入宿主机 `base_path` 时会更新 `/app/data` 并把默认目录切到 `/app/data`，不传参数时切回 `/work` 并保留 `/app/data` 挂载。状态栏中 `default` 显示当前默认容器工作目录（未显示时默认为 `/work`），`base_path` 显示当前挂载到 `/app/data` 的宿主机数据目录。
-- `run_command` 仅用于只读检查，命令中始终使用容器路径 `/app/data` 或 `/work`，不要使用宿主机路径。
+- `shell` 仅用于只读检查，命令中始终使用容器路径 `/app/data` 或 `/work`，不要使用宿主机路径。
 - `apply_patch` 只能读写 `/work` 内的相对路径；当默认目录为 `/app/data` 时，需显式传入 `workdir="/work"`。
 - `add_sample_file` 与 `add_project_file` 的 `file_path` 相对于 `base_path`。
 - `web_run` 仅在确实存在信息缺口时使用，不要每个工具或步骤都联网搜索。

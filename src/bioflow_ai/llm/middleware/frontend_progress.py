@@ -71,7 +71,7 @@ def _planner_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | Non
     if name == 'set_base_dir':
         base_path = _text_arg(args, 'base_path')
         return {'path': base_path} if base_path else {}
-    if name == 'run_command':
+    if name == 'shell':
         command = _text_arg(args, 'command')
         return {'command': command} if command else {}
     if name == 'add_samples':
@@ -95,7 +95,7 @@ def _planner_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | Non
     return None
 
 
-PLANNER_ACTIVITY_NAMES = {'apply_patch': 'write_file'}
+PLANNER_ACTIVITY_NAMES = {'apply_patch': 'write_file', 'shell': 'run_command'}
 
 
 def project_planner_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
@@ -231,7 +231,7 @@ def _agent_tool_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | 
         subject = _text_arg(args, 'node_id') if action == 'node' else _text_arg(args, 'workflow_uid')
         details = {'action': action, 'subject': subject}
         return {key: value for key, value in details.items() if value is not None}
-    if name == 'run_command':
+    if name == 'shell':
         details = {'subject': _text_arg(args, 'source'), 'command': _text_arg(args, 'command')}
         return {key: value for key, value in details.items() if value is not None}
     if name == 'view_image':
@@ -262,7 +262,7 @@ TOOL_CREATION_PLAIN_TOOLS = {
     'inspect_files',
     'execute_node',
 }
-TOOL_CREATION_ACTIVITY_NAMES = {'run_command': 'container_command', 'search_tools': 'search_tools_by_function'}
+TOOL_CREATION_ACTIVITY_NAMES = {'shell': 'container_command', 'search_tools': 'search_tools_by_function'}
 
 
 def _tool_creation_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -275,7 +275,7 @@ def _tool_creation_details(name: str, args: Mapping[str, Any]) -> dict[str, Any]
     if name == 'read_tool_doc':
         tool_id = args.get('tool_id')
         return {'subject': str(tool_id)} if isinstance(tool_id, int) else {}
-    if name == 'run_command':
+    if name == 'shell':
         details = {'subject': _text_arg(args, 'image_ref'), 'command': _text_arg(args, 'command')}
         return {key: value for key, value in details.items() if value is not None}
     return None
@@ -291,20 +291,24 @@ def tool_creation_progress(request: ToolCallRequest, status: ProgressStatus) -> 
     return {'agent_tool': {'tool_call_id': request.tool_call['id'], 'status': status, 'tool': activity, **details}}
 
 
+AGENT_TOOL_ACTIVITY_NAMES = {'shell': 'run_command'}
+
+
 def agent_tool_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
     """Translate one generic agent tool call into an ``agent_tool`` frontend activity."""
     name = request.tool_call.get('name')
     details = _agent_tool_details(name, _args(request)) if isinstance(name, str) else None
     if details is None:
         return None
-    return {'agent_tool': {'tool_call_id': request.tool_call['id'], 'status': status, 'tool': name, **details}}
+    activity = AGENT_TOOL_ACTIVITY_NAMES.get(name, name)
+    return {'agent_tool': {'tool_call_id': request.tool_call['id'], 'status': status, 'tool': activity, **details}}
 
 
 def coding_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
     """Translate one coding sub-agent tool call into an ``agent_tool`` frontend activity."""
     name = request.tool_call.get('name')
     args = _args(request)
-    if name == 'run_command':
+    if name == 'shell':
         details = {'tool': 'container_command', 'command': _text_arg(args, 'command')}
     elif name == 'apply_patch':
         details = {'tool': 'apply_patch', 'path': patch_files(_text_arg(args, 'patch'))}

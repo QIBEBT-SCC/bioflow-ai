@@ -198,7 +198,7 @@ async def _validate_extra_mounts(
         )
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def advance_run_command_tool(
     command: str,
     runtime: ToolRuntime[TestRunContext],
@@ -207,7 +207,7 @@ async def advance_run_command_tool(
     mounts: list[ContainerMount] | None = None,
     timeout: int | None = None,
 ) -> Command:
-    """在容器环境中运行指定 bash 命令或生物信息学命令行工具并返回执行结果.
+    """在容器环境中运行指定 shell 命令或生物信息学命令行工具并返回执行结果.
 
     使用默认的较短超时时间; 超时会主动终止命令并返回提示. 仅在确定工具本身确实需要更长耗时(如加载 Kraken2 等大型数据库)时作为最后手段传入更大的 `timeout`.
 
@@ -300,7 +300,7 @@ async def advance_run_command_tool(
     return Command(update=update)
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def coding_run_command(
     command: str,
     runtime: ToolRuntime[CodingContext],
@@ -476,7 +476,7 @@ def resolve_workflow_run(
     return child
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def run_evidence_command(
     source: str,
     command: str,
@@ -561,7 +561,7 @@ def resolve_project_cwd(workdir: str | None, default_dir: str) -> str:
     return cwd
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def planner_run_command(
     command: str,
     runtime: ToolRuntime[ProjectContext, ProjectPlannerState],
@@ -640,7 +640,7 @@ def _truncate_report_output(command: str, output: str) -> str:
     return f'{output[:1500]}\n...\n{output[-500:]}'
 
 
-@tool('run_command')
+@tool('shell')
 async def report_run_command(command: str, runtime: ToolRuntime, workdir: str | None = None) -> str:
     """Execute shell commands within the container."""
     runtime.stream_writer(f'run: {command[:100]}')

@@ -115,7 +115,7 @@ class TestRunReport(BaseModel):
     # Keep the persisted field name for existing checkpoints; these are now general input mounts.
     database_mounts: list[ContainerMount] = Field(
         default_factory=list,
-        description='Input mount mappings recorded automatically from successful run_command calls. Omit this field when submitting a report.',
+        description='Input mount mappings recorded automatically from successful shell calls. Omit this field when submitting a report.',
     )
     note: str | None = Field(default=None, description='Optional additional execution notes in English.')
 

@@ -7,7 +7,7 @@ description: '当 /work/SAMPLES.md 不存在、需要检查原始数据、划分
 
 当 `/work/SAMPLES.md` 不存在时，按以下流程和规范完成数据检查、样本与共享文件注册，并编写 `/work/SAMPLES.md`：
 
-1. 结合用户对数据和需求的描述，在 `/app/data` 下用 `run_command` 检查目录结构并抽查代表性文件。
+1. 结合用户对数据和需求的描述，在 `/app/data` 下用 `shell` 检查目录结构并抽查代表性文件。
 2. 按下文规则划分样本后调用 `add_samples`；元数据相同的样本在同一次调用中批量创建。
 3. 用 `add_sample_file` 为每个样本注册实际输入（文件或目录）。
 4. 用 `add_project_file` 注册参考基因组、注释、索引/数据库目录等项目共享资源（如有）。

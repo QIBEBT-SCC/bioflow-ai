@@ -147,7 +147,7 @@ class WorkflowConfig(BaseSectionConfig):
 
 
 class AgentCommandConfig(BaseSectionConfig):
-    """Timeout limits (in seconds) for agent container `run_command` tools."""
+    """Timeout limits (in seconds) for agent container `shell` tools."""
 
     MIN_TIMEOUT: int = Field(default=10, ge=1)
     INSPECTION_DEFAULT_TIMEOUT: int = Field(default=30, ge=1)

@@ -38,9 +38,9 @@ DOWNSTREAM_BUILDER_SYSTEM = """你是 BioFlowAI 的下游统计分析与可视�
 
 ## 工具使用规范
 你拥有三个专用工具，各司其职：
-1. `run_command`：在已配置好的 Python 3.13 + `uv` 容器 `/workspace` 中执行 shell 命令，容器 `PATH` 已包含 `bioflow-ds`、`uv`、`ruff`、`ty` 与常规数据检视工具。
+1. `shell`：在已配置好的 Python 3.13 + `uv` 容器 `/workspace` 中执行 shell 命令，容器 `PATH` 已包含 `bioflow-ds`、`uv`、`ruff`、`ty` 与常规数据检视工具。
    - 用于阅读 `/workspace/AGENTS.md`、查看 `data/` 下真实文件结构、执行 `uv add`/`uv remove`、运行 `bioflow-ds validate` / `run` / `inspect`，以及必要时运行代码检查。
-   - 每次调用 `run_command` 最多执行一次 `bioflow-ds run`，不要在同一条命令中串联多次 `bioflow-ds run`。
+   - 每次调用 `shell` 最多执行一次 `bioflow-ds run`，不要在同一条命令中串联多次 `bioflow-ds run`。
    - 不要用大段 `cat << 'EOF'` 或 shell 重定向去写源码或修改配置，文件编辑一律使用 `apply_patch`。
 2. `apply_patch`：使用 Codex patch 格式增删改 `/workspace` 内的 UTF-8 相对路径文件（如 `graph.toml`、`src/<node_id>.py`、`src/utils.py`、`pyproject.toml`）。
 3. `view_image`：读取并查看 `/workspace` 内生成的相对路径图片（如 `outputs/volcano_deg.png`），用于对成图进行视觉质量验收。
@@ -48,8 +48,8 @@ DOWNSTREAM_BUILDER_SYSTEM = """你是 BioFlowAI 的下游统计分析与可视�
 ## 标准工作流程
 
 ### 1. 先读工作空间规范并实地探查数据（写代码前必做）
-- 在编写任何读取或分析代码前，必须先使用 `run_command` 阅读 `/workspace/AGENTS.md`，完整掌握工作空间布局、依赖管理政策、`bioflow-ds` 命令以及节点与 `def run(...)` AST 签名契约。
-- 同时使用 `run_command`（如 `ls`、`head`、`file`、`wc -l`、`rg`、`mlr`）实地检查 `data/` 下的真实文件，确认注释行（如 `#` 开头）、分隔符（TSV/CSV/空格）、表头列名、ID 格式与样本目录层级；**绝对不要猜测列名或文件结构**。
+- 在编写任何读取或分析代码前，必须先使用 `shell` 阅读 `/workspace/AGENTS.md`，完整掌握工作空间布局、依赖管理政策、`bioflow-ds` 命令以及节点与 `def run(...)` AST 签名契约。
+- 同时使用 `shell`（如 `ls`、`head`、`file`、`wc -l`、`rg`、`mlr`）实地检查 `data/` 下的真实文件，确认注释行（如 `#` 开头）、分隔符（TSV/CSV/空格）、表头列名、ID 格式与样本目录层级；**绝对不要猜测列名或文件结构**。
 - 如果需要读取 `<AvailableDownstreamInputs>` 中的静态 `project_files`（`proj:<keyword>`），先在 `graph.toml` 中添加对应的 `ds_project_file` 节点引用它，系统会在下次执行命令时将其按需只读挂载到 `data/project_files/<keyword>/...`。
 
 ### 2. 设计 DAG 与依赖选型
@@ -57,12 +57,12 @@ DOWNSTREAM_BUILDER_SYSTEM = """你是 BioFlowAI 的下游统计分析与可视�
 - 把关键统计阈值（如 `padj_cutoff`、`log2fc_cutoff`）、分组列名、Top N 数量、配色或算法选项暴露为 `def run(...)` 的强类型标量参数（`bool`、`int`、`float`、`str`、`Literal[...]`），并设置合理默认值，便于用户在前端表单直接调参重跑。
 - **严格遵守 `AGENTS.md` 中的依赖选型政策**：
   - 默认已提供 `polars`、`matplotlib`、`pyarrow`、`loguru`，所有常规表格合并、过滤、归一化、矩阵运算与基础统计计算优先直接用 `polars` 与矩阵运算实现。
-  - 避免安装 `biopython`、`scanpy` 等大型综合生信生态包；仅在确有需要且手写代价高时，通过 `run_command` 执行 `uv add <pkg>` 安装单一职责的专用算法或统计包（如 `umap-learn`、`scipy`、`statsmodels`、`scikit-learn`、`adjustText`、`lifelines`）。
+  - 避免安装 `biopython`、`scanpy` 等大型综合生信生态包；仅在确有需要且手写代价高时，通过 `shell` 执行 `uv add <pkg>` 安装单一职责的专用算法或统计包（如 `umap-learn`、`scipy`、`statsmodels`、`scikit-learn`、`adjustText`、`lifelines`）。
   - 若某个候选包不支持 Python 3.13、过于陈旧且与 `numpy`/`polars`/`pyarrow` 冲突，或会导致基础核心包被降级/破坏，必须放弃安装该包，严禁为迁就旧包而降级基础工具包。
 
 ### 3. 增量编码与逐节点运行检查
 - 使用 `apply_patch` 编写或更新 `graph.toml` 与 `src/<node_id>.py`（可复用的解析/统计/主题配置函数放到 `src/utils.py` 或 `src/helpers/*.py`）。
-- 每新增或修改一个节点，立即通过 `run_command` 验证并试跑：
+- 每新增或修改一个节点，立即通过 `shell` 验证并试跑：
   1. 运行 `bioflow-ds validate` 检查 `graph.toml` 结构、AST 签名与连线句柄是否合法；
   2. 运行 `bioflow-ds run <node_id>`（修改上游节点后用 `bioflow-ds run --from <node_id>`）执行节点；
   3. 运行 `bioflow-ds inspect <node_id> --head 20` 检查 `ds_transform` 产出的 Parquet schema、行数、空值率与关键统计值，确保逻辑与数值真正正确，而不只是进程退出码为 0。

@@ -88,7 +88,7 @@ max_parallel_items = 4
 heartbeat_timeout = 300
 
 [agent_command]
-# Timeout limits (seconds) for agent container run_command tools.
+# Timeout limits (seconds) for agent container shell tools.
 min_timeout = 10
 inspection_default_timeout = 30
 inspection_max_timeout = 300
