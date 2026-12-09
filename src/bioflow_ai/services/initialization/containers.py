@@ -14,7 +14,7 @@ from bioflow_ai.services.initialization.common import run_command
 from bioflow_ai.services.initialization.ports import UpdatePort
 
 if TYPE_CHECKING:
-    from bioflow_ai.core.config import DockerConfig
+    from bioflow_ai.core.config import ContainerConfig
 
 from bioflow_ai.core.paths import DEPLOY_DIR
 
@@ -113,9 +113,9 @@ def compose_template_file(runtime: str) -> Path:
     return COMPOSE_TEMPLATE_ROOT / runtime / 'docker-compose.yml'
 
 
-def check_compose_command(docker: 'DockerConfig') -> ComposeCommandResult:
+def check_compose_command(container: 'ContainerConfig') -> ComposeCommandResult:
     """Detect the selected container runtime and a usable compose command."""
-    runtime = docker.CONTAINER
+    runtime = container.ENGINE
     if shutil.which(runtime) is None:
         return ComposeCommandResult(
             command=None, error=f'The {runtime} command was not found. Install {runtime} first.'

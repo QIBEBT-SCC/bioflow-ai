@@ -200,7 +200,7 @@ async def run_coding_turn(
             repository_instructions = ''
             if node_type is CodeNodeType.R:
                 repository_instructions = (
-                    f'CRAN repository for this turn: {get_settings().code.CRAN_REPOSITORY}\n'
+                    f'CRAN repository for this turn: {get_settings().coding.CRAN_REPOSITORY}\n'
                     'If script.R needs additional CRAN packages, check availability and install missing packages '
                     'inside script.R. Use this repository explicitly as the repos argument to install.packages().\n\n'
                 )

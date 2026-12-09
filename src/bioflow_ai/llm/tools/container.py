@@ -47,7 +47,7 @@ PROJECT_WORK_DIR = '/work'
 def _resolve_timeout(timeout: int | None, *, default: int, maximum: int) -> tuple[int, str | None]:
     if timeout is None:
         return default, None
-    minimum = get_settings().agent_command.MIN_TIMEOUT
+    minimum = get_settings().worker.agent.shell.MIN_TIMEOUT
     if not (minimum <= timeout <= maximum):
         return default, f'Invalid timeout {timeout}s: must be between {minimum} and {maximum} seconds.'
     return timeout, None
@@ -221,7 +221,7 @@ async def advance_run_command_tool(
     if invalid_command := _validate_command(command, workdir, runtime.tool_call_id):
         return invalid_command
 
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.TRIAL_DEFAULT_TIMEOUT,
@@ -320,7 +320,7 @@ async def coding_run_command(
         workdir: Working directory inside the container.
         timeout: Optional timeout in seconds. Last resort only; prefer downsampling or constraining parameters first.
     """
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.CODING_DEFAULT_TIMEOUT,
@@ -497,7 +497,7 @@ async def run_evidence_command(
         command: Shell inspection command using ``/app/data/input`` as the evidence path.
         timeout: Optional timeout in seconds. Last resort only; prefer sampling or narrowing the inspection command first.
     """
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.INSPECTION_DEFAULT_TIMEOUT,
@@ -581,7 +581,7 @@ async def planner_run_command(
         workdir: Working dir for this call only, inside /work or /app/data. Defaults to the current default dir.
         timeout: Optional timeout in seconds. Last resort only; prefer sampling or narrowing the command first.
     """
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.INSPECTION_DEFAULT_TIMEOUT,

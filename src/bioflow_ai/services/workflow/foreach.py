@@ -346,7 +346,7 @@ def _start_waiting_children(node_uid: uuid.UUID) -> bool:
         if node is None or node.status != NodeRunStatus.RUNNING:
             return False
         active = run_crud.count_active_children(session, node.uid)
-        capacity = get_settings().workflow.MAX_PARALLEL_ITEMS - active
+        capacity = get_settings().worker.execution.MAX_PARALLEL_ITEMS - active
         if capacity > 0:
             waiting = run_crud.lock_unstarted_children(session, node.uid, capacity)
             for child in waiting:

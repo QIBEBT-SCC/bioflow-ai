@@ -194,7 +194,7 @@ async def downstream_run_command(
         workdir: Container working directory (defaults to ``/workspace``).
         timeout: Optional timeout in seconds. Raise only when long statistical runs genuinely require more time.
     """
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.CODING_DEFAULT_TIMEOUT,
@@ -206,7 +206,7 @@ async def downstream_run_command(
     workspace = runtime.context.workspace_path
     wf_uid = uuid.UUID(runtime.context.downstream_workflow_uid)
     ds_run_uid = uuid.UUID(runtime.context.downstream_run_uid)
-    index_url = str(get_settings().code.PYTHON_INDEX_URL)
+    index_url = str(get_settings().coding.PYTHON_INDEX_URL)
     ds_ran = bool(_DS_RUN_RE.search(command))
 
     mounts, wrapped_command, prev_revision = await asyncio.to_thread(

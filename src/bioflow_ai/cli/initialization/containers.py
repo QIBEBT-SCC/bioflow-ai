@@ -29,12 +29,12 @@ def initialize_project_containers(
         'Check the container runtime, synchronize the Web UI port, and start project services.',
     )
 
-    runtime = settings.docker.CONTAINER
+    runtime = settings.container.ENGINE
     if not confirm(f'Start project containers with {runtime}?', default=True):
         tui.render_notice('Project container startup skipped.', style='#94a3b8')
         return None
 
-    compose_result = check_compose_command(settings.docker)
+    compose_result = check_compose_command(settings.container)
     if compose_result.warning:
         tui.render_notice(compose_result.warning, style='#f59e0b')
     if compose_result.error:

@@ -76,7 +76,7 @@ uv run bioflow-ai restart     # Restart all or selected services (e.g. uv run bi
 uv run bioflow-ai stop        # Stop all or selected services
 ```
 
-Worker concurrency defaults (`execution_concurrency = 4`, `agent_concurrency = 4`) can be configured under `[celery]` in `config.toml`.
+Worker concurrency defaults (`concurrency = 4`) can be configured under `[worker.execution]` and `[worker.agent]` in `config.toml`.
 
 Open `http://localhost:3000` in your browser. If a default port is already in use, the initializer selects an available port and displays it in the terminal.
 

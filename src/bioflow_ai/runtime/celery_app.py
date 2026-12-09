@@ -7,8 +7,8 @@ from bioflow_ai.runtime.worker_loop import close_worker_loop, reset_worker_loop
 
 celery_app = Celery(
     'tasks',
-    broker=get_settings().celery.BROKER.unicode_string(),
-    backend=get_settings().celery.BACKEND.unicode_string(),
+    broker=get_settings().persistent.database.CELERY_BROKER.unicode_string(),
+    backend=get_settings().persistent.database.CELERY_BACKEND.unicode_string(),
 )
 
 celery_app.conf.update(

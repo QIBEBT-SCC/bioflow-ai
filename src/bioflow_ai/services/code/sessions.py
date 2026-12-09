@@ -10,7 +10,7 @@ from langchain_core.messages import HumanMessage, message_to_dict
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 
-from bioflow_ai.core.config import CodeEditingConfig, get_settings
+from bioflow_ai.core.config import CodingConfig, get_settings
 from bioflow_ai.schemas.code import CodeNodeType
 from bioflow_ai.schemas.code_agent import CodeAgentEvent, CodeAgentSessionPublic, CodeAgentTurnCreate
 from bioflow_ai.services.code.coding import baseline_hash
@@ -40,9 +40,9 @@ class StaleCodingTurnError(CodeSessionError):
 class CodeSessionStore:
     """Keep state transitions and their SSE events in one Redis transaction."""
 
-    def __init__(self, redis: Redis, config: CodeEditingConfig | None = None):
+    def __init__(self, redis: Redis, config: CodingConfig | None = None):
         self.redis = redis
-        self.config = config if config is not None else get_settings().code_editing
+        self.config = config if config is not None else get_settings().coding
 
     @staticmethod
     def key(session_id: str) -> str:
