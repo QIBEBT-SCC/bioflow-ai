@@ -25,6 +25,7 @@ from bioflow_ai.tasks.file_operation import (
     collect_sample_marks,
     create_text_file,
     join_path,
+    optional_file,
     project_mark,
     read_file_content,
     rename_file,
@@ -286,6 +287,13 @@ def prepare_node(
             track_progress=False,
         )
 
+    if node_type == 'optional_file':
+        return PreparedExecutor(
+            kwargs={'inputs': inputs},
+            name='optional_file',
+            track_progress=False,
+        )
+
     if node_type == 'foreach':
         child = WorkflowDefinition.model_validate(data['workflow'])
         output_dir = _output_dir(context, dir_index, 'foreach')
@@ -350,6 +358,7 @@ _EXECUTORS: dict[str, Callable[..., ToolOutput]] = {
     'select_file_in_folder': select_file,
     'read_file_content': read_file_content,
     'join_path': join_path,
+    'optional_file': optional_file,
     'rename_file': rename_file,
     'compress': compress,
     'decompress': decompress,

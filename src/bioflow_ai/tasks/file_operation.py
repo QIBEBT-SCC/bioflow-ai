@@ -20,7 +20,12 @@ from bioflow_ai.services.resource.collections import (
     sample_collection_dir,
     sync_sample_collection_entry,
 )
-from bioflow_ai.services.workflow.execution_context import get_node_output, get_prefix, input_requires_isolated_copy
+from bioflow_ai.services.workflow.execution_context import (
+    get_node_output,
+    get_optional_node_output,
+    get_prefix,
+    input_requires_isolated_copy,
+)
 from bioflow_ai.services.workflow.output_validation import output_path_exists
 from bioflow_ai.utils.file.operations import copy_or_link_to_folder
 from bioflow_ai.utils.file.paths import to_safe_path_segment
@@ -183,6 +188,23 @@ def rename_file(
     return ToolOutput(result={'renamed_file': renamed_file}, sample_name=sample_name)
 
 
+def optional_file(
+    *,
+    inputs: dict[str, TaskInput | list[TaskInput]],
+) -> ToolOutput:
+    """Pass an optional Tool output through when present, or omit it when absent."""
+    input_file = inputs.get('file')
+    if input_file is None or isinstance(input_file, list):
+        msg = 'optional_file requires exactly one file input'
+        raise ValueError(msg)
+
+    file_path, sample_name = get_node_output(input_file.source_uid, input_file.source_k, allow_missing=True)
+    if not output_path_exists(file_path):
+        logger.info(f'Optional output {input_file.source_k!r} not found at {file_path}; ignoring.')
+        return ToolOutput(result={}, sample_name=sample_name)
+    return ToolOutput(result={'file_path': file_path}, sample_name=sample_name)
+
+
 def collect_files(
     *,
     inputs: dict[str, TaskInput | list[TaskInput]],
@@ -196,7 +218,10 @@ def collect_files(
     output_folder.mkdir(parents=True, exist_ok=True)
 
     for kwarg in kwargs:
-        origin_path = Path(get_node_output(kwarg.source_uid, kwarg.source_k)[0])
+        origin_str, _ = get_optional_node_output(kwarg.source_uid, kwarg.source_k)
+        if origin_str is None:
+            continue
+        origin_path = Path(origin_str)
         if origin_path.exists():
             force_copy = input_requires_isolated_copy(kwarg.source_uid)
             copy_or_link_to_folder(origin_path, output_folder, hardlink=not force_copy)
@@ -234,7 +259,10 @@ def _register_mark(
         raise ValueError(msg)
 
     normalized_name = _normalize_mark_name(mark_name)
-    file_path, sample_name = get_node_output(input_file.source_uid, input_file.source_k)
+    file_path, sample_name = get_optional_node_output(input_file.source_uid, input_file.source_k)
+    if file_path is None:
+        logger.info(f'Skipping mark {normalized_name!r} because optional input was not produced.')
+        return ToolOutput(result={}, sample_name=sample_name)
     marked_path = Path(file_path).absolute()
     if not output_path_exists(marked_path):
         raise FileNotFoundError(marked_path)

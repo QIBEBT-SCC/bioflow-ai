@@ -269,6 +269,19 @@ PROCESSORS: dict[str, NodeSchema] = {
         'input_handles': [Handle(name='old_file', description='Old file to be renamed')],
         'output_handles': [Handle(name='renamed_file', description='Renamed file')],
     },
+    'optional_file': {
+        'name': 'Optional File',
+        'description': (
+            'Adapts an optional Tool output (`is_required=False`) for `copy2folder`, `sample_mark`, or `project_mark`. '
+            'Passes the file path through when the file exists, and omits it when absent so downstream copy or mark '
+            'nodes ignore it instead of failing.'
+        ),
+        'args': SimpleSchema,
+        'input_handles': [
+            Handle(name='file', description='Optional output file or directory from an upstream Tool node')
+        ],
+        'output_handles': [Handle(name='file_path', description='Existing file path, or omitted when absent')],
+    },
 }
 
 RESOURCES: dict[str, NodeSchema] = {

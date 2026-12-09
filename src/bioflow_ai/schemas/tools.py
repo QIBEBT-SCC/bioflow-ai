@@ -292,6 +292,7 @@ class Handle(BaseModel):
     name: str
     description: str
     shared_writable: bool = False
+    optional: bool = False
 
 
 class ToolNodePublic(BaseModel):
@@ -347,6 +348,7 @@ class ToolNodePublic(BaseModel):
                 name=file.name,
                 description=output_description(file),
                 shared_writable=self.tool_type == ToolType.DOCKER_PASSTHROUGH,
+                optional=file.file_type == 'OUTPUT' and not file.is_passthrough and not file.is_required,
             )
             for file in self.file_mounts
             if (file.file_type == 'OUTPUT' or file.is_passthrough) and not (file.is_log or file.is_report)

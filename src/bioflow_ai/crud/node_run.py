@@ -28,6 +28,7 @@ _NON_TIMELINE_NODE_TYPES = (
     'select_file_in_folder',
     'read_file_content',
     'join_path',
+    'optional_file',
     'collect_file_collection',
     'foreach',
     'downstream_summary',

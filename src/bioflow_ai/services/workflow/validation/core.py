@@ -48,6 +48,19 @@ from bioflow_ai.utils.file.paths import to_safe_path_segment
 MOUNTLIST_OUTPUTS = {
     'collect_mount_dirs': 'mount_dir_list',
 }
+OPTIONAL_FILE_TARGETS = frozenset({'copy2folder', 'sample_mark', 'project_mark'})
+
+
+def _is_optional_tool_output(tool: WorkflowToolDefinition, handle_name: str) -> bool:
+    return any(
+        file.name == handle_name
+        and file.file_type == 'OUTPUT'
+        and not file.is_passthrough
+        and not file.is_log
+        and not file.is_report
+        and not file.is_required
+        for file in tool.file_mounts
+    )
 
 
 def pointer(value: Any) -> str:
@@ -434,6 +447,47 @@ def run_rules(
                     edge_id=edge.id,
                     parents=parents,
                 )
+            if target.type == 'optional_file':
+                if source.type != 'tool':
+                    report(
+                        'optional_file.source',
+                        '`optional_file` can only connect to an optional output (`is_required=False`) of a Tool node.',
+                        location,
+                        node_id=target.id,
+                        edge_id=edge.id,
+                        handle=binding.target_handle,
+                        parents=parents,
+                    )
+                elif catalog is not None:
+                    try:
+                        uid = str(uuid.UUID(str(source.data.get('tool_uid', ''))))
+                    except ValueError:
+                        uid = ''
+                    if (
+                        uid in catalog
+                        and binding.source_handle in {h.name for h in source.output_handles}
+                        and not _is_optional_tool_output(catalog[uid], binding.source_handle)
+                    ):
+                        report(
+                            'optional_file.source',
+                            f'`{source.id}.{binding.source_handle}` is not an optional Tool output '
+                            '(`is_required=False`). Only optional outputs may connect to `optional_file`.',
+                            location,
+                            node_id=target.id,
+                            edge_id=edge.id,
+                            handle=binding.source_handle,
+                            parents=parents,
+                        )
+            if source.type == 'optional_file' and target.type not in OPTIONAL_FILE_TARGETS:
+                report(
+                    'optional_file.target',
+                    '`optional_file` outputs can only connect to `copy2folder`, `sample_mark`, or `project_mark`.',
+                    location,
+                    node_id=target.id,
+                    edge_id=edge.id,
+                    handle=binding.source_handle,
+                    parents=parents,
+                )
         interface = None
         boundary_inputs = defaultdict(list)
         if value.get('interface') is not None:
@@ -470,6 +524,16 @@ def run_rules(
                                     'Presentation nodes cannot carry this interface binding',
                                     loc,
                                     node_id=node.id,
+                                    parents=parents,
+                                )
+                            elif direction == 'output' and node.type == 'optional_file':
+                                report(
+                                    'optional_file.target',
+                                    '`optional_file` cannot be exposed directly as a subgraph output; '
+                                    'connect it to `copy2folder` before exporting.',
+                                    loc,
+                                    node_id=node.id,
+                                    handle=target.handle,
                                     parents=parents,
                                 )
                             if direction == 'input':
@@ -561,6 +625,15 @@ def run_rules(
                 )
             if node.type == 'note' and (error := _validate_note_anchor(node.data.get('anchor_node_id'), nodes)):
                 report('note.anchor', error, location + '/data/anchor_node_id', node_id=node.id, parents=parents)
+            if node.type == 'optional_file' and boundary_inputs[node.id]:
+                report(
+                    'optional_file.source',
+                    '`optional_file` must connect directly to an optional output of a Tool node, '
+                    'not a subgraph boundary input.',
+                    location,
+                    node_id=node.id,
+                    parents=parents,
+                )
             peers = (
                 [n for n in mark_nodes[str(node.data.get('mark_name', ''))] if n is not node]
                 if node.type in {'project_mark', 'sample_mark'}
