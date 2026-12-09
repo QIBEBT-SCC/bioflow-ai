@@ -1,6 +1,6 @@
 [project]
 name = "bioflow-ai"
-version = "1.0.0b2"
+version = "1.0.0b3"
 description = "A Graph-based Intelligent BioAnalysis Platform"
 readme = "README.md"
 license = "AGPL-3.0-only"
