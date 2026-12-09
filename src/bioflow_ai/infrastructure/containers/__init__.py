@@ -25,7 +25,7 @@ def _convert_to_docker_mount(mounts: list[ContainerMount]) -> list[Mount]:
 
 def create_container(image: ImageConfig, mounts: list[ContainerMount]) -> str:
     """Create container by image."""
-    if get_settings().docker.CONTAINER == 'podman':
+    if get_settings().container.ENGINE == 'podman':
         from bioflow_ai.infrastructure.containers.podman import create_container
 
         container_id = create_container(image, _convert_to_podman_mount(mounts))
@@ -65,7 +65,7 @@ def run_command(
             - status (int): The exit status code after command execution (0 typically indicates success).
             - output (str): The standard output and standard error content after command execution.
     """
-    if get_settings().docker.CONTAINER == 'podman':
+    if get_settings().container.ENGINE == 'podman':
         from bioflow_ai.infrastructure.containers.podman import run_podman
 
         status, output = run_podman(
@@ -152,7 +152,7 @@ def run_command_background(  # noqa: ANN201
     user: str | None = CONTAINER_ROOT_USER,
 ):
     """后台运行容器命令, 实时 yield 资源占用统计, 自动分发到 podman 或 docker."""
-    if get_settings().docker.CONTAINER == 'podman':
+    if get_settings().container.ENGINE == 'podman':
         from bioflow_ai.infrastructure.containers.podman import run_podman_background
 
         yield from run_podman_background(
@@ -178,7 +178,7 @@ def run_command_background(  # noqa: ANN201
 
 def run_command_in_container(container_id: str, command: str, workdir: str | None = None) -> tuple[int, str]:
     """在已经创建的容器中运行命令."""
-    if get_settings().docker.CONTAINER == 'docker':
+    if get_settings().container.ENGINE == 'docker':
         from bioflow_ai.infrastructure.containers.docker import run_docker_by_id
 
         code, out = run_docker_by_id(container_id, command, workdir)
@@ -192,7 +192,7 @@ def run_command_in_container(container_id: str, command: str, workdir: str | Non
 
 def remove_container(container_id: str) -> None:
     """移除指定容器."""
-    if get_settings().docker.CONTAINER == 'docker':
+    if get_settings().container.ENGINE == 'docker':
         from bioflow_ai.infrastructure.containers.docker import remove_container
 
         remove_container(container_id)

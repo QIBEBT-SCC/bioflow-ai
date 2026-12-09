@@ -19,7 +19,7 @@ from bioflow_ai.services.initialization.ports import (
 
 if TYPE_CHECKING:
     from bioflow_ai.core.config import (
-        DockerConfig,
+        ContainerConfig,
         NetworkConfig,
         PDFParserConfig,
         Settings,
@@ -86,16 +86,19 @@ def ask_storage() -> 'StorageConfig':
     )
 
 
-def ask_docker() -> 'DockerConfig':
+def ask_container() -> 'ContainerConfig':
     """Prompt for container runtime settings."""
-    from bioflow_ai.core.config import DockerConfig
+    from bioflow_ai.core.config import ContainerConfig, ContainerLoginConfig
 
     tui.render_section('Container Runtime', 'Select Docker or Podman as the container engine.')
 
-    container = tui.prompt_select('Container runtime', choices=['docker', 'podman'], default='docker')
+    engine = tui.prompt_select('Container engine', choices=['docker', 'podman'], default='docker')
 
-    # ty: ignore[invalid-argument-type]
-    return DockerConfig(CONTAINER=container)
+    return ContainerConfig(
+        # ty: ignore[invalid-argument-type]
+        ENGINE=engine,
+        LOGINS=[ContainerLoginConfig(REGISTRY='docker.io')],
+    )
 
 
 def initialize_embedding(config_path: Path) -> None:
@@ -159,19 +162,20 @@ def create_settings(
     network: 'NetworkConfig | None' = None,
 ) -> tuple['Settings', UpdatePort]:
     """Interactively create settings, persist them, and return the settings object."""
-    from bioflow_ai.core.config import Settings
+    from bioflow_ai.core.config import Settings, get_settings
 
     update_port = create_update_port()
 
-    settings = Settings()
+    settings = Settings.create_defaults()
     settings.network = network if network is not None else ask_network()
     settings.persistent.storage = ask_storage()
-    settings.docker = ask_docker()
+    settings.container = ask_container()
     settings.pdf_parser = ask_pdf_parser()
 
     render_port_preflight(update_port)
     apply_update_port(settings, update_port)
 
     write_settings(settings, config_path)
+    get_settings.cache_clear()
     tui.render_success(config_path)
     return settings, update_port

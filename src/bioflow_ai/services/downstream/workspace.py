@@ -91,7 +91,7 @@ def init_downstream_workspace(workspace: Path, *, sync_env: bool = True) -> tupl
         log_path.write_text('Initialized downstream workspace (deferred uv sync).\n', encoding='utf-8')
         return 0, ''
 
-    index_url = str(get_settings().code.PYTHON_INDEX_URL)
+    index_url = str(get_settings().coding.PYTHON_INDEX_URL)
     mounts = [
         ContainerMount(source=str(workspace.resolve()), target='/workspace', read_only=False),
         *build_uv_mounts(),
@@ -116,7 +116,7 @@ def sync_downstream_env(workspace: Path) -> tuple[str, str]:
     (workspace / '.logs').mkdir(parents=True, exist_ok=True)
     log_path = workspace / '.logs' / '00_env_sync.log'
 
-    index_url = str(get_settings().code.PYTHON_INDEX_URL)
+    index_url = str(get_settings().coding.PYTHON_INDEX_URL)
     mounts = [
         ContainerMount(source=str(workspace.resolve()), target='/workspace', read_only=False),
         *build_uv_mounts(),

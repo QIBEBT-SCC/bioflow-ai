@@ -269,7 +269,7 @@ def recover_runtime() -> None:
     """
     stale = 0
     settled = 0
-    stale_after = timedelta(seconds=get_settings().workflow.HEARTBEAT_TIMEOUT)
+    stale_after = timedelta(seconds=get_settings().worker.execution.HEARTBEAT_TIMEOUT)
     cutoff = utc_now() - stale_after
 
     with Session(engine) as session:

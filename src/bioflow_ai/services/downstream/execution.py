@@ -409,7 +409,7 @@ def execute_downstream_run_sync(run_uid: uuid.UUID) -> None:
             {'run_uid': str(run_uid), 'workflow_uid': str(workflow_uid)},
         )
 
-        index_url = str(get_settings().code.PYTHON_INDEX_URL)
+        index_url = str(get_settings().coding.PYTHON_INDEX_URL)
         with Session(engine) as session:
             run = downstream_crud.get_run(session, run_uid)
             if run is None:

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from bioflow_ai.core.config import CeleryConfig, NetworkConfig
+from bioflow_ai.core.config import NetworkConfig, WorkerConfig
 
 if TYPE_CHECKING:
     import threading
@@ -152,7 +152,7 @@ def _require_runtime_config(base_dir: Path) -> _RuntimeConfig:
         with config_path.open('rb') as file:
             raw = tomllib.load(file)
         network = NetworkConfig.model_validate(raw.get('network', {}))
-        celery = CeleryConfig.model_validate(raw.get('celery', {}))
+        worker = WorkerConfig.model_validate(raw.get('worker', {}))
     except (OSError, ValueError) as exc:
         message = f'Failed to read configuration from "{config_path}": {exc}'
         raise ValueError(message) from exc
@@ -160,8 +160,8 @@ def _require_runtime_config(base_dir: Path) -> _RuntimeConfig:
     return _RuntimeConfig(
         host=network.HOST,
         port=network.PORT,
-        execution_concurrency=celery.EXECUTION_CONCURRENCY,
-        agent_concurrency=celery.AGENT_CONCURRENCY,
+        execution_concurrency=worker.execution.CONCURRENCY,
+        agent_concurrency=worker.agent.CONCURRENCY,
     )
 
 

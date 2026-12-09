@@ -649,7 +649,7 @@ def reconcile_stale_run(session: Session, run: AgentRun) -> AgentRun:
     }
     if run.status not in heartbeat_statuses or run.heartbeat_at is None:
         return run
-    stale_after = timedelta(seconds=get_settings().celery.AGENT_HEARTBEAT_TIMEOUT)
+    stale_after = timedelta(seconds=get_settings().worker.agent.HEARTBEAT_TIMEOUT)
     if utc_now() - run.heartbeat_at <= stale_after:
         return run
     return transition_run(
