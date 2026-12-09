@@ -1,6 +1,6 @@
-"""Summarize oversized history before sampling, using the todo message-reset pattern."""
+"""Summarize oversized history before sampling while preserving initial conversation messages."""
 
-from typing import TYPE_CHECKING, Any, NotRequired
+from typing import Any, NotRequired
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import AgentState
@@ -13,8 +13,8 @@ from langgraph.runtime import Runtime
 
 from bioflow_ai.llm.models import get_long_context_model
 
-if TYPE_CHECKING:
-    from langchain_core.runnables import Runnable
+DEFAULT_CONTEXT_WINDOW = 128_000
+DEFAULT_COMPACTION_RATIO = 0.9
 
 COMPACTION_PROMPT = """You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
 
@@ -35,32 +35,42 @@ SUMMARY_PREFIX = (
 )
 
 
-class ContextCompactionState(AgentState):
+class ContextCompactionState(AgentState[Any]):
     msg_to_keep: NotRequired[int]
 
 
-class ContextCompactionMiddleware(AgentMiddleware[AgentState[Any], Any]):
+class ContextCompactionMiddleware(AgentMiddleware[Any, Any]):
     """Check history size, summarize once, then replace messages in graph state."""
 
     state_schema = ContextCompactionState
 
     def __init__(
         self,
-        token_limit: int | None = None,
+        context_window: int | None = None,
+        *,
+        ratio: float = DEFAULT_COMPACTION_RATIO,
     ) -> None:
         super().__init__()
 
-        self.token_limit = token_limit
+        effective_window = context_window if context_window and context_window > 0 else DEFAULT_CONTEXT_WINDOW
+        self.token_limit = int(effective_window * ratio)
         self._prompt = ChatPromptTemplate.from_messages(
             [MessagesPlaceholder('messages'), HumanMessage(content=COMPACTION_PROMPT)]
         )
 
-    def _build_summary_chain(self) -> 'Runnable[Any, str]':
-        return self._prompt | get_long_context_model() | StrOutputParser()
+    def before_agent(self, state: ContextCompactionState, runtime: Runtime[Any]) -> dict[str, Any] | None:
+        """Record the initial message count once so compaction preserves initial messages."""
+        if state.get('msg_to_keep') is not None:
+            return None
+        return {'msg_to_keep': len(state['messages'])}
+
+    async def abefore_agent(self, state: ContextCompactionState, runtime: Runtime[Any]) -> dict[str, Any] | None:
+        """Record the initial message count asynchronously."""
+        return self.before_agent(state, runtime)
 
     def _should_compact(self, state: ContextCompactionState) -> bool:
         return (
-            self.token_limit is not None
+            self.token_limit > 0
             and len(state['messages']) > state.get('msg_to_keep', 1)
             and count_tokens_approximately(state['messages']) >= self.token_limit
         )
@@ -75,16 +85,18 @@ class ContextCompactionMiddleware(AgentMiddleware[AgentState[Any], Any]):
             ],
         }
 
-    def before_model(self, state: ContextCompactionState, runtime: Runtime) -> dict[str, Any] | None:
+    def before_model(self, state: ContextCompactionState, runtime: Runtime[Any]) -> dict[str, Any] | None:
         """Persist the summary before the ordinary model call."""
         if not self._should_compact(state):
             return None
-        summary = self._build_summary_chain().invoke({'messages': state['messages']})
+        summary = (self._prompt | get_long_context_model() | StrOutputParser()).invoke({'messages': state['messages']})
         return self._replace_messages(state, summary)
 
-    async def abefore_model(self, state: ContextCompactionState, runtime: Runtime) -> dict[str, Any] | None:
+    async def abefore_model(self, state: ContextCompactionState, runtime: Runtime[Any]) -> dict[str, Any] | None:
         """Summarize and replace messages asynchronously."""
         if not self._should_compact(state):
             return None
-        summary = await self._build_summary_chain().ainvoke({'messages': state['messages']})
+        summary = await (self._prompt | get_long_context_model() | StrOutputParser()).ainvoke(
+            {'messages': state['messages']}
+        )
         return self._replace_messages(state, summary)

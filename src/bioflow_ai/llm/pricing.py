@@ -32,8 +32,8 @@ def _price(input_price: str, output_price: str, cache_read_price: str) -> ModelP
     return ModelPrice(input=Decimal(input_price), output=Decimal(output_price), cache_read=Decimal(cache_read_price))
 
 
-# Verified against official catalogs on 2026-11-24. Prices are standard text rates
-# for the lowest context tier; service tiers, cache writes and tool fees are separate.
+# Verified against official catalogs on 2026-11-24. Both prices and context_window reflect
+# the standard (non-surcharge) base context tier; service tiers, cache writes and tool fees are separate.
 # https://developers.openai.com/api/docs/pricing
 # https://platform.claude.com/docs/en/about-claude/pricing
 # https://ai.google.dev/gemini-api/docs/pricing
@@ -43,37 +43,37 @@ MODEL_DEFAULT_RULES: tuple[ModelDefaultRule, ...] = (
     ModelDefaultRule(
         pattern=r'gpt-6\.2-astra(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('8', '40', '0.4'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-6\.2-sol(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('2', '10', '0.1'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-6-astra(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('10', '50', '1'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-6\.1-sol(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('2', '10', '0.1'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-6\.1-terra(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('1', '5', '0.05'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-6-sol(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('2', '10', '0.2'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-6-luna(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('0.1', '0.5', '0.01'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-5\.4-mini(?:-\d{4}-\d{2}-\d{2})?',
@@ -88,7 +88,7 @@ MODEL_DEFAULT_RULES: tuple[ModelDefaultRule, ...] = (
     ModelDefaultRule(
         pattern=r'gpt-5\.4(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('2.5', '15', '0.25'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-5-nano(?:-\d{4}-\d{2}-\d{2})?',
@@ -98,22 +98,22 @@ MODEL_DEFAULT_RULES: tuple[ModelDefaultRule, ...] = (
     ModelDefaultRule(
         pattern=r'gpt-5\.5(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('5', '30', '0.5'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-5\.6-sol(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('4', '20', '0.4'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-5\.6-terra(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('2', '12', '0.2'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'gpt-5\.6-luna(?:-\d{4}-\d{2}-\d{2})?',
         price=_price('0.2', '1.2', '0.02'),
-        context_window=1_050_000,
+        context_window=272_000,
     ),
     ModelDefaultRule(
         pattern=r'claude-fable-5[.-]2',
@@ -144,7 +144,7 @@ MODEL_DEFAULT_RULES: tuple[ModelDefaultRule, ...] = (
     ModelDefaultRule(
         pattern=r'claude-haiku-5[.-]5',
         price=_price('0.1', '0.5', '0.01'),
-        context_window=1_000_000,
+        context_window=100_000,
     ),
     ModelDefaultRule(
         pattern=r'claude-fable-5',
@@ -213,7 +213,7 @@ MODEL_DEFAULT_RULES: tuple[ModelDefaultRule, ...] = (
     ModelDefaultRule(
         pattern=r'gemini-3\.1-pro-preview',
         price=_price('2', '12', '0.2'),
-        context_window=1_048_576,
+        context_window=200_000,
     ),
     ModelDefaultRule(
         pattern=r'gemini-3\.1-flash-lite',

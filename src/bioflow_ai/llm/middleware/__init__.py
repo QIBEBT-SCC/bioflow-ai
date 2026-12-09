@@ -23,7 +23,7 @@ from bioflow_ai.llm.middleware.parent_handoff import ParentHandoffMiddleware
 from bioflow_ai.llm.middleware.skill import SkillMiddleware
 from bioflow_ai.llm.middleware.statistic import TokenStatisticMiddleware
 from bioflow_ai.llm.middleware.statusbar import StatusBarMiddleware
-from bioflow_ai.llm.middleware.todo import InitedTodoMiddleware, TodoMiddleware
+from bioflow_ai.llm.middleware.todo import TodoMiddleware
 from bioflow_ai.llm.middleware.workflow_fix import WorkflowFixScopeMiddleware
 
 __all__ = [
@@ -35,7 +35,6 @@ __all__ = [
     'DisableParallelToolCallsMiddleware',
     'DownstreamBuilderProgressMiddleware',
     'EndLoopMiddleware',
-    'InitedTodoMiddleware',
     'MaxRetriesMiddleware',
     'ParentHandoffMiddleware',
     'ProjectPlannerProgressMiddleware',

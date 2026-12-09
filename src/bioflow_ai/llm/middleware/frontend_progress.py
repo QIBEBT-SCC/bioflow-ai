@@ -216,7 +216,6 @@ def _agent_tool_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | 
     """Return the activity details for one generic agent tool, or ``None`` when it is not displayed."""
     if name in {
         'ask_human',
-        'summarize_work',
         'write_diagnosis',
         'read_node_memory',
         'write_node_memory',

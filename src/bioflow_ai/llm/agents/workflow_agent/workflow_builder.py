@@ -1,13 +1,13 @@
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from langchain.agents import create_agent
-from langchain_core.tools import tool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
 from bioflow_ai.llm.context import ProjectContext
 from bioflow_ai.llm.middleware import (
     ChatAttachmentMiddleware,
+    ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
     SaveMessagesMiddleware,
     SkillMiddleware,
@@ -116,33 +116,22 @@ BUILD_FLOW_SYSTEM = """你是一名生物信息数据分析师, 正在操作一�
 
 系统将为您提供一份准备好的计划以及用户最初的任务要求。请根据这些信息, 完成节点式工作流的编写和保存:
 
-1. 阅读计划后, 根据计划中已有的工作流步骤初始化 Todo List
-   - Todo 只描述需要完成的分析阶段或工作流草稿操作, 直接沿用计划的粒度即可
-   - 如果计划包含多个工作流, 按每个工作流分别组织 Todo: 创建或激活该工作流草稿、依次实现其各个高层步骤、完成并保留该草稿, 然后再处理下一个工作流。最后保留一个统一保存所有工作流的任务
-   - 初始化 Todo List 时不做详细实现规划。此阶段禁止搜索、查看或审查任何 Tool、Resource、Processor 或 CODE 节点, 无需判断哪些节点需要复用或新建, 也无需向面板添加节点
-2. 检查 Todo List, 选择下一个状态为 `pending` 的任务, 并调用 `update_todo(..., status='in_progress')` 将其标记为当前处理。
-3. 围绕当前 `in_progress` 的任务进行详细规划、节点检索和面板操作
-   - 仅搜索和审查完成当前分析步骤所需的 Tool、Processor 或 CODE 节点; 无需提前搜索、筛选或创建后续 Todo 才会使用的节点
+1. 按计划中的工作流逐一处理: 使用 `workflow_manager` 创建或切换到对应工作流草稿, 依次实现计划中的各个高层分析步骤。
+2. 实现每个分析步骤时, 按需搜索、查看并添加当前步骤所需的节点:
+   - 仅搜索和审查完成当前分析步骤所需的 Tool、Processor 或 CODE 节点; 无需提前搜索、筛选或创建后续步骤才会使用的节点
    - 资源节点也按需处理: 先检查当前活动面板是否已有当前步骤所需的资源节点, 有则复用; 没有时才添加当前步骤必需的资源节点。无需在任务开始时一次性添加整个工作流未来可能使用的全部资源节点
    - 工具依赖的来源节点必须在添加下游节点前准备好, 但准备范围只限当前步骤
    - 如果任务未指定要使用的工具, 或提供了多个选项, 根据自身知识和搜索结果选择合适的工具完成任务
    - 如果原始要求指定了某个工具, 但您认为该工具不合适, 可以使用更好的工具替代, 并添加一个说明变更原因的备注节点
-4. 当前任务完成后
-   1. 调用 `summarize_work` 工具, 为后续任务编写交接文档
-      - 此信息应包括两部分: 1. 当前面板的 mermaid 描述; 2. 对本轮已完成工作的说明
-      - 在交接信息中, 尤其要注意记录本轮新增资源节点的用途 (例如, 节点 A 加载原始双端序列数据)
-   2. 调用 `update_todo(..., status='completed')` 更新任务状态
-5. 当前工作流的命令行工具与必要过渡节点添加完成后, 核对仅在后续其他工作流需要使用或下游脚本分析需要直接读取的输出上添加了 `sample_mark` (样本级) 或 `project_mark` (项目级) 及清晰的 `description` (无需添加总结类节点)
-6. 重复上述步骤, 直到计划中的所有上游工作流草稿均已构建完成
-7. 所有工作流草稿完成后, 调用 `workflow_manager` 并使用 `save_all_workflows` 一次性将所有工作流草稿保存到数据库, 然后提供最终总结并结束工作
+3. 当前工作流的命令行工具与必要过渡节点添加完成后, 核对仅在后续其他工作流需要使用或下游脚本分析需要直接读取的输出上添加了 `sample_mark` (样本级) 或 `project_mark` (项目级) 及清晰的 `description` (无需添加总结类节点)。
+4. 重复上述步骤, 直到计划中的所有上游工作流草稿均已构建完成。
+5. 所有工作流草稿完成后, 调用 `workflow_manager` 并使用 `save_all_workflows` 一次性将所有工作流草稿保存到数据库, 然后提供最终总结并结束工作。
 
 
 ## 工作规范
 
 ### 通用规则
-- 一次只能处理一个任务。开始下一个任务前, 确保当前任务已标记为"completed"
-- Todo 保持分析阶段级别的粗粒度。只有在执行当前任务时发现计划遗漏了独立的必要分析阶段, 才使用 `add_todos(..., before=...)` 补充 Todo; 不要为单个节点的搜索、查看、添加或参数设置创建 Todo
-- 当任务标记为"completed"时, 当前上下文信息将被清除。可以通过查看待办事项列表、交接信息和当前工作流状态来获取必要信息
+- 如果任务较复杂, 可以按需使用 todo 相关工具 (`add_todos`、`update_todo`) 帮助规划和跟踪进度
 - 在每个工作流编辑完成后完成并保留对应草稿; 切换草稿时 `switch_workflow_draft` 会保存当前面板快照。在所有工作流草稿都完成后, 再通过 `save_all_workflows` 一次性保存到数据库
 - 工作流执行范围必须与计划一致: 按样本执行的工作流为 `sample_level`, 仅全局运行一次的准备工作流和汇总工作流为 `project_level`
 - 节点之间的边具有方向性。因此在添加任何节点之前, 确保该节点所需的所有来源节点已经存在于面板中
@@ -174,16 +163,7 @@ BUILD_FLOW_SYSTEM = """你是一名生物信息数据分析师, 正在操作一�
 """
 
 
-@tool(response_format='content_and_artifact')
-async def summarize_work(content: str) -> tuple[str, dict[str, str]]:
-    """Summarize the current work to assist with the next round of tasks."""
-    return (
-        'Handover information has been saved. You can mark the current task as complete and proceed to the next round.',
-        {'handover_summary': content},
-    )
-
-
-WORKFLOW_BUILDER_DISABLED_TOOLS = {'add_todos', 'update_todo', 'summarize_work', 'ask_human'}
+WORKFLOW_BUILDER_DISABLED_TOOLS = {'add_todos', 'update_todo', 'ask_human'}
 WORKFLOW_BUILDER_DISABLED_TOOL_ACTIONS = {
     'subgraph_node_manager': {'create', 'add'},
     'tool_node_manager': {'add', 'update_args', 'create', 'search'},
@@ -232,7 +212,6 @@ def build_workflow_builder(
             subgraph_node_manager,
             utility_node_manager,
             workflow_manager,
-            summarize_work,
             ask_human,
         ],
         system_prompt=BUILD_FLOW_SYSTEM,
@@ -246,6 +225,7 @@ def build_workflow_builder(
                 disabled_tools=WORKFLOW_BUILDER_DISABLED_TOOLS,
                 disabled_tool_actions=WORKFLOW_BUILDER_DISABLED_TOOL_ACTIONS,
             ),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
             SaveMessagesMiddleware('workflow_builder'),
             ChatAttachmentMiddleware(),
