@@ -1,6 +1,7 @@
+from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Position(BaseModel):
@@ -99,9 +100,31 @@ class TaskNode(BaseModel):
     kwarg: dict[str, TaskInput | list[TaskInput]] = Field(default_factory=dict)
 
 
+class SubgraphForeachConfig(BaseModel):
+    """Per-item batch iteration settings stored on a subgraph node."""
+
+    input_port_id: str = Field(min_length=1)
+    pattern: str = Field(min_length=1)
+
+    @field_validator('pattern')
+    @classmethod
+    def validate_pattern(cls, pattern: str) -> str:
+        """Require a non-empty relative glob staying inside the bound directory."""
+        cleaned = pattern.strip()
+        if not cleaned:
+            message = 'pattern must be a non-empty glob string'
+            raise ValueError(message)
+        candidate = Path(cleaned)
+        if candidate.is_absolute() or '..' in candidate.parts or '\\' in cleaned:
+            message = f'Pattern must stay inside the input directory: {pattern}'
+            raise ValueError(message)
+        return cleaned
+
+
 class SubgraphData(BaseModel):
     model_config = ConfigDict(extra='allow')
 
     name: str = 'Subgraph'
     source_uid: str | None = None
     workflow: WorkflowDefinition
+    foreach: SubgraphForeachConfig | None = None

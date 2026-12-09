@@ -71,3 +71,12 @@ class CodingContext(BaseContext):
 
     workspace_path: Path
     node_type: CodeNodeType
+
+
+class DownstreamBuilderContext(ProjectContext):
+    """Trusted downstream workflow workspace and interactive agent run pointers."""
+
+    agent_run_uid: str
+    downstream_workflow_uid: str
+    workspace_path: Path
+    downstream_run_uid: str

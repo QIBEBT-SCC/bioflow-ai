@@ -21,7 +21,7 @@ from bioflow_ai.infrastructure.containers._general import (
 from bioflow_ai.schemas.tool_config import ImageConfig
 
 client = docker.from_env()
-settings = get_settings().docker
+settings = get_settings().container
 
 
 @lru_cache
@@ -38,17 +38,12 @@ def _check_image(image_cfg: ImageConfig) -> None:
         client.images.get(image_cfg.get_image())
     except ImageNotFound:
         logger.error(f'image {image_cfg.get_image()} not found, pull from {image_cfg.registry}')
-        if image_cfg.registry == 'docker.io':
-            client.images.pull(
-                f'{image_cfg.registry}/{image_cfg.namespace}/{image_cfg.repository}',
-                image_cfg.tag,
-                auth_config={
-                    'username': settings.USERNAME,
-                    'password': settings.PASSWORD.get_secret_value(),
-                },
-            )
+        image_ref = f'{image_cfg.registry}/{image_cfg.namespace}/{image_cfg.repository}'
+        auth_config = settings.get_auth_config(image_cfg.registry)
+        if auth_config is not None:
+            client.images.pull(image_ref, image_cfg.tag, auth_config=auth_config)
         else:
-            client.images.pull(f'{image_cfg.registry}/{image_cfg.namespace}/{image_cfg.repository}', image_cfg.tag)
+            client.images.pull(image_ref, image_cfg.tag)
         time.sleep(1)
 
 

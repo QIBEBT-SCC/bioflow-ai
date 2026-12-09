@@ -76,7 +76,7 @@ uv run bioflow-ai restart     # 重启全部或单个服务（例如 uv run biof
 uv run bioflow-ai stop        # 停止全部或单个服务
 ```
 
-Worker 并发数可在 `config.toml` 的 `[celery]` 段中通过 `execution_concurrency`（默认 `4`）和 `agent_concurrency`（默认 `4`）调整。
+Worker 并发数可在 `config.toml` 的 `[worker.execution]` 和 `[worker.agent]` 段中通过 `concurrency`（默认 `4`）调整。
 
 默认在浏览器中访问 `http://localhost:3000`。如果默认端口已被占用，自动初始化程序会选择可用端口并在终端中显示。
 

@@ -11,6 +11,7 @@ from bioflow_ai.models.workflow import NodeRun
 from bioflow_ai.schemas.react_flow import Node, WorkflowDefinition
 from bioflow_ai.schemas.tools import Handle, ToolNodePublic
 from bioflow_ai.services.tools.memory import list_tool_memories
+from bioflow_ai.services.workflow.ports import batch_output_handles
 from bioflow_ai.services.workflow.subgraphs import definition_id
 from bioflow_ai.services.workflow.validation.registry import NODE_SPECS
 
@@ -146,10 +147,13 @@ def describe_node(
         if node.type in {'subgraph', 'foreach'}:
             child = WorkflowDefinition.model_validate(node.data['workflow'])
             if child.interface is not None:
+                is_batch = (task is not None and task.node_type == 'foreach') or bool(node.data.get('foreach'))
                 inputs = [Handle(name=port.id, description=port.description) for port in child.interface.inputs]
-                outputs = [Handle(name=port.id, description=port.description) for port in child.interface.outputs]
-            if task is not None and task.node_type == 'foreach':
-                outputs = [Handle(name='results_folder', description='ForEach results')]
+                outputs = (
+                    batch_output_handles(child.interface.outputs)
+                    if is_batch
+                    else [Handle(name=port.id, description=port.description) for port in child.interface.outputs]
+                )
 
     sources = _input_sources(graph, node, path, kwargs, by_id)
     inputs = _with_connected_handles(inputs, list(sources))

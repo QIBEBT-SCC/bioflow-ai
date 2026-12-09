@@ -53,11 +53,13 @@ This project uses `uv` to manage the Python environment and dependencies.
 - Prefer commands such as `uv run python ...`, `uv run pytest ...`, `uv run ruff check ...`, and `uv run bioflow-ai ...` over invoking global Python or globally installed tools directly.
 - The equivalent module entry point is `uv run python -m bioflow_ai`.
 - Using `uv run ty ...` for static type checking.
-- Run `uv run python -m pytest` for migration contract and offline service tests.
+- Run `uv run python -m pytest` for local verification during development; remove temporary test files before pushing or merging to `dev`.
 
 ## Branches and releases
 
 Follow the branch, pull request, and release workflow in [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+- **Do not commit unit tests to remote branches**: you may write and run temporary unit tests (e.g. under `tests/`) locally on a development branch to verify changes, but delete all temporary test files before opening/merging a PR into `dev`. Remote branches must not keep unit test files.
 
 When asked to open or submit a pull request targeting `dev` (unless the user explicitly asks to pause before merging), complete the full PR lifecycle in one pass:
 

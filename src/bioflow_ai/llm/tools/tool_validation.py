@@ -1,10 +1,10 @@
 """Read-only inspection and node execution during tool generation."""
 
-import json
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+import orjson
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -122,7 +122,7 @@ def view_node(node_id: int, runtime: ToolRuntime[ToolGeneratorContext]) -> ToolM
         node_id: The ID returned by search_node.
     """
     try:
-        return _message(runtime, json.dumps(_load_node(node_id, runtime), ensure_ascii=False))
+        return _message(runtime, orjson.dumps(_load_node(node_id, runtime)).decode())
     except ValueError as error:
         return _message(runtime, str(error), error=True)
 
@@ -170,7 +170,7 @@ def inspect_validation_files(
                 'entries': sorted(entry.name for entry in entries[:MAX_LISTED_FILES]),
                 'truncated': len(entries) > MAX_LISTED_FILES,
             }
-        return _message(runtime, json.dumps(result, ensure_ascii=False))
+        return _message(runtime, orjson.dumps(result).decode())
     except (ValueError, OSError) as error:
         return _message(runtime, str(error), error=True)
 
@@ -490,7 +490,7 @@ def execute_node(
                     'messages': [
                         _message(
                             runtime,
-                            json.dumps(summary, ensure_ascii=False),
+                            orjson.dumps(summary).decode(),
                             artifact={END_LOOP_ARTIFACT_KEY: True},
                         )
                     ],
@@ -504,7 +504,7 @@ def execute_node(
             update={
                 'validation_runs': {**runtime.state.get('validation_runs', {}), run_id: recorded},
                 'execution_count': attempt,
-                'messages': [_message(runtime, json.dumps(summary, ensure_ascii=False))],
+                'messages': [_message(runtime, orjson.dumps(summary).decode())],
             }
         )
     except (ValueError, OSError) as error:

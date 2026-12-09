@@ -1,11 +1,11 @@
 """Read-only workflow execution evidence and optional diagnosis report output."""
 
-import json
 import uuid
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Literal
 
+import orjson
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -282,7 +282,7 @@ def workflow_reader(
     """
     if action == 'node' and not node_id:
         return '`node_id` is required for action=node.'
-    return json.dumps(
+    return orjson.dumps(
         _workflow_payload(
             runtime.context,
             action,
@@ -293,9 +293,8 @@ def workflow_reader(
             limit,
             failed_only=failed_only,
             upstream_depth=upstream_depth,
-        ),
-        ensure_ascii=False,
-    )
+        )
+    ).decode()
 
 
 def _project_workflow_payload(
@@ -453,7 +452,7 @@ def project_workflow_reader(
         limit: Maximum workflows or scoped nodes to list (1 to 100, default 20).
         upstream_depth: Overview only. Number of upstream edge hops from ``node_id`` (default 0).
     """
-    return json.dumps(
+    return orjson.dumps(
         _project_workflow_payload(
             runtime.context,
             action,
@@ -463,9 +462,8 @@ def project_workflow_reader(
             offset,
             limit,
             upstream_depth=upstream_depth,
-        ),
-        ensure_ascii=False,
-    )
+        )
+    ).decode()
 
 
 @tool('write_diagnosis', parse_docstring=True)

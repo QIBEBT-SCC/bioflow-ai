@@ -6,9 +6,12 @@ import uuid
 import zipfile
 from collections import Counter
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+from loguru import logger
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from bioflow_ai.core.config import get_settings
@@ -36,11 +39,13 @@ from bioflow_ai.schemas.workflow_run import (
     WorkflowRunPublic,
     WorkflowRunRecord,
     WorkflowRunStatistics,
+    WorkflowRunSummary,
 )
 from bioflow_ai.services._transaction import committing
+from bioflow_ai.services.resource.collections import remove_sample_collection_entries
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
 from bioflow_ai.services.workflow.compiler import compile_run
-from bioflow_ai.services.workflow.subgraphs import flatten_workflow, inject_run_data
+from bioflow_ai.services.workflow.subgraphs import SubgraphError, flatten_workflow, inject_run_data
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 from bioflow_ai.utils.system import random_uid, utc_now
 
@@ -166,12 +171,13 @@ def _create_or_rerun_project_run(
                 exclude_keywords=compile_result.reused_project_marks,
             )
         else:
-            sample_crud.delete_dynamic_files_for_workflow(
+            removed = sample_crud.delete_dynamic_files_for_workflow(
                 session,
                 sample_uid=sample.uid,
                 workflow_uid=workflow.uid,
                 exclude_tags=compile_result.reused_sample_marks,
             )
+            remove_sample_collection_entries(removed)
         _cleanup_stale_outputs(existing.base_dir, compile_result.stale_dirs, compile_result.stale_files)
         return existing
 
@@ -199,11 +205,12 @@ def _create_or_rerun_project_run(
             workflow_uid=workflow.uid,
         )
     else:
-        sample_crud.delete_dynamic_files_for_workflow(
+        removed = sample_crud.delete_dynamic_files_for_workflow(
             session,
             sample_uid=sample.uid,
             workflow_uid=workflow.uid,
         )
+        remove_sample_collection_entries(removed)
     compile_run(session, run, sample_name=sample_name)
     return run
 
@@ -271,7 +278,8 @@ def reset_project_workflow_runs(session: Session, project_id: int, workflow_uid:
             raise WorkflowRunConflictError(message)
 
         project_file_mapping_crud.delete_dynamic_for_workflow(session, project_id=project_id, workflow_uid=workflow_uid)
-        sample_crud.delete_dynamic_files_by_producer(session, workflow_uid, project_id=project_id)
+        removed = sample_crud.delete_dynamic_files_by_producer(session, workflow_uid, project_id=project_id)
+        remove_sample_collection_entries(removed)
         run_crud.delete_for_workflow(session, project_id, workflow_uid)
         # Keep the records available for retry if output cleanup fails.
         _delete_project_workflow_outputs(project_id, workflow_uid)
@@ -299,7 +307,9 @@ def _to_node_record(node: NodeRun, run: WorkflowRun, owner_username: str) -> Nod
         definition_node_id=node.definition_node_id,
         node_type=node.node_type,
         name=node.name,
+        track_progress=node.track_progress,
         status=node.status,
+        reused=_is_reused(node),
         owner_id=run.owner_id,
         owner_username=owner_username,
         project_id=run.project_id,
@@ -326,7 +336,6 @@ def to_node_public(session: Session, node: NodeRun) -> NodeRunPublic:
     record = _to_node_record(node, run, owner.username)
     return NodeRunPublic(
         **record.model_dump(),
-        track_progress=node.track_progress,
         tool_uid=node.tool_uid,
         tool_name=tool.name if tool is not None else None,
         tool_description=tool.description if tool is not None else None,
@@ -385,10 +394,47 @@ def list_node_runs_for_run(session: Session, run: WorkflowRun) -> list[NodeRunRe
     return [_to_node_record(node, run, owner.username) for node in nodes]
 
 
+def _is_reused(node: NodeRun) -> bool:
+    return bool((node.prepared_data or {}).get('reused'))
+
+
+def _as_utc_timestamp(value: datetime) -> float:
+    return (value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)).timestamp()
+
+
+def _reused_duration_seconds(nodes: Sequence[NodeRun]) -> float:
+    intervals: list[tuple[float, float]] = []
+    for node in nodes:
+        if not _is_reused(node) or node.start_time is None or node.end_time is None:
+            continue
+        start_ts = _as_utc_timestamp(node.start_time)
+        end_ts = _as_utc_timestamp(node.end_time)
+        if end_ts > start_ts:
+            intervals.append((start_ts, end_ts))
+
+    if not intervals:
+        return 0.0
+
+    intervals.sort()
+    total = 0.0
+    merged_start, merged_end = intervals[0]
+    for start_ts, end_ts in intervals[1:]:
+        if start_ts <= merged_end:
+            merged_end = max(merged_end, end_ts)
+        else:
+            total += merged_end - merged_start
+            merged_start, merged_end = start_ts, end_ts
+    total += merged_end - merged_start
+    return round(total, 3)
+
+
 def _node_statistics(nodes: list[NodeRun]) -> NodeRunStatistics:
     counts = dict.fromkeys(NodeRunStatus, 0)
+    reused_count = 0
     for node in nodes:
         counts[node.status] += 1
+        if _is_reused(node):
+            reused_count += 1
     return NodeRunStatistics(
         total=len(nodes),
         pending=counts[NodeRunStatus.PENDING],
@@ -398,6 +444,7 @@ def _node_statistics(nodes: list[NodeRun]) -> NodeRunStatistics:
         succeeded=counts[NodeRunStatus.SUCCEEDED],
         failed=counts[NodeRunStatus.FAILED],
         blocked=counts[NodeRunStatus.BLOCKED],
+        reused=reused_count,
     )
 
 
@@ -405,7 +452,11 @@ def build_preview_data(run: WorkflowRun, nodes: list[NodeRun]) -> dict[str, dict
     """Project current-generation file outputs onto presentation nodes without reading file contents."""
     node_by_definition = {node.definition_node_id: node for node in nodes}
     preview_by_definition: dict[str, dict[str, str | int]] = {}
-    flat_graph = flatten_workflow(lower_batch_subgraphs(run.workflow))
+    try:
+        flat_graph = flatten_workflow(lower_batch_subgraphs(run.workflow))
+    except (SubgraphError, ValidationError) as error:
+        logger.warning('Skipping preview data for run {}: {}', run.uid, error)
+        return {}
     flat_nodes = {node.id: node for node in flat_graph.nodes}
     for edge in flat_graph.edges:
         target = flat_nodes.get(edge.target)
@@ -477,6 +528,16 @@ def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunP
     return [_to_public(run, nodes_by_run[run.uid], item_statistics, parents.get(run.parent_node_uid)) for run in runs]
 
 
+def _build_run_record(
+    run: WorkflowRun,
+    parent_details: tuple[uuid.UUID, str, str] | None,
+) -> dict[str, Any]:
+    record = WorkflowRunRecord.model_validate(run).model_dump()
+    if parent_details is not None:
+        record['parent_run_uid'], record['parent_run_name'], record['parent_node_name'] = parent_details
+    return record
+
+
 def _to_public(
     run: WorkflowRun,
     nodes: list[NodeRun],
@@ -490,7 +551,7 @@ def _to_public(
                 uid=node.uid,
                 run_uid=run.uid,
                 status=node.status,
-                reused=bool((node.prepared_data or {}).get('reused')),
+                reused=_is_reused(node),
                 create_time=node.create_time,
                 start_time=node.start_time,
                 end_time=node.end_time,
@@ -500,16 +561,36 @@ def _to_public(
         },
         build_preview_data(run, nodes),
     )
-    record = WorkflowRunRecord.model_validate(run).model_dump()
-    if parent_details is not None:
-        record['parent_run_uid'], record['parent_run_name'], record['parent_node_name'] = parent_details
+    record = _build_run_record(run, parent_details)
     return WorkflowRunPublic(
         **record,
         nodes=graph_nodes,
         edges=run.workflow.edges,
         interface=run.workflow.interface,
         node_statistics=_node_statistics(nodes),
+        reused_duration_seconds=_reused_duration_seconds(nodes),
     )
+
+
+def _summary_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunSummary]:
+    nodes_by_run: dict[uuid.UUID, list[NodeRun]] = {run.uid: [] for run in runs}
+    for node in node_run_crud.list_for_runs(session, list(nodes_by_run)):
+        nodes_by_run[node.run_uid].append(node)
+    parents = run_crud.get_parent_details(
+        session, [run.parent_node_uid for run in runs if run.parent_node_uid is not None]
+    )
+    summaries: list[WorkflowRunSummary] = []
+    for run in runs:
+        run_nodes = nodes_by_run[run.uid]
+        record = _build_run_record(run, parents.get(run.parent_node_uid))
+        summaries.append(
+            WorkflowRunSummary(
+                **record,
+                node_statistics=_node_statistics(run_nodes),
+                reused_duration_seconds=_reused_duration_seconds(run_nodes),
+            )
+        )
+    return summaries
 
 
 def list_runs(
@@ -517,20 +598,27 @@ def list_runs(
     *,
     owner_id: int | None,
     project_id: int | None = None,
+    workflow_uid: uuid.UUID | None = None,
     status: RunStatus | None = None,
     offset: int = 0,
     limit: int = 20,
 ) -> PaginatedWorkflowRuns:
-    """Return workflow runs for the requested owner and project."""
+    """Return workflow run summaries for the requested owner and project."""
     runs, total = run_crud.get_page(
-        session, owner_id=owner_id, project_id=project_id, status=status, offset=offset, limit=limit
+        session,
+        owner_id=owner_id,
+        project_id=project_id,
+        workflow_uid=workflow_uid,
+        status=status,
+        offset=offset,
+        limit=limit,
     )
     return PaginatedWorkflowRuns(
         total=total,
         offset=offset,
         limit=limit,
         has_more=offset + limit < total,
-        data=_public_runs(session, runs),
+        data=_summary_runs(session, runs),
     )
 
 

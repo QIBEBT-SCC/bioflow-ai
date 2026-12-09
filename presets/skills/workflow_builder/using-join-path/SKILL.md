@@ -9,14 +9,11 @@ Use `join_path` to append a known relative path to an upstream file or directory
 
 Most tool nodes in the system already have their output prefix paths constructed in advance, so this processor is generally unnecessary. Use this processor to construct paths only when a directory is read directly through a file or database node, and the tool requires a specific file or prefix.
 
-## Node Contract
+## Related Nodes
 
-Add the processor with `utility_node_manager` using `add_processor`:
-
-- processor name: `join_path`
-- input handle: `base_path`
-- argument: `relative_path`
-- output handle: `path`
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `join_path` | `utility_node_manager` (`add_processor`) | `relative_path` | `base_path` | `path` |
 
 Connect exactly one upstream path output to `base_path`. `relative_path` must be non-empty and relative, use `/` for nested components, and must not begin with `/` or contain `..` traversal.
 

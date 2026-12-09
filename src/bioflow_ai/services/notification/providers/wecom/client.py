@@ -1,9 +1,9 @@
 import asyncio
 import contextlib
-import json
 import uuid
 from typing import Any
 
+import orjson
 import websockets
 from websockets import ClientConnection
 
@@ -116,7 +116,7 @@ class WeComClient:
 
     async def _receive_loop(self, socket: ClientConnection) -> None:
         async for raw_message in socket:
-            message = json.loads(raw_message)
+            message = orjson.loads(raw_message)
             request_id = message.get('headers', {}).get('req_id')
             if not request_id:
                 continue
@@ -143,7 +143,7 @@ class WeComClient:
         self._pending[request_id] = future
         try:
             async with self._send_lock:
-                await socket.send(json.dumps(frame, ensure_ascii=False))
+                await socket.send(orjson.dumps(frame).decode())
             response = await asyncio.wait_for(future, timeout=20)
         finally:
             self._pending.pop(request_id, None)

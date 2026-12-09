@@ -1,6 +1,6 @@
 [project]
 name = "bioflow-ai"
-version = "1.0.0b2"
+version = "1.0.0b3"
 description = "A Graph-based Intelligent BioAnalysis Platform"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -104,10 +104,6 @@ Web = "https://github.com/QIBEBT-SCC/bioflow-ai-web"
 requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
-[[tool.uv.index]]
-url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple"
-default = true
-
 [tool.uv]
 package = true
 override-dependencies = [
@@ -118,6 +114,7 @@ override-dependencies = [
 only-include = [
     "src/bioflow_ai",
     "presets/code",
+    "presets/downstream",
     "presets/download_resources",
     "presets/skills",
     "presets/sql",
@@ -136,6 +133,7 @@ exclude = ["/src/bioflow_ai/cli/maintenance"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "presets/code" = "bioflow_ai/_resources/presets/code"
+"presets/downstream" = "bioflow_ai/_resources/presets/downstream"
 "presets/skills" = "bioflow_ai/_resources/presets/skills"
 "presets/sql" = "bioflow_ai/_resources/presets/sql"
 "deploy/config.example.toml" = "bioflow_ai/_resources/deploy/config.example.toml"
@@ -199,6 +197,7 @@ ban-relative-imports = "all"
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["E402"]
 "src/bioflow_ai/cli/**.py" = ["T201"]
+"src/bioflow_ai/downstream_runtime/**.py" = ["TID252", "T201"]
 "test/**.py" = ["T201"]
 "tests/**.py" = ["D100", "D101", "D102", "D103", "D104", "S101"]
 

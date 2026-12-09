@@ -1,4 +1,4 @@
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rich import box
 from rich.console import Console
@@ -7,6 +7,9 @@ from rich.table import Table
 from rich.text import Text
 
 from bioflow_ai.services.development.database import TOOL_STATUS_COMPLETED, TOOL_STATUS_PENDING
+
+if TYPE_CHECKING:
+    from bioflow_ai.services.development.trajectory_viewer import RecentAgentRun
 
 
 def render_tools(rows: list[dict[str, Any]]) -> None:
@@ -134,3 +137,40 @@ def render_statistics(values: dict[str, Any]) -> None:
 
     _render_record_panel(values['latest'], '[bold green]Latest Run Record[/bold green]')
     _render_record_panel(values['latest_interrupt'], '[bold yellow]Latest Interrupted Record[/bold yellow]')
+
+
+def _compact_timestamp(value: str | None) -> str:
+    if not value:
+        return '-'
+    return value.split('.', 1)[0].split('+', 1)[0].replace('T', ' ')
+
+
+def render_recent_agent_runs(runs: list['RecentAgentRun']) -> None:
+    """Display recent per-agent database runs with short IDs and archive availability."""
+    console = Console()
+    if not runs:
+        console.print('[dim]No recent agent runs found in database.[/dim]')
+        return
+
+    table = Table(title='Recent Agent Trajectory Runs', box=box.ROUNDED)
+    table.add_column('Agent', style='cyan', no_wrap=True)
+    table.add_column('Short ID', style='bold green', no_wrap=True)
+    table.add_column('Status', no_wrap=True)
+    table.add_column('Archive', no_wrap=True)
+    table.add_column('Project', justify='right', no_wrap=True)
+    table.add_column('Updated', style='dim', no_wrap=True)
+
+    for run in runs:
+        status_style = 'green' if run.status == 'completed' else 'red' if run.status == 'failed' else 'yellow'
+        archive_text = ', '.join(run.available_archives) if run.available_archives else '[dim]missing[/dim]'
+        table.add_row(
+            run.agent_name,
+            run.short_id,
+            f'[{status_style}]{run.status}[/{status_style}]',
+            archive_text,
+            str(run.project_id) if run.project_id is not None else '-',
+            _compact_timestamp(run.updated_at),
+        )
+
+    console.print(table)
+    console.print('[dim]Tip: bioflow-ai dev render-trajectory <short-id> [--agent <archive>][/dim]')

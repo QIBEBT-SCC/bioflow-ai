@@ -69,7 +69,7 @@ def _prepare_workspace(
     if node_type is not CodeNodeType.PYTHON:
         return mounts, None
 
-    index_url = str(get_settings().code.PYTHON_INDEX_URL)
+    index_url = str(get_settings().coding.PYTHON_INDEX_URL)
     add_command = ['uv', 'add', '--no-sync', '--default-index', index_url]
     commands = [
         'uv init --app --no-package --vcs none --python "3.13"',

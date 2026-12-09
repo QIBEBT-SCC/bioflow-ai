@@ -7,8 +7,8 @@ from bioflow_ai.runtime.worker_loop import close_worker_loop, reset_worker_loop
 
 celery_app = Celery(
     'tasks',
-    broker=get_settings().celery.BROKER.unicode_string(),
-    backend=get_settings().celery.BACKEND.unicode_string(),
+    broker=get_settings().persistent.database.CELERY_BROKER.unicode_string(),
+    backend=get_settings().persistent.database.CELERY_BACKEND.unicode_string(),
 )
 
 celery_app.conf.update(
@@ -26,6 +26,7 @@ celery_app.conf.update(
         'bioflow_ai.tasks.load_tasks.load_genome.download_genome_admin_task': {'queue': 'resource'},
         'bioflow_ai.tasks.load_tasks.load_genome.build_genome_index_admin_task': {'queue': 'resource'},
         'bioflow_ai.tasks.workflow.execute_node': {'queue': 'workflow-v2'},
+        'bioflow_ai.tasks.downstream.execute_downstream_run': {'queue': 'workflow-v2'},
     },
     enable_utc=True,
     timezone='Asia/Shanghai',
@@ -37,6 +38,7 @@ celery_app.autodiscover_tasks(
         'bioflow_ai.tasks.agent_run',
         'bioflow_ai.tasks.code_editing',
         'bioflow_ai.tasks.workflow',
+        'bioflow_ai.tasks.downstream',
     ],
     # ty: ignore[invalid-argument-type]
     None,

@@ -12,13 +12,21 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.agent as agent_crud
+import bioflow_ai.crud.downstream as downstream_crud
 import bioflow_ai.crud.project_workflow as project_workflow_crud
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.crud import project as project_crud
 from bioflow_ai.crud import user as user_crud
 from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.models.agent import AgentEvent, AgentMessage, AgentRun, AgentRunTarget, AgentSession
+from bioflow_ai.models.agent import (
+    AgentEvent,
+    AgentMessage,
+    AgentRun,
+    AgentRunDownstreamTarget,
+    AgentRunTarget,
+    AgentSession,
+)
 from bioflow_ai.models.project import Project
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.agent import (
@@ -44,6 +52,7 @@ from bioflow_ai.services.agents.chat_attachment import (
     ImagePreparationError,
     resolve_image,
 )
+from bioflow_ai.services.agents.downstream_builder import has_upstream_dynamic_outputs, missing_upstream_outputs_message
 from bioflow_ai.services.agents.workflow_builder import MISSING_PLAN_ERROR, has_project_plan
 from bioflow_ai.services.documents.pdf_index import PDFNotFoundError, PDFPreparationError, resolve_pdf
 from bioflow_ai.services.projects import workflows as project_workflow_service
@@ -64,6 +73,12 @@ ACTIVE_RUN_ERROR = 'This session already has an active run.'
 ACTIVE_RUN_CONSTRAINT = 'uq_agent_runs_one_active_per_session'
 WORKFLOW_RUN_TARGET_REQUIRED_ERROR = 'workflow-assistant and workflow-fixer require source_run_uid.'
 WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR = 'source_run_uid is only valid for workflow-assistant and workflow-fixer.'
+DOWNSTREAM_TARGET_NOT_ALLOWED_ERROR = 'downstream_workflow_uid is only valid for auto and downstream-builder.'
+DOWNSTREAM_NOT_FOUND_ERROR = 'Downstream workflow not found.'
+DOWNSTREAM_ACTIVE_RUN_ERROR = (
+    'The target downstream workflow currently has an active run. '
+    'Please wait for it to finish or cancel it before starting the downstream agent.'
+)
 NODE_AGENT_ERROR = 'Node attachments are only supported by workflow-assistant and workflow-fixer.'
 NODE_STALE_ERROR = 'The workflow run has been re-executed. Remove the old node attachment and add it again.'
 PROJECT_NOT_FOUND_ERROR = 'Project not found.'
@@ -195,9 +210,11 @@ def create_run(
     *,
     retry_of_uid: uuid.UUID | None = None,
     source_run_uid: uuid.UUID | None = None,
+    downstream_workflow_uid: uuid.UUID | None = None,
     images: list[ImageMessagePart] | None = None,
     pdfs: list[PDFMessagePart] | None = None,
     node: WorkflowNodeReference | None = None,
+    language: str | None = None,
 ) -> AgentRun:
     if len(images or []) + len(pdfs or []) > MAX_IMAGES:
         message = 'A message can contain at most 4 image or PDF attachments.'
@@ -209,6 +226,9 @@ def create_run(
         raise AgentServiceError(NODE_AGENT_ERROR, status_code=422)
     if agent_session.project_id is None and agent_name != AgentName.TOOL_GENERATOR:
         raise AgentServiceError(GLOBAL_SCOPE_ERROR, status_code=422)
+    if source_run_uid is not None and downstream_workflow_uid is not None:
+        message = 'source_run_uid and downstream_workflow_uid cannot both be provided.'
+        raise AgentServiceError(message, status_code=422)
     prepared_node = None
     requires_target = agent_name in {AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER} or node is not None
     allows_target = requires_target or agent_name == AgentName.AUTO
@@ -226,12 +246,30 @@ def create_run(
             prepared_node = _resolve_node(session, source_run, node)
     elif requires_target:
         raise AgentServiceError(WORKFLOW_RUN_TARGET_REQUIRED_ERROR, status_code=422)
+    if downstream_workflow_uid is not None:
+        if agent_name not in {AgentName.AUTO, AgentName.DOWNSTREAM_BUILDER}:
+            raise AgentServiceError(DOWNSTREAM_TARGET_NOT_ALLOWED_ERROR, status_code=422)
+        if agent_session.project_id is None:
+            raise AgentServiceError(GLOBAL_SCOPE_ERROR, status_code=422)
+        ds_wf = downstream_crud.get_project_workflow(session, agent_session.project_id, downstream_workflow_uid)
+        if ds_wf is None or (
+            ds_wf.owner_id != agent_session.owner_id and not _is_admin_actor(session, agent_session.owner_id)
+        ):
+            raise AgentServiceError(DOWNSTREAM_NOT_FOUND_ERROR, status_code=404)
+        if downstream_crud.get_active_run(session, ds_wf.uid) is not None:
+            raise AgentServiceError(DOWNSTREAM_ACTIVE_RUN_ERROR, status_code=409)
     if (
         agent_name == AgentName.WORKFLOW_BUILDER
         and agent_session.project_id is not None
         and not has_project_plan(get_project_root(agent_session.project_id))
     ):
         raise AgentServiceError(MISSING_PLAN_ERROR, status_code=422)
+    if (
+        agent_name == AgentName.DOWNSTREAM_BUILDER
+        and agent_session.project_id is not None
+        and not has_upstream_dynamic_outputs(session, agent_session.project_id)
+    ):
+        raise AgentServiceError(missing_upstream_outputs_message(language), status_code=422)
 
     active = agent_crud.get_active_run(session, agent_session.uid)
     if active is not None:
@@ -280,9 +318,14 @@ def create_run(
     target = (
         AgentRunTarget(agent_run_uid=run_uid, source_run_uid=source_run_uid) if source_run_uid is not None else None
     )
+    downstream_target = (
+        AgentRunDownstreamTarget(agent_run_uid=run_uid, downstream_workflow_uid=downstream_workflow_uid)
+        if downstream_workflow_uid is not None
+        else None
+    )
     try:
         with committing(session):
-            agent_crud.insert_run_records(session, run, message, event, target)
+            agent_crud.insert_run_records(session, run, message, event, target, downstream_target)
             if not agent_session.title:
                 first = text if text.strip() else prepared_node.name if prepared_node else None
                 agent_session.title = (first or (prepared or prepared_pdfs)[0].filename)[:80]
@@ -606,7 +649,7 @@ def reconcile_stale_run(session: Session, run: AgentRun) -> AgentRun:
     }
     if run.status not in heartbeat_statuses or run.heartbeat_at is None:
         return run
-    stale_after = timedelta(seconds=get_settings().celery.AGENT_HEARTBEAT_TIMEOUT)
+    stale_after = timedelta(seconds=get_settings().worker.agent.HEARTBEAT_TIMEOUT)
     if utc_now() - run.heartbeat_at <= stale_after:
         return run
     return transition_run(

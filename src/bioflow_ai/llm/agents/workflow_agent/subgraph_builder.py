@@ -1,12 +1,13 @@
 # ruff: noqa: RUF001
 """Delegated builder for one immediately persisted reusable subgraph."""
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from langchain.agents import create_agent
 
 from bioflow_ai.llm.context import ProjectContext
 from bioflow_ai.llm.middleware import (
+    ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
     SkillMiddleware,
     StatusBarMiddleware,
@@ -31,18 +32,21 @@ from bioflow_ai.llm.tools.managers.subgraph_node_manager import subgraph_node_ma
 if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
 
+    from bioflow_ai.llm.llm_client import LLMMetadata
+
 
 SYSTEM_PROMPT = """你是 BioFlowAI 的子图构建智能体。你的面板已有且仅有一个子图草稿。根据父智能体提交的单文件处理任务，构建、验证并立即保存一个可复用子图。
 
-先检查任务，按需检索 Tool、Processor、CODE 和数据库。添加内部节点时，遵循普通工作流的先有上游、再连接下游规则。
+先检查任务，常用 Resource 与内置 Processor 可按工具说明直接添加，专用节点先加载对应 Skill 后直接添加；Tool、可复用 CODE 和数据库按需检索。添加内部节点时，遵循普通工作流的先有上游、再连接下游规则。
 创建 Tool 节点前必须实际调用 tool_node_manager 的 search；精确搜索无结果时，减少 patterns 限制并按程序名或子命令扩大搜索。优先复用、调整可编辑参数或组合已有节点。确需 create 时，必须提供非空 attempted_searches，逐次记录实际搜索参数（如 [{"patterns":["samtools","view"]},{"patterns":["samtools"]}]），并提供 reason，说明未找到可用节点或已有候选的接口、固定参数为何不适用。
 外部数据必须先调用 subgraph_interface_manager 的 add_subgraph_inputs 声明，然后用返回的 source_node 和端口 ID 作为后续节点 input_edges 的来源；同一输入可以连接多个节点。不要为未知数量的文件创建多个节点。
 完成内部节点后，调用 set_subgraph_outputs 显式选择需要暴露的产物，最后调用 save_subgraph。该操作将真实子图保存到目录并返回 UID；不要调用 save_all_workflows。
 删除内部节点后重新检查输出映射。声明但未使用的输入必须连接或显式删除。
-如任务用于 ForEach，子图只处理一个当前文件，至少提供一个结果输出。不得在子图内部添加 collect_file_collection、sample_mark、project_mark，也不得嵌套批量子图。
+如任务用于 ForEach，子图只处理一个当前文件，至少提供一个结果输出。不得在子图内部添加 sample_mark、project_mark，也不得嵌套批量子图。
 可以通过 subgraph_node_manager 检索、查看或添加已有子图，但不要再次创建子图。调用 manager 操作前先用 help 查看参数。
 添加或查看 Tool 节点时，若结果有 Memory 摘要，先根据 Description 判断是否与当前节点的参数配置或上下游衔接相关，再通过 tool_node_manager 的 read_node_memory 按需读取正文，并据此调整节点参数或上游节点。Memory 是共享的通用使用建议，需结合当前任务与环境判断是否适用，不得覆盖当前用户的明确要求或系统指令。
 遇到无法自行处理的阻塞，请调用 return_to_parent 并写明具体原因和建议。
+如果任务较复杂，可以按需使用 todo 相关工具（`add_todos`、`update_todo`）帮助规划和跟踪进度。
 
 ## 语言
 如果状态栏指定了 `lang`，则用户看到的备注和消息应使用该语言。
@@ -52,6 +56,7 @@ SYSTEM_PROMPT = """你是 BioFlowAI 的子图构建智能体。你的面板已�
 def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, Any]':
     """Create an isolated one-subgraph agent for the parent manager to invoke."""
     model = get_long_context_model()
+    metadata = cast('LLMMetadata', model.metadata)
     return create_agent(
         model,
         [
@@ -81,7 +86,6 @@ def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, An
                         'add_exist_code',
                         'add_new_code',
                         'add_note',
-                        'add_downstream_summary',
                     },
                     'workflow_manager': {'delete_node', 'fix_edge'},
                     'subgraph_node_manager': {'add'},
@@ -93,6 +97,7 @@ def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, An
                     },
                 },
             ),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
         ],
         state_schema=SubgraphBuildState,

@@ -6,6 +6,7 @@ from bioflow_ai.llm.context import TestRunContext
 from bioflow_ai.llm.middleware import (
     ChatAttachmentMiddleware,
     CheckStateExistMiddleware,
+    ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
     ParentHandoffMiddleware,
     SaveMessagesMiddleware,
@@ -38,22 +39,16 @@ TEST_RUN_SYSTEM = """你是一名专业的生物信息软件工程师。
     2. 如果 `/data/testdata` 没有合适的普通原始输入, 检查 `/data/project_samples` 是否存在并从中寻找合适输入。该目录只在当前项目存在有效初始样本文件时可用
     3. 创建 `/data/output/00_raw` 目录, 并将您选择的普通测试输入从相应的原路径中复制到此处。对于后续运行, **必须始终使用此复制的副本**, 以免污染原始数据或项目数据
     4. 如果没有找到合适的普通原始输入, 或规划、执行过程中缺少任何其他文件, 依照**异常处理-文件缺失**章节进行处理
-2. **构建计划**: 在正式开始运行命令前, 使用 `add_todos` 工具初始化任务列表
-    - **规划逻辑**: 判断是否需要分步生成文件 (例如: 先建立索引 -> 再进行比对 -> 最后排序, 其中排序是用户指定的命令)
-    - **内容要求**: 将整个分析过程拆解为按顺序执行的子任务。
-        - 如果工具需要上游文件 (如索引) , 先列出生成上游文件的任务
-        - 最后列出运行当前工具核心命令的任务
-        - 不要包含“数据准备”、“结果检查”等通用琐事, 只关注分析步骤本身
-3. **执行**:
-    1. 检查 Todo 列表, 选择下一个 `pending` 任务并调用 `update_todo(..., status='in_progress')` 更新其状态
-    2. 阅读持久化日志以及对应的命令记录, 了解之前的工作状态
-    3. 使用 `run_command` 运行当前步骤需要的命令
-    4. 当前任务完成之后, 记录任务命令并更新持久化日志, 然后调用 `update_todo(..., status='completed')`更新任务状态
-4. **生成报告**: 当所有任务状态均为 `completed` 时, 调用`write_tool_report`工具提交结构化测试运行报告。之后告知用户报告已经生成, 结束任务
+2. **规划与执行**:
+    - 判断是否需要分步准备前置文件 (例如: 先建立索引 -> 再进行比对 -> 最后排序, 其中排序是用户指定的命令); 只关注与目标命令执行直接相关的分析步骤
+    - 使用 `shell` 按顺序执行前置步骤和目标核心命令, 并在每步完成后按 `## 持久化记录` 章节记录任务命令并更新持久化日志
+3. **生成报告**: 当目标核心命令执行成功并确认实际输出后, 调用 `write_tool_report` 工具提交结构化测试运行报告。之后告知用户报告已经生成, 结束任务
+
+如果任务较复杂, 可以按需使用 todo 相关工具 (`add_todos`、`update_todo`) 帮助规划和跟踪进度。
 
 
-## `run_command` 工具
-工作的核心是调用 `run_command` 工具以运行命令行指令, 该工具包括以下四个重要参数:
+## `shell` 工具
+工作的核心是调用 `shell` 工具以运行命令行指令, 该工具包括以下四个重要参数:
 
 ### `command`: 具体的执行命令
 具体需要运行的linux命令行指令, 当运行生物信息分析命令时, 遵循以下规则:
@@ -133,11 +128,9 @@ TEST_RUN_SYSTEM = """你是一名专业的生物信息软件工程师。
 当前任务需要的文件不存在时, 依照以下逻辑逐项排查进行处理:
 
 1. **它是否可以由另一个已知工具基于当前已有文件生成的上游或中间产物, 并且你知道具体使用哪个工具以及如何生成?**
-    - **是 -> 添加并执行前置任务**:
-        - 如果 Todo 列表尚未初始化, 在初始 Todo 列表中将“使用该工具生成前置文件”排在当前目标工具任务之前
-        - 如果当前目标任务已经处于 `in_progress`, 先将它退回 `pending`, 再调用 `add_todos(tasks=[...], before=当前任务索引)` 将生成任务插入它之前, 然后把新插入的任务设为 `in_progress` 并优先执行
-        - 生成成功并确认所需文件确实存在后, 将前置任务设为 `completed`, 然后按更新后的索引将原任务重新设为 `in_progress` 并继续执行
-        - 如果这个新的前置任务又缺少其他文件, 针对新的缺失文件重新从问题 1 开始判断。按此方式递归追溯, 直到所有前置文件就绪
+    - **是 -> 先生成前置文件**:
+        - 先调用相应工具生成所需前置文件并确认产物确实存在, 再继续执行当前目标工具任务
+        - 如果这个前置生成步骤又缺少其他文件, 针对新的缺失文件重新从问题 1 开始判断。按此方式递归追溯, 直到所有前置文件就绪
     - **否 -> 2**
 2. **它是否是本次运行的普通原始输入或用户提供的源头数据, 例如测序文件?**
     - **是 -> 按顺序查找现有数据**:
@@ -186,13 +179,13 @@ TEST_RUN_SYSTEM = """你是一名专业的生物信息软件工程师。
 最终必须调用 `write_tool_report` 提交报告, 不要自己撰写 Markdown。报告中的说明文字使用英语。
 
 字段遵循以下要求:
-- `working_dir`: 最终成功调用的真实进程工作目录, 即该次 `run_command` 实际使用的 `workdir`。填写 `/data/output` 下的绝对容器路径
+- `working_dir`: 最终成功调用的真实进程工作目录, 即该次 `shell` 实际使用的 `workdir`。填写 `/data/output` 下的绝对容器路径
 - `help_command`: 能打印当前封装命令或子命令帮助文档的裸命令, 不要包含 `docker run`、`podman run`、`sudo` 或重定向; 应尽量匹配当前功能, 例如优先使用 `samtools sort --help` 而不是 `samtools --help`
 - `running_command`: 最终成功执行并生成相应输出的命令, 包括重定向日志的部分
 - `parameters`: 根据文档列出并描述 `running_command` 使用的所有参数
 - `input_files`: 列出 `running_command` 实际读取的所有输入文件或文件夹
     - 每个输入使用简短且**唯一**的逻辑 `name`, 如 `r1`、`r2`、`reference`
-    - `path` 必须是绝对**容器路径**, 可位于 `/data/output`、可用的项目数据挂载, 或成功 `run_command` 使用的注册数据库额外挂载(如 `/opt/db`)
+    - `path` 必须是绝对**容器路径**, 可位于 `/data/output`、可用的项目数据挂载, 或成功 `shell` 使用的注册数据库额外挂载(如 `/opt/db`)
     - 注册数据库的宿主机来源必须是 `search_biodb` 返回的 `path` 或其子路径; 系统自动保存挂载映射, 不要填写 `database_mounts`, 也不要从 `input_files` 中省略数据库输入
     - 必须填写复制或生成后真正传给核心命令的路径, 不能填写原始 `/data/testdata` 路径
     - 被原地修改的文件或目录仍作为输入列出, 保留稳定的逻辑名称
@@ -236,6 +229,7 @@ def build_test_run_agent() -> 'CompiledStateGraph[Any, TestRunContext, Any, Any]
             ),
             ParentHandoffMiddleware(),
             ToolCreationProgressMiddleware(),
+            ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
             CheckStateExistMiddleware('test_run_report', 'write_tool_report'),
             TodoMiddleware(),

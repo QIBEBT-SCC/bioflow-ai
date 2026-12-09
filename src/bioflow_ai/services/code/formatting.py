@@ -34,7 +34,7 @@ async def format_source(node_type: CodeNodeType, source: str) -> str:
     if node_type is not CodeNodeType.PYTHON:
         msg = f'Formatting is not supported for {node_type.value} code.'
         raise CodeFormatError(msg)
-    index_url = str(get_settings().code.PYTHON_INDEX_URL)
+    index_url = str(get_settings().coding.PYTHON_INDEX_URL)
     command = ' && '.join(
         shlex.join(['uv', 'tool', 'run', '--quiet', '--default-index', index_url, 'ruff', *arguments])
         for arguments in RUFF_COMMANDS

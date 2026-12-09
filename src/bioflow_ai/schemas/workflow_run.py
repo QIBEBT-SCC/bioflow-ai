@@ -57,6 +57,7 @@ class NodeRunStatistics(BaseModel):
     succeeded: int = 0
     failed: int = 0
     blocked: int = 0
+    reused: int = 0
 
 
 class NodeRunData(BaseModel):
@@ -98,13 +99,19 @@ class WorkflowRunRecord(BaseModel):
     end_time: datetime | None
 
 
-class WorkflowRunPublic(WorkflowRunRecord):
+class WorkflowRunSummary(WorkflowRunRecord):
+    """Lightweight workflow-run response for paginated listings."""
+
+    node_statistics: NodeRunStatistics = Field(default_factory=NodeRunStatistics)
+    reused_duration_seconds: float = 0.0
+
+
+class WorkflowRunPublic(WorkflowRunSummary):
     """Run response with graph progress for the current generation."""
 
     nodes: list[dict[str, Any]] = Field(default_factory=list)
     edges: list[Edge] = Field(default_factory=list)
     interface: WorkflowInterface | None = None
-    node_statistics: NodeRunStatistics = Field(default_factory=NodeRunStatistics)
 
 
 class NodeRunRecord(BaseModel):
@@ -119,7 +126,9 @@ class NodeRunRecord(BaseModel):
     definition_node_id: str
     node_type: str
     name: str
+    track_progress: bool = True
     status: NodeRunStatus
+    reused: bool = False
     owner_id: int
     owner_username: str
     project_id: int | None
@@ -135,7 +144,6 @@ class NodeRunRecord(BaseModel):
 class NodeRunPublic(NodeRunRecord):
     """Detailed public state for one current-generation node execution."""
 
-    track_progress: bool
     tool_uid: uuid.UUID | None
     tool_name: str | None
     tool_description: str | None
@@ -167,7 +175,7 @@ class PaginatedWorkflowRuns(BaseModel):
     offset: int
     limit: int
     has_more: bool
-    data: list[WorkflowRunPublic]
+    data: list[WorkflowRunSummary]
 
 
 class WorkflowRunStatistics(BaseModel):

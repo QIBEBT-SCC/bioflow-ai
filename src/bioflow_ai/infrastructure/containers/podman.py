@@ -47,25 +47,17 @@ def _check_image(client: PodmanClient, image_cfg: ImageConfig) -> None:
         client.images.get(image_cfg.get_image())
     except ImageNotFound:
         logger.error(f'image {image_cfg.get_image()} not found, pull from {image_cfg.registry}.')
-        if image_cfg.registry == 'docker.io':
-            client.images.pull(
-                f'{image_cfg.registry}/{image_cfg.namespace}/{image_cfg.repository}',
-                image_cfg.tag,
-                auth_config={
-                    'username': get_settings().docker.USERNAME,
-                    'password': get_settings().docker.PASSWORD.get_secret_value(),
-                },
-                progress_bar=True,
-            )
+        image_ref = f'{image_cfg.registry}/{image_cfg.namespace}/{image_cfg.repository}'
+        auth_config = get_settings().container.get_auth_config(image_cfg.registry)
+        if auth_config is not None:
+            client.images.pull(image_ref, image_cfg.tag, auth_config=auth_config, progress_bar=True)
         else:
-            client.images.pull(
-                f'{image_cfg.registry}/{image_cfg.namespace}/{image_cfg.repository}', image_cfg.tag, progress_bar=True
-            )
+            client.images.pull(image_ref, image_cfg.tag, progress_bar=True)
 
 
 def _get_gpu_devices() -> list[str]:
     """Return Podman CDI device names configured for container creation."""
-    settings = get_settings().docker
+    settings = get_settings().container
     if not settings.ENABLE_GPU:
         return []
     if settings.GPU_DEVICES == 'all':

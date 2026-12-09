@@ -1,0 +1,1416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trajectory · {{ run.agent }} · {{ run.identity }}</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-muted: #f1f5f9;
+      --surface-code: #0f172a;
+      --text-code: #e2e8f0;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-subtle: #64748b;
+      --accent: #0f766e;
+      --accent-soft: #ccfbf1;
+      --model-bg: #eef2ff;
+      --model-fg: #3730a3;
+      --model-border: #c7d2fe;
+      --tool-bg: #ecfeff;
+      --tool-fg: #155e75;
+      --tool-border: #a5f3fc;
+      --life-bg: #f1f5f9;
+      --life-fg: #334155;
+      --life-border: #cbd5e1;
+      --ok-bg: #dcfce7;
+      --ok-fg: #166534;
+      --warn-bg: #fef3c7;
+      --warn-fg: #92400e;
+      --err-bg: #fee2e2;
+      --err-fg: #991b1b;
+      --err-border: #fca5a5;
+      --reason-bg: #f5f3ff;
+      --reason-border: #ddd6fe;
+      --reason-fg: #5b21b6;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    code, pre { font-family: var(--mono); }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+    .layout.sidebar-hidden {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .layout.sidebar-hidden .sidebar {
+      display: none;
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 14px 10px 24px;
+    }
+    .sidebar-title {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-subtle);
+      padding: 0 8px 8px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .outline-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .outline-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      text-decoration: none;
+      color: var(--text);
+      font-size: 12px;
+      border: 1px solid transparent;
+    }
+    .outline-item:hover {
+      background: var(--surface-muted);
+    }
+    .outline-item.is-hidden {
+      display: none;
+    }
+    .outline-item.has-error {
+      border-color: var(--err-border);
+      background: #fff5f5;
+    }
+    .outline-num {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-subtle);
+      min-width: 26px;
+    }
+    .outline-label {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+    }
+    .outline-dur {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-subtle);
+    }
+    .err-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #dc2626;
+      flex-shrink: 0;
+    }
+
+    .main {
+      min-width: 0;
+      padding: 20px 26px 64px;
+      max-width: 1320px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      margin-bottom: 14px;
+    }
+    .hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .hero-title {
+      margin: 0 0 6px;
+      font-size: 20px;
+      font-weight: 700;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .meta-row code {
+      background: var(--surface-muted);
+      padding: 1px 6px;
+      border-radius: 4px;
+      color: var(--text);
+      font-size: 12px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .status-completed { background: var(--ok-bg); color: var(--ok-fg); }
+    .status-failed { background: var(--err-bg); color: var(--err-fg); }
+    .status-incomplete { background: var(--warn-bg); color: var(--warn-fg); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi-card {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .kpi-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-subtle);
+    }
+    .kpi-value {
+      font-size: 18px;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .tool-summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .tool-summary-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-subtle);
+      margin-right: 4px;
+    }
+    .tool-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      font-family: var(--mono);
+    }
+    .tool-chip:hover { background: var(--surface-muted); }
+    .tool-chip.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .tool-chip-err {
+      background: var(--err-bg);
+      color: var(--err-fg);
+      border-radius: 999px;
+      padding: 0 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(246, 248, 251, 0.94);
+      backdrop-filter: blur(6px);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      box-shadow: var(--shadow);
+    }
+    .search-input {
+      flex: 1 1 230px;
+      min-width: 180px;
+      padding: 6px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      font-size: 13px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    .tool-select {
+      padding: 6px 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      font-size: 12px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    .filter-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .btn {
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--surface-muted); }
+    .btn.active {
+      background: var(--text);
+      color: #ffffff;
+      border-color: var(--text);
+    }
+    .btn-xs {
+      padding: 2px 8px;
+      font-size: 11px;
+    }
+    .match-count {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+      padding: 0 4px;
+    }
+
+    .section-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .section-card > summary {
+      cursor: pointer;
+      padding: 12px 16px;
+      font-weight: 600;
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .section-card > summary::-webkit-details-marker { display: none; }
+    .section-body { padding: 14px 16px; }
+
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+      scroll-margin-top: 68px;
+    }
+    .step-card.has-error {
+      border-color: var(--err-border);
+    }
+    .step-card.is-hidden {
+      display: none;
+    }
+    .step-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #fafbfc;
+      border-radius: 10px 10px 0 0;
+      cursor: pointer;
+    }
+    .step-card.collapsed .step-header {
+      border-bottom: none;
+      border-radius: 10px;
+    }
+    .step-card.collapsed .step-body {
+      display: none;
+    }
+    .step-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .step-num {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-subtle);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      border: 1px solid transparent;
+    }
+    .badge-model { background: var(--model-bg); color: var(--model-fg); border-color: var(--model-border); }
+    .badge-tool { background: var(--tool-bg); color: var(--tool-fg); border-color: var(--tool-border); }
+    .badge-life { background: var(--life-bg); color: var(--life-fg); border-color: var(--life-border); }
+    .badge-err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-border); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
+
+    .step-title {
+      font-weight: 700;
+      font-size: 14px;
+      font-family: var(--mono);
+    }
+    .step-subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .step-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      text-decoration: none;
+    }
+    a.pill:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .step-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .banner {
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+    }
+    .banner-warn {
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: #fcd34d;
+    }
+    .banner-err {
+      background: var(--err-bg);
+      color: var(--err-fg);
+      border-color: var(--err-border);
+    }
+
+    .block-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--surface);
+    }
+    .block-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 12px;
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .block-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .block-content {
+      padding: 12px;
+    }
+
+    .reasoning-box {
+      border: 1px solid var(--reason-border);
+      background: var(--reason-bg);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .reasoning-box summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--reason-fg);
+      font-size: 12px;
+    }
+
+    .markdown-body {
+      overflow-wrap: anywhere;
+    }
+    .markdown-body > *:first-child { margin-top: 0; }
+    .markdown-body > *:last-child { margin-bottom: 0; }
+    .markdown-body pre {
+      background: var(--surface-code);
+      color: var(--text-code);
+      padding: 10px 12px;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .markdown-body code {
+      background: var(--surface-muted);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    .markdown-body pre code {
+      background: transparent;
+      padding: 0;
+      color: inherit;
+    }
+    .markdown-body table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 8px 0;
+      font-size: 13px;
+    }
+    .markdown-body th, .markdown-body td {
+      border: 1px solid var(--border);
+      padding: 6px 8px;
+      text-align: left;
+    }
+    .markdown-body th { background: var(--surface-muted); }
+
+    pre.code-block {
+      margin: 0;
+      background: var(--surface-code);
+      color: var(--text-code);
+      padding: 12px;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    pre.plain-output {
+      margin: 0;
+      background: #f8fafc;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 12px;
+      border-radius: 6px;
+      overflow: auto;
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .scrollable-tall {
+      max-height: 520px;
+      overflow-y: auto;
+    }
+    .scrollable-tall.expanded {
+      max-height: none;
+    }
+
+    .kv-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .kv-table th, .kv-table td {
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      vertical-align: top;
+      text-align: left;
+    }
+    .kv-table th {
+      width: 190px;
+      background: var(--surface-muted);
+      font-family: var(--mono);
+      font-weight: 600;
+      color: var(--text-muted);
+      word-break: break-word;
+    }
+    .kv-table td pre {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 12px;
+    }
+
+    .tool-call-card {
+      border: 1px solid var(--tool-border);
+      border-radius: 8px;
+      overflow: hidden;
+      background: #ffffff;
+    }
+    .tool-call-card.invalid {
+      border-color: var(--err-border);
+    }
+    .tool-call-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: #f0fdfa;
+      border-bottom: 1px solid var(--tool-border);
+      font-size: 12px;
+    }
+    .tool-call-card.invalid .tool-call-header {
+      background: var(--err-bg);
+      border-bottom-color: var(--err-border);
+    }
+
+    details.drawer {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fafbfc;
+    }
+    details.drawer > summary {
+      cursor: pointer;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    details.drawer > .drawer-body {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+      .sidebar { display: none; }
+      .main { padding: 12px 12px 48px; }
+    }
+  </style>
+</head>
+<body>
+{% macro render_message(msg) %}
+  <div class="block-box">
+    <div class="block-header">
+      <div>
+        <span>{{ msg.role_label }}</span>
+        {% if msg.name %}<code>{{ msg.name }}</code>{% endif %}
+        {% if msg.message_id %}<span class="step-subtitle">{{ msg.message_id }}</span>{% endif %}
+      </div>
+      <div class="block-actions">
+        {% if msg.usage_summary %}
+          <span class="pill">{{ msg.usage_summary }}</span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="block-content" style="display:flex; flex-direction:column; gap:10px;">
+      {% for block in msg.blocks %}
+        {% if block.kind == 'reasoning' and block.reasoning %}
+          <details class="reasoning-box" {% if block.reasoning.content_text or block.reasoning.summary_text %}open{% endif %}>
+            <summary>
+              {{ block.reasoning.label }}
+              {% if block.reasoning.encrypted_length %}
+                · Encrypted reasoning ({{ "{:,}".format(block.reasoning.encrypted_length) }} chars)
+              {% endif %}
+            </summary>
+            {% if block.reasoning.summary_text %}
+              <div style="margin-top:8px;">
+                <div class="kpi-label">Summary</div>
+                <pre class="plain-output">{{ block.reasoning.summary_text }}</pre>
+              </div>
+            {% endif %}
+            {% if block.reasoning.content_text %}
+              <div style="margin-top:8px;">
+                <div class="kpi-label">Content</div>
+                <pre class="plain-output">{{ block.reasoning.content_text }}</pre>
+              </div>
+            {% endif %}
+          </details>
+        {% elif block.kind == 'text' and block.text_raw is not none %}
+          <div class="toggle-group">
+            <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
+              <button type="button" class="btn btn-xs active" data-mode-btn="formatted">Formatted</button>
+              <button type="button" class="btn btn-xs" data-mode-btn="raw">Raw</button>
+              <button type="button" class="btn btn-xs copy-btn">Copy</button>
+            </div>
+            <div class="markdown-body" data-mode-panel="formatted">{{ block.text_html }}</div>
+            <pre class="plain-output hidden" data-mode-panel="raw" data-copy-source>{{ block.text_raw }}</pre>
+          </div>
+        {% elif block.extra_json %}
+          <pre class="code-block">{{ block.extra_json }}</pre>
+        {% endif %}
+      {% endfor %}
+
+      {% for tc in msg.tool_calls %}
+        <div class="tool-call-card">
+          <div class="tool-call-header">
+            <div>
+              <strong>Tool Call:</strong> <code>{{ tc.name }}</code>
+              {% if tc.call_id %}<span class="step-subtitle">{{ tc.call_id }}</span>{% endif %}
+            </div>
+            <div class="block-actions">
+              {% if tc.linked_tool_step %}
+                <a class="pill" href="#step-{{ tc.linked_tool_step }}">
+                  → Tool #{{ tc.linked_tool_step }}
+                  {% if tc.linked_tool_duration %} ({{ tc.linked_tool_duration }}){% endif %}
+                  {% if tc.linked_tool_status == 'error' %} · ERROR{% endif %}
+                </a>
+              {% endif %}
+              <button type="button" class="btn btn-xs copy-btn" data-copy-target="next-json">Copy JSON</button>
+            </div>
+          </div>
+          <div class="block-content toggle-group">
+            <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
+              <button type="button" class="btn btn-xs active" data-mode-btn="kv">Arguments</button>
+              <button type="button" class="btn btn-xs" data-mode-btn="json">Raw JSON</button>
+            </div>
+            <div data-mode-panel="kv">
+              {% if tc.args_items %}
+                <table class="kv-table">
+                  {% for item in tc.args_items %}
+                    <tr>
+                      <th>{{ item.key }}</th>
+                      <td>{% if item.is_multiline %}<pre>{{ item.value }}</pre>{% else %}<code>{{ item.value }}</code>{% endif %}</td>
+                    </tr>
+                  {% endfor %}
+                </table>
+              {% else %}
+                <span class="step-subtitle">(no arguments)</span>
+              {% endif %}
+            </div>
+            <pre class="code-block hidden" data-mode-panel="json" data-copy-source>{{ tc.args_json }}</pre>
+          </div>
+        </div>
+      {% endfor %}
+
+      {% for tc in msg.invalid_tool_calls %}
+        <div class="tool-call-card invalid">
+          <div class="tool-call-header">
+            <div>
+              <span class="badge badge-err">INVALID TOOL CALL</span>
+              <code>{{ tc.name }}</code>
+              {% if tc.call_id %}<span class="step-subtitle">{{ tc.call_id }}</span>{% endif %}
+            </div>
+          </div>
+          <div class="block-content">
+            {% if tc.error %}<div class="banner banner-err" style="margin-bottom:8px;">{{ tc.error }}</div>{% endif %}
+            <pre class="code-block">{{ tc.args_json }}</pre>
+          </div>
+        </div>
+      {% endfor %}
+
+      {% if msg.metadata_json %}
+        <details class="drawer">
+          <summary>Message Metadata &amp; Usage</summary>
+          <div class="drawer-body">
+            <pre class="code-block">{{ msg.metadata_json }}</pre>
+          </div>
+        </details>
+      {% endif %}
+    </div>
+  </div>
+{% endmacro %}
+
+{% macro render_tool_response(resp) %}
+  <div class="block-box">
+    <div class="block-header">
+      <div>
+        <span>{{ resp.kind_label }}</span>
+        {% if resp.tool_name %}<code>{{ resp.tool_name }}</code>{% endif %}
+        {% if resp.status == 'error' %}<span class="badge badge-err">error</span>{% endif %}
+        <span class="step-subtitle">{{ resp.line_count }} lines · {{ "{:,}".format(resp.char_count) }} chars</span>
+      </div>
+      <div class="block-actions">
+        {% if resp.is_long %}
+          <button type="button" class="btn btn-xs expand-height-btn">Expand full height</button>
+        {% endif %}
+        <button type="button" class="btn btn-xs copy-btn">Copy</button>
+      </div>
+    </div>
+    <div class="block-content toggle-group">
+      {% if resp.content_pretty_json %}
+        <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
+          <button type="button" class="btn btn-xs active" data-mode-btn="pretty">Pretty JSON</button>
+          <button type="button" class="btn btn-xs" data-mode-btn="raw">Raw String</button>
+        </div>
+        <pre class="code-block {% if resp.is_long %}scrollable-tall{% endif %}" data-mode-panel="pretty">{{ resp.content_pretty_json }}</pre>
+        <pre class="plain-output hidden {% if resp.is_long %}scrollable-tall{% endif %}" data-mode-panel="raw" data-copy-source>{{ resp.content_raw }}</pre>
+      {% elif resp.content_blocks %}
+        {% for block in resp.content_blocks %}
+          {% if block.text_raw is not none %}
+            <pre class="plain-output {% if resp.is_long %}scrollable-tall{% endif %}" data-copy-source>{{ block.text_raw }}</pre>
+          {% elif block.extra_json %}
+            <pre class="code-block {% if resp.is_long %}scrollable-tall{% endif %}">{{ block.extra_json }}</pre>
+          {% endif %}
+        {% endfor %}
+      {% else %}
+        <pre class="plain-output {% if resp.is_long %}scrollable-tall{% endif %}" data-copy-source>{{ resp.content_raw }}</pre>
+      {% endif %}
+      {% if resp.artifact_json %}
+        <details class="drawer" style="margin-top:8px;">
+          <summary>Tool Artifact</summary>
+          <div class="drawer-body"><pre class="code-block">{{ resp.artifact_json }}</pre></div>
+        </details>
+      {% endif %}
+    </div>
+  </div>
+{% endmacro %}
+
+{% macro render_command(cmd) %}
+  <div style="display:flex; flex-direction:column; gap:10px;">
+    {% if cmd.goto or cmd.resume or cmd.graph %}
+      <div class="banner">
+        <strong>Command Control:</strong>
+        {% if cmd.goto %}<code>goto={{ cmd.goto }}</code>{% endif %}
+        {% if cmd.resume %}<code>resume={{ cmd.resume }}</code>{% endif %}
+        {% if cmd.graph %}<code>graph={{ cmd.graph }}</code>{% endif %}
+      </div>
+    {% endif %}
+    {% for msg in cmd.messages %}
+      {{ render_tool_response(msg) }}
+    {% endfor %}
+    {% if cmd.state_updates %}
+      <div class="block-box">
+        <div class="block-header"><span>Command State Updates</span></div>
+        <div class="block-content">
+          <table class="kv-table">
+            {% for item in cmd.state_updates %}
+              <tr>
+                <th>{{ item.key }}</th>
+                <td>{% if item.is_multiline %}<pre>{{ item.value }}</pre>{% else %}<code>{{ item.value }}</code>{% endif %}</td>
+              </tr>
+            {% endfor %}
+          </table>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+{% endmacro %}
+
+<div class="layout" id="app-layout">
+  <aside class="sidebar">
+    <div class="sidebar-title">
+      <span>Timeline ({{ event_count }})</span>
+    </div>
+    <nav class="outline-list" id="outline-list">
+      {% for step in steps %}
+        <a
+          class="outline-item {% if step.has_error %}has-error{% endif %}"
+          href="#step-{{ step.index }}"
+          data-step-target="{{ step.index }}"
+          data-event-type="{{ step.event_type }}"
+          data-tool-name="{{ step.tool_name or '' }}"
+          data-has-error="{{ '1' if step.has_error else '0' }}"
+        >
+          <span class="outline-num">#{{ step.index }}</span>
+          {% if step.has_error %}<span class="err-dot" title="Error"></span>{% endif %}
+          <span class="outline-label">{{ step.badge_label }} · {{ step.title }}</span>
+          {% if step.duration_display %}<span class="outline-dur">{{ step.duration_display }}</span>{% endif %}
+        </a>
+      {% endfor %}
+    </nav>
+  </aside>
+
+  <main class="main">
+    <header class="hero">
+      <div class="hero-top">
+        <div>
+          <h1 class="hero-title">
+            <span>{{ run.agent }}</span>
+            <span class="status-pill status-{{ exact_status }}">{{ exact_status }}</span>
+          </h1>
+          <div class="meta-row">
+            <span><strong>run_id:</strong> <code>{{ run.run_id }}</code></span>
+            {% if run.thread_id %}<span><strong>thread_id:</strong> <code>{{ run.thread_id }}</code></span>{% endif %}
+            {% if run.user_id is not none %}<span><strong>user_id:</strong> <code>{{ run.user_id }}</code></span>{% endif %}
+            {% if models_used %}<span><strong>models:</strong> <code>{{ models_used | join(", ") }}</code></span>{% endif %}
+            {% if started_at %}<span><strong>started:</strong> <code>{{ started_at }}</code></span>{% endif %}
+            {% if ended_at %}<span><strong>ended:</strong> <code>{{ ended_at }}</code></span>{% endif %}
+          </div>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Model Calls</div>
+          <div class="kpi-value">{{ model_call_count }}</div>
+          <div class="kpi-sub">{{ event_count }} total events</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Tool Calls</div>
+          <div class="kpi-value">{{ tool_call_count }}</div>
+          <div class="kpi-sub">{{ tool_counts | length }} distinct tools</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Tokens</div>
+          <div class="kpi-value">
+            {% if usage.metered_calls > 0 %}{{ "{:,}".format(usage.total_tokens) }}{% else %}N/A{% endif %}
+          </div>
+          <div class="kpi-sub">
+            {% if usage.metered_calls > 0 %}
+              in {{ "{:,}".format(usage.input_tokens) }} · out {{ "{:,}".format(usage.output_tokens) }}
+              {% if usage.cache_read_tokens %} · cache {{ "{:,}".format(usage.cache_read_tokens) }}{% endif %}
+              {% if usage.max_input_tokens %} · peak ctx {{ "{:,}".format(usage.max_input_tokens) }}{% endif %}
+            {% else %}
+              No metered usage recorded
+            {% endif %}
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Total Duration</div>
+          <div class="kpi-value">{{ total_duration or 'N/A' }}</div>
+          <div class="kpi-sub">wall-clock span</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Errors</div>
+          <div class="kpi-value" {% if error_count %}style="color:#b91c1c"{% endif %}>{{ error_count }}</div>
+          <div class="kpi-sub">events with errors</div>
+        </div>
+      </div>
+
+      {% if tool_counts %}
+        <div class="tool-summary">
+          <span class="tool-summary-label">Tools Used:</span>
+          {% for item in tool_counts %}
+            <button type="button" class="tool-chip" data-filter-tool="{{ item.name }}">
+              <span>{{ item.name }}</span>
+              <strong>×{{ item.count }}</strong>
+              {% if item.error_count %}<span class="tool-chip-err">{{ item.error_count }} err</span>{% endif %}
+            </button>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </header>
+
+    <div class="toolbar">
+      <button type="button" class="btn" id="toggle-sidebar-btn">Sidebar</button>
+      <input type="search" class="search-input" id="search-input" placeholder="Search model output, tool args, tool results, errors...">
+      <div class="filter-group" id="type-filter-group">
+        <button type="button" class="btn active" data-type-filter="all">All</button>
+        <button type="button" class="btn" data-type-filter="model_call">Model Calls</button>
+        <button type="button" class="btn" data-type-filter="tool_call">Tool Calls</button>
+        <button type="button" class="btn" data-type-filter="lifecycle">Lifecycle</button>
+        <button type="button" class="btn" data-type-filter="errors">Errors Only</button>
+      </div>
+      <select class="tool-select" id="tool-filter-select">
+        <option value="">All tools</option>
+        {% for item in tool_counts %}
+          <option value="{{ item.name }}">{{ item.name }} ({{ item.count }})</option>
+        {% endfor %}
+      </select>
+      <button type="button" class="btn" id="expand-all-btn">Expand All</button>
+      <button type="button" class="btn" id="collapse-all-btn">Collapse All</button>
+      <span class="match-count" id="match-count">{{ event_count }} / {{ event_count }}</span>
+    </div>
+
+    {% if initial_system_prompt or initial_tools %}
+      <details class="section-card">
+        <summary>
+          <span>Run Configuration · System Prompt &amp; Available Tools ({{ initial_tools | length }})</span>
+          <span class="step-subtitle">Click to inspect</span>
+        </summary>
+        <div class="section-body" style="display:flex; flex-direction:column; gap:12px;">
+          {% if initial_system_prompt %}
+            <div class="block-box">
+              <div class="block-header">
+                <span>Initial System Prompt ({{ "{:,}".format(initial_system_prompt | length) }} chars)</span>
+                <button type="button" class="btn btn-xs copy-btn">Copy</button>
+              </div>
+              <div class="block-content">
+                <pre class="plain-output scrollable-tall" data-copy-source>{{ initial_system_prompt }}</pre>
+              </div>
+            </div>
+          {% endif %}
+          {% if initial_tools %}
+            <div>
+              <div class="kpi-label" style="margin-bottom:6px;">Available Tools ({{ initial_tools | length }})</div>
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                {% for tool in initial_tools %}
+                  <details class="drawer">
+                    <summary><code>{{ tool.name }}</code>{% if tool.description %} — {{ tool.description.splitlines()[0][:120] }}{% endif %}</summary>
+                    <div class="drawer-body" style="display:flex; flex-direction:column; gap:8px;">
+                      {% if tool.description %}
+                        <pre class="plain-output">{{ tool.description }}</pre>
+                      {% endif %}
+                      {% if tool.schema_json %}
+                        <pre class="code-block">{{ tool.schema_json }}</pre>
+                      {% endif %}
+                    </div>
+                  </details>
+                {% endfor %}
+              </div>
+            </div>
+          {% endif %}
+        </div>
+      </details>
+    {% endif %}
+
+    <section id="timeline">
+      {% for step in steps %}
+        <article
+          class="step-card {% if step.has_error %}has-error{% endif %}"
+          id="step-{{ step.index }}"
+          data-step-index="{{ step.index }}"
+          data-event-type="{{ step.event_type }}"
+          data-tool-name="{{ step.tool_name or '' }}"
+          data-has-error="{{ '1' if step.has_error else '0' }}"
+        >
+          <div class="step-header">
+            <div class="step-left">
+              <span class="step-num">#{{ step.index }}</span>
+              {% if step.event_type == 'model_call' %}
+                <span class="badge badge-model">{{ step.badge_label }}</span>
+              {% elif step.event_type == 'tool_call' %}
+                <span class="badge badge-tool">{{ step.badge_label }}</span>
+              {% else %}
+                <span class="badge badge-life">{{ step.badge_label }}</span>
+              {% endif %}
+              {% if step.has_error %}<span class="badge badge-err">ERROR</span>{% endif %}
+              <span class="step-title">{{ step.title }}</span>
+              {% if step.subtitle %}<span class="step-subtitle">{{ step.subtitle }}</span>{% endif %}
+            </div>
+            <div class="step-right">
+              {% if step.linked_model_step %}
+                <a class="pill" href="#step-{{ step.linked_model_step }}">← Model #{{ step.linked_model_step }}</a>
+              {% endif %}
+              {% for pill in step.token_pills %}
+                <span class="pill">{{ pill }}</span>
+              {% endfor %}
+              {% if step.duration_display %}
+                <span class="pill">{{ step.duration_display }}</span>
+              {% endif %}
+              {% if step.started_at %}
+                <span class="step-subtitle">{{ step.started_at }}</span>
+              {% endif %}
+              <button type="button" class="btn btn-xs step-collapse-btn">Collapse</button>
+            </div>
+          </div>
+
+          <div class="step-body">
+            {% if step.error_type or step.error_message %}
+              <div class="banner banner-err">
+                <strong>{{ step.error_type or 'Error' }}:</strong>
+                <pre style="margin:6px 0 0; white-space:pre-wrap; font-family:var(--mono);">{{ step.error_message }}</pre>
+              </div>
+            {% endif %}
+
+            {% if step.event_type == 'model_call' %}
+              {% if step.context_compacted %}
+                <div class="banner banner-warn">
+                  Context compacted: message count changed from {{ step.compacted_from_count }} to {{ step.context_message_count }}.
+                </div>
+              {% endif %}
+              {% if step.system_prompt_changed and step.system_prompt_text %}
+                <details class="drawer">
+                  <summary>System Prompt Updated in This Call</summary>
+                  <div class="drawer-body"><pre class="plain-output">{{ step.system_prompt_text }}</pre></div>
+                </details>
+              {% endif %}
+              {% if step.tools_changed and step.tools_changed_summary %}
+                <div class="banner">Tool schemas changed in this call ({{ step.tools_changed_summary }}).</div>
+              {% endif %}
+
+              {% if step.new_input_messages %}
+                <details class="drawer" open>
+                  <summary>New Input / Context Update ({{ step.new_input_messages | length }})</summary>
+                  <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
+                    {% for msg in step.new_input_messages %}
+                      {{ render_message(msg) }}
+                    {% endfor %}
+                  </div>
+                </details>
+              {% endif %}
+
+              {% for msg in step.response_messages %}
+                {{ render_message(msg) }}
+              {% endfor %}
+
+              {% if step.structured_response_json %}
+                <div class="block-box">
+                  <div class="block-header">
+                    <span>Structured Response</span>
+                    <button type="button" class="btn btn-xs copy-btn">Copy</button>
+                  </div>
+                  <div class="block-content">
+                    <pre class="code-block" data-copy-source>{{ step.structured_response_json }}</pre>
+                  </div>
+                </div>
+              {% endif %}
+
+              {% if step.model_command %}
+                {{ render_command(step.model_command) }}
+              {% endif %}
+
+              {% if step.model_settings_json %}
+                <details class="drawer">
+                  <summary>Model Request Settings</summary>
+                  <div class="drawer-body"><pre class="code-block">{{ step.model_settings_json }}</pre></div>
+                </details>
+              {% endif %}
+
+            {% elif step.event_type == 'tool_call' %}
+              <div class="block-box">
+                <div class="block-header">
+                  <span>Tool Arguments</span>
+                  <button type="button" class="btn btn-xs copy-btn">Copy JSON</button>
+                </div>
+                <div class="block-content toggle-group">
+                  {% if step.tool_call_args_json %}
+                    <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
+                      <button type="button" class="btn btn-xs active" data-mode-btn="kv">Arguments</button>
+                      <button type="button" class="btn btn-xs" data-mode-btn="json">Raw JSON</button>
+                    </div>
+                    <div data-mode-panel="kv">
+                      {% if step.tool_call_args_items %}
+                        <table class="kv-table">
+                          {% for item in step.tool_call_args_items %}
+                            <tr>
+                              <th>{{ item.key }}</th>
+                              <td>{% if item.is_multiline %}<pre>{{ item.value }}</pre>{% else %}<code>{{ item.value }}</code>{% endif %}</td>
+                            </tr>
+                          {% endfor %}
+                        </table>
+                      {% else %}
+                        <span class="step-subtitle">(no arguments)</span>
+                      {% endif %}
+                    </div>
+                    <pre class="code-block hidden" data-mode-panel="json" data-copy-source>{{ step.tool_call_args_json }}</pre>
+                  {% else %}
+                    <span class="step-subtitle">(no arguments)</span>
+                  {% endif %}
+                </div>
+              </div>
+
+              {% if step.tool_response_view %}
+                {{ render_tool_response(step.tool_response_view) }}
+              {% elif step.tool_command_view %}
+                {{ render_command(step.tool_command_view) }}
+              {% elif step.tool_raw_response_json %}
+                <div class="block-box">
+                  <div class="block-header">
+                    <span>Tool Output</span>
+                    <button type="button" class="btn btn-xs copy-btn">Copy</button>
+                  </div>
+                  <div class="block-content">
+                    <pre class="code-block" data-copy-source>{{ step.tool_raw_response_json }}</pre>
+                  </div>
+                </div>
+              {% endif %}
+
+            {% else %}
+              {% if step.lifecycle_context_json %}
+                <details class="drawer">
+                  <summary>Runtime Context</summary>
+                  <div class="drawer-body"><pre class="code-block">{{ step.lifecycle_context_json }}</pre></div>
+                </details>
+              {% endif %}
+              {% if step.lifecycle_messages %}
+                <details class="drawer" {% if step.event_type == 'agent_start' %}open{% endif %}>
+                  <summary>Messages in State ({{ step.lifecycle_messages | length }})</summary>
+                  <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
+                    {% for msg in step.lifecycle_messages %}
+                      {{ render_message(msg) }}
+                    {% endfor %}
+                  </div>
+                </details>
+              {% endif %}
+            {% endif %}
+
+            {% if step.state_json %}
+              <details class="drawer">
+                <summary>Agent State Snapshot</summary>
+                <div class="drawer-body"><pre class="code-block">{{ step.state_json }}</pre></div>
+              </details>
+            {% elif step.state_unchanged_since_step %}
+              <div>
+                <a class="pill" href="#step-{{ step.state_unchanged_since_step }}">
+                  State unchanged since Step #{{ step.state_unchanged_since_step }}
+                </a>
+              </div>
+            {% endif %}
+
+            <details class="drawer">
+              <summary>
+                Raw Event JSON
+                {% if step.raw_event_summarized %}
+                  <span class="step-subtitle">(repeated context arrays &amp; encrypted reasoning summarized; use --include-raw-events for verbatim JSON)</span>
+                {% endif %}
+              </summary>
+              <div class="drawer-body">
+                <div style="display:flex; justify-content:flex-end; margin-bottom:6px;">
+                  <button type="button" class="btn btn-xs copy-btn">Copy</button>
+                </div>
+                <pre class="code-block scrollable-tall" data-copy-source>{{ step.raw_event_json }}</pre>
+              </div>
+            </details>
+          </div>
+        </article>
+      {% endfor %}
+    </section>
+  </main>
+</div>
+
+<script>
+  (() => {
+    const layout = document.getElementById('app-layout');
+    const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
+    const searchInput = document.getElementById('search-input');
+    const toolSelect = document.getElementById('tool-filter-select');
+    const typeFilterGroup = document.getElementById('type-filter-group');
+    const matchCountEl = document.getElementById('match-count');
+    const expandAllBtn = document.getElementById('expand-all-btn');
+    const collapseAllBtn = document.getElementById('collapse-all-btn');
+    const stepCards = Array.from(document.querySelectorAll('.step-card'));
+    const outlineItems = Array.from(document.querySelectorAll('.outline-item'));
+    const toolChips = Array.from(document.querySelectorAll('.tool-chip'));
+
+    let activeType = 'all';
+    let activeTool = '';
+    let searchQuery = '';
+
+    function applyFilters() {
+      const q = searchQuery.trim().toLowerCase();
+      let visibleCount = 0;
+
+      const outlineByStep = new Map();
+      for (const item of outlineItems) {
+        outlineByStep.set(item.dataset.stepTarget, item);
+      }
+
+      for (const card of stepCards) {
+        const eventType = card.dataset.eventType || '';
+        const toolName = card.dataset.toolName || '';
+        const hasError = card.dataset.hasError === '1';
+
+        let matchesType = true;
+        if (activeType === 'model_call') matchesType = eventType === 'model_call';
+        else if (activeType === 'tool_call') matchesType = eventType === 'tool_call';
+        else if (activeType === 'lifecycle') matchesType = eventType !== 'model_call' && eventType !== 'tool_call';
+        else if (activeType === 'errors') matchesType = hasError;
+
+        let matchesTool = true;
+        if (activeTool) {
+          matchesTool = toolName === activeTool || (eventType === 'model_call' && card.textContent.toLowerCase().includes(activeTool.toLowerCase()));
+        }
+
+        const matchesSearch = !q || card.textContent.toLowerCase().includes(q);
+        const visible = matchesType && matchesTool && matchesSearch;
+
+        card.classList.toggle('is-hidden', !visible);
+        const outline = outlineByStep.get(card.dataset.stepIndex);
+        if (outline) outline.classList.toggle('is-hidden', !visible);
+        if (visible) visibleCount += 1;
+      }
+
+      matchCountEl.textContent = `${visibleCount} / ${stepCards.length}`;
+      for (const chip of toolChips) {
+        chip.classList.toggle('active', chip.dataset.filterTool === activeTool && activeTool !== '');
+      }
+      if (toolSelect.value !== activeTool) toolSelect.value = activeTool;
+    }
+
+    toggleSidebarBtn.addEventListener('click', () => {
+      layout.classList.toggle('sidebar-hidden');
+    });
+
+    typeFilterGroup.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-type-filter]');
+      if (!btn) return;
+      activeType = btn.dataset.typeFilter || 'all';
+      for (const child of typeFilterGroup.querySelectorAll('[data-type-filter]')) {
+        child.classList.toggle('active', child === btn);
+      }
+      applyFilters();
+    });
+
+    toolSelect.addEventListener('change', () => {
+      activeTool = toolSelect.value;
+      applyFilters();
+    });
+
+    for (const chip of toolChips) {
+      chip.addEventListener('click', () => {
+        const name = chip.dataset.filterTool || '';
+        activeTool = activeTool === name ? '' : name;
+        applyFilters();
+      });
+    }
+
+    searchInput.addEventListener('input', () => {
+      searchQuery = searchInput.value;
+      applyFilters();
+    });
+
+    expandAllBtn.addEventListener('click', () => {
+      for (const card of stepCards) {
+        card.classList.remove('collapsed');
+        const btn = card.querySelector('.step-collapse-btn');
+        if (btn) btn.textContent = 'Collapse';
+      }
+    });
+
+    collapseAllBtn.addEventListener('click', () => {
+      for (const card of stepCards) {
+        card.classList.add('collapsed');
+        const btn = card.querySelector('.step-collapse-btn');
+        if (btn) btn.textContent = 'Expand';
+      }
+    });
+
+    document.addEventListener('click', (event) => {
+      const collapseBtn = event.target.closest('.step-collapse-btn');
+      if (collapseBtn) {
+        const card = collapseBtn.closest('.step-card');
+        if (card) {
+          const collapsed = card.classList.toggle('collapsed');
+          collapseBtn.textContent = collapsed ? 'Expand' : 'Collapse';
+        }
+        return;
+      }
+
+      const header = event.target.closest('.step-header');
+      if (header && !event.target.closest('a, button')) {
+        const card = header.closest('.step-card');
+        if (card) {
+          const collapsed = card.classList.toggle('collapsed');
+          const btn = card.querySelector('.step-collapse-btn');
+          if (btn) btn.textContent = collapsed ? 'Expand' : 'Collapse';
+        }
+        return;
+      }
+
+      const modeBtn = event.target.closest('[data-mode-btn]');
+      if (modeBtn) {
+        const group = modeBtn.closest('.toggle-group');
+        if (!group) return;
+        const targetMode = modeBtn.dataset.modeBtn;
+        for (const btn of group.querySelectorAll('[data-mode-btn]')) {
+          if (btn.closest('.toggle-group') === group) {
+            btn.classList.toggle('active', btn === modeBtn);
+          }
+        }
+        for (const panel of group.querySelectorAll('[data-mode-panel]')) {
+          if (panel.closest('.toggle-group') === group) {
+            panel.classList.toggle('hidden', panel.dataset.modePanel !== targetMode);
+          }
+        }
+        return;
+      }
+
+      const expandHeightBtn = event.target.closest('.expand-height-btn');
+      if (expandHeightBtn) {
+        const box = expandHeightBtn.closest('.block-box');
+        if (!box) return;
+        const tallEls = box.querySelectorAll('.scrollable-tall');
+        const expanded = expandHeightBtn.dataset.expanded === '1';
+        for (const el of tallEls) {
+          el.classList.toggle('expanded', !expanded);
+        }
+        expandHeightBtn.dataset.expanded = expanded ? '0' : '1';
+        expandHeightBtn.textContent = expanded ? 'Expand full height' : 'Collapse height';
+        return;
+      }
+
+      const copyBtn = event.target.closest('.copy-btn');
+      if (copyBtn) {
+        const scope = copyBtn.closest('.block-box, .tool-call-card, .drawer-body');
+        if (!scope) return;
+        const source = scope.querySelector('[data-copy-source]') || scope.querySelector('pre');
+        if (!source) return;
+        const text = source.textContent || '';
+        const original = copyBtn.textContent;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => {
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = original; }, 1400);
+          }).catch(() => {});
+        }
+      }
+    });
+  })();
+</script>
+</body>
+</html>

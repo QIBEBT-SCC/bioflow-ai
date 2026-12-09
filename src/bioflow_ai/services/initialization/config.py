@@ -85,10 +85,10 @@ def apply_update_port(settings: 'Settings', update_port: UpdatePort) -> None:
         settings.persistent.cache.MONITOR_CACHE = RedisDsn(f'redis://localhost:{redis_port}/2')
         settings.persistent.cache.API_CACHE = RedisDsn(f'redis://localhost:{redis_port}/2')
         settings.persistent.cache.NOTIFICATION_CACHE = RedisDsn(f'redis://localhost:{redis_port}/2')
-        settings.celery.BACKEND = RedisDsn(f'redis://localhost:{redis_port}/1')
+        settings.persistent.database.CELERY_BACKEND = RedisDsn(f'redis://localhost:{redis_port}/1')
 
     if rabbitmq_port := update_port.rabbitmq:
-        settings.celery.BROKER = AmqpDsn(f'amqp://bioflow_ai:123456@localhost:{rabbitmq_port}//')
+        settings.persistent.database.CELERY_BROKER = AmqpDsn(f'amqp://bioflow_ai:123456@localhost:{rabbitmq_port}//')
 
     if rustfs_port := update_port.rustfs:
         settings.persistent.storage.s3.ENDPOINT = f'http://localhost:{rustfs_port}'

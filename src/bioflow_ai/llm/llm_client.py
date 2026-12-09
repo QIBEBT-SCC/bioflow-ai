@@ -1,9 +1,9 @@
-import json
 from collections.abc import Callable, Sequence
 from decimal import Decimal
 from typing import Any, Literal, Optional, TypedDict
 
 import openai
+import orjson
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
@@ -118,7 +118,7 @@ class ChatDeepseekReasoning(ChatOpenAIReasoning):
 
             # Handle tool messages
             elif message['role'] == 'tool' and isinstance(message['content'], list):
-                message['content'] = json.dumps(message['content'])
+                message['content'] = orjson.dumps(message['content']).decode()
 
         return payload
 

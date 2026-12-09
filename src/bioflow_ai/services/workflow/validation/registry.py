@@ -33,10 +33,16 @@ NODE_SPECS: dict[str, NodeSpec] = {
         input_handles=tuple(value['input_handles']),
         output_handles=tuple(value['output_handles']),
         args=value['args'],
-        input_policy='one' if name == 'collect_file_collection' else 'many',
+        input_policy='many',
     )
     for name, value in PROCESSORS.items()
 }
+NODE_SPECS['optional_file'] = NodeSpec(
+    input_handles=tuple(PROCESSORS['optional_file']['input_handles']),
+    output_handles=tuple(PROCESSORS['optional_file']['output_handles']),
+    args=PROCESSORS['optional_file']['args'],
+    input_policy='one',
+)
 NODE_SPECS.update(
     {
         name if name == 'value_string' else f'resource_{name}': NodeSpec(

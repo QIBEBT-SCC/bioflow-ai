@@ -2,7 +2,7 @@ import secrets
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
 import tomli_w
 from loguru import logger
@@ -29,7 +29,7 @@ class BaseSectionConfig(BaseModel):
 
 
 class SecurityConfig(BaseSectionConfig):
-    SECRET_KEY: SecretStr = SecretStr(secrets.token_urlsafe(32))
+    SECRET_KEY: SecretStr = Field(default_factory=lambda: SecretStr(secrets.token_urlsafe(32)))
     SESSION_IDLE_TIMEOUT_HOURS: int = Field(default=24, gt=0)
     SESSION_ABSOLUTE_TIMEOUT_DAYS: int = Field(default=7, gt=0)
     LOGIN_MAX_FAILURES: int = Field(default=10, gt=0)
@@ -75,6 +75,8 @@ class NetworkConfig(BaseSectionConfig):
 class DatabaseConfig(BaseSectionConfig):
     DB_URL: PostgresDsn = PostgresDsn('postgresql+psycopg://bioflow_ai:123456@127.0.0.1:5432/bioflow_ai')
     CHECKPOINT_URL: PostgresDsn = PostgresDsn('postgresql://bioflow_ai:123456@127.0.0.1:5432/langchain')
+    CELERY_BROKER: AmqpDsn = AmqpDsn('amqp://bioflow_ai:123456@localhost:5672//')
+    CELERY_BACKEND: RedisDsn = RedisDsn('redis://localhost:6379/1')
 
 
 class CacheConfig(BaseSectionConfig):
@@ -110,44 +112,78 @@ class PersistenceConfig(BaseSectionConfig):
     storage: StorageConfig = StorageConfig()
 
 
-class DockerConfig(BaseSectionConfig):
-    CONTAINER: Literal['docker', 'podman'] = 'docker'
+def _normalize_registry(registry: str) -> str:
+    value = registry.strip().lower()
+    for prefix in ('https://', 'http://'):
+        if value.startswith(prefix):
+            value = value.removeprefix(prefix)
+            break
+    value = value.split('/', maxsplit=1)[0]
+    if value in {'index.docker.io', 'registry-1.docker.io', 'hub.docker.com'}:
+        return 'docker.io'
+    return value
+
+
+class ContainerLoginConfig(BaseSectionConfig):
+    """Credentials for a container image registry."""
+
+    REGISTRY: str = Field(min_length=1)
     USERNAME: str = ''
     PASSWORD: SecretStr = SecretStr('')
+
+    @property
+    def has_credentials(self) -> bool:
+        """Return True when both username and password are non-empty."""
+        return bool(self.USERNAME.strip() and self.PASSWORD.get_secret_value())
+
+
+class ContainerConfig(BaseSectionConfig):
+    ENGINE: Literal['docker', 'podman'] = 'docker'
     ENABLE_GPU: bool = False
     GPU_DEVICES: str = 'all'  # 'all' 或指定设备如 '0,1' 或 '0'
+    LOGINS: list[ContainerLoginConfig] = Field(default_factory=list)
+
+    def get_login(self, registry: str) -> ContainerLoginConfig | None:
+        """Return the first configured login with credentials matching ``registry``."""
+        target = _normalize_registry(registry)
+        for login in self.LOGINS:
+            if _normalize_registry(login.REGISTRY) == target and login.has_credentials:
+                return login
+        return None
+
+    def get_auth_config(self, registry: str) -> dict[str, str] | None:
+        """Return a Docker/Podman ``auth_config`` dict for ``registry``, if configured."""
+        login = self.get_login(registry)
+        if login is None:
+            return None
+        return {
+            'username': login.USERNAME,
+            'password': login.PASSWORD.get_secret_value(),
+        }
 
 
-class CodeConfig(BaseSectionConfig):
-    CRAN_REPOSITORY: AnyHttpUrl = AnyHttpUrl('https://cloud.r-project.org')
+class CodingConfig(BaseSectionConfig):
+    """Package mirrors and temporary coding conversation limits."""
+
     PYTHON_INDEX_URL: AnyHttpUrl = AnyHttpUrl('https://pypi.org/simple')
-
-
-class CodeEditingConfig(BaseSectionConfig):
+    CRAN_REPOSITORY: AnyHttpUrl = AnyHttpUrl('https://cloud.r-project.org')
     SESSION_TTL_SECONDS: int = Field(default=1800, ge=60)
     TURN_TIMEOUT_SECONDS: int = Field(default=900, ge=10)
     WORKER_STALE_SECONDS: int = Field(default=60, ge=10)
 
 
-class CeleryConfig(BaseSectionConfig):
-    BROKER: AmqpDsn = AmqpDsn('amqp://bioflow_ai:123456@localhost:5672//')
-    BACKEND: RedisDsn = RedisDsn('redis://localhost:6379/1')
-    EXECUTION_CONCURRENCY: int = Field(default=4, ge=1)
-    AGENT_CONCURRENCY: int = Field(default=4, ge=1)
-    # Seconds without a worker heartbeat before a running agent run is marked failed; workers beat every 10 seconds.
-    AGENT_HEARTBEAT_TIMEOUT: int = Field(default=180, ge=60)
+class ExecutionWorkerConfig(BaseSectionConfig):
+    """Concurrency, scheduling, and heartbeat limits for workflow/resource execution workers."""
 
-
-class WorkflowConfig(BaseSectionConfig):
-    """System-wide execution limits for workflow coordination."""
-
-    MAX_PARALLEL_ITEMS: int = Field(default=4, ge=1)
-    # Seconds without a heartbeat before a running node is marked failed; workers beat every 30 seconds.
+    CONCURRENCY: int = Field(default=4, ge=1)
+    # Seconds without a worker heartbeat before a running node is marked failed; workers beat every 30 seconds.
     HEARTBEAT_TIMEOUT: int = Field(default=300, ge=90)
+    # Maximum active child runs per ForEach node. Applied by the workflow dispatcher in the API process.
+    MAX_PARALLEL_ITEMS: int = Field(default=4, ge=1)
 
 
-class AgentCommandConfig(BaseSectionConfig):
-    """Timeout limits (in seconds) for agent container `run_command` tools."""
+class AgentShellConfig(BaseSectionConfig):
+    """Timeout limits (in seconds) for agent container `shell` tools."""
 
     MIN_TIMEOUT: int = Field(default=10, ge=1)
     INSPECTION_DEFAULT_TIMEOUT: int = Field(default=30, ge=1)
@@ -158,7 +194,7 @@ class AgentCommandConfig(BaseSectionConfig):
     TRIAL_MAX_TIMEOUT: int = Field(default=1800, ge=1)
 
     @model_validator(mode='after')
-    def validate_timeout_bounds(self) -> 'AgentCommandConfig':
+    def validate_timeout_bounds(self) -> 'AgentShellConfig':
         """Ensure min <= default <= max for every agent command timeout tier."""
         tiers = (
             ('inspection', self.INSPECTION_DEFAULT_TIMEOUT, self.INSPECTION_MAX_TIMEOUT),
@@ -173,6 +209,22 @@ class AgentCommandConfig(BaseSectionConfig):
                 msg = f'{name}_max_timeout ({maximum}) must be >= {name}_default_timeout ({default})'
                 raise ValueError(msg)
         return self
+
+
+class AgentWorkerConfig(BaseSectionConfig):
+    """Concurrency, shell timeout, and heartbeat limits for LangGraph agent workers."""
+
+    CONCURRENCY: int = Field(default=4, ge=1)
+    # Seconds without a worker heartbeat before a running agent run is marked failed; workers beat every 10 seconds.
+    HEARTBEAT_TIMEOUT: int = Field(default=180, ge=60)
+    shell: AgentShellConfig = AgentShellConfig()
+
+
+class WorkerConfig(BaseSectionConfig):
+    """Worker concurrency, scheduling, and heartbeat settings."""
+
+    execution: ExecutionWorkerConfig = ExecutionWorkerConfig()
+    agent: AgentWorkerConfig = AgentWorkerConfig()
 
 
 class MinerUConfig(BaseSectionConfig):
@@ -213,16 +265,13 @@ class Settings(BaseSettings):
         extra='ignore',
     )
 
-    security: SecurityConfig = SecurityConfig()
+    security: SecurityConfig = Field(default_factory=SecurityConfig)
     logger: LogConfig = LogConfig()
     network: NetworkConfig = NetworkConfig()
     persistent: PersistenceConfig = PersistenceConfig()
-    docker: DockerConfig = DockerConfig()
-    code: CodeConfig = CodeConfig()
-    code_editing: CodeEditingConfig = CodeEditingConfig()
-    celery: CeleryConfig = CeleryConfig()
-    workflow: WorkflowConfig = WorkflowConfig()
-    agent_command: AgentCommandConfig = AgentCommandConfig()
+    container: ContainerConfig = ContainerConfig()
+    coding: CodingConfig = CodingConfig()
+    worker: WorkerConfig = WorkerConfig()
     knowledge_base: KnowledgeBaseConfig = KnowledgeBaseConfig()
     pdf_parser: PDFParserConfig = PDFParserConfig()
 
@@ -243,6 +292,17 @@ class Settings(BaseSettings):
             file_secret_settings,
             init_settings,
         )
+
+    @classmethod
+    def create_defaults(cls) -> Self:
+        """Build a fresh Settings instance from code defaults without reading config.toml or env."""
+        values = {}
+        for name, field in cls.model_fields.items():
+            default = field.get_default(call_default_factory=True)
+            if isinstance(default, BaseModel):
+                default = default.model_copy(deep=True)
+            values[name] = default
+        return cls.model_construct(**values)
 
     def save_to_file(self, file_path: str) -> None:
         """将当前配置保存到TOML文件."""

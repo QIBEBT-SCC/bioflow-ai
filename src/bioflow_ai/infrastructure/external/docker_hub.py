@@ -1,7 +1,7 @@
-import json
 from functools import lru_cache
 
 import aiohttp
+import orjson
 import requests
 
 from bioflow_ai.core.config import get_settings
@@ -9,11 +9,19 @@ from bioflow_ai.core.config import get_settings
 REQUEST_TIMEOUT = 30
 
 
+def _get_docker_hub_credentials() -> tuple[str, str]:
+    login = get_settings().container.get_login('docker.io')
+    if login is None:
+        msg = 'Docker Hub credentials are not configured under [[container.logins]] for registry "docker.io".'
+        raise ValueError(msg)
+    return login.USERNAME, login.PASSWORD.get_secret_value()
+
+
 @lru_cache
 def get_access_token(user: str, secret: str) -> str:
     """Fetch a Docker Hub access token for the given credentials."""
     url = 'https://hub.docker.com/v2/auth/token'
-    payload = json.dumps({'identifier': user, 'secret': secret})
+    payload = orjson.dumps({'identifier': user, 'secret': secret})
     headers = {'Content-Type': 'application/json', 'Accept': 'application/json'}
 
     proxies = None
@@ -30,7 +38,8 @@ def check_repository_tags(namespace: str, repo_name: str) -> int:
     """Return the HTTP status code when checking Docker Hub repository tags."""
     url = f'https://hub.docker.com/v2/namespaces/{namespace}/repositories/{repo_name}/tags'
 
-    user_token = get_access_token(get_settings().docker.USERNAME, get_settings().docker.PASSWORD.get_secret_value())
+    username, password = _get_docker_hub_credentials()
+    user_token = get_access_token(username, password)
     headers = {'Accept': 'application/json', 'Authorization': f'Bearer {user_token}'}
 
     proxies = None
@@ -45,7 +54,8 @@ async def acheck_repository_tags(namespace: str, repo_name: str) -> int:
     """Asynchronously return the HTTP status code for Docker Hub repository tags."""
     url = f'https://hub.docker.com/v2/namespaces/{namespace}/repositories/{repo_name}/tags'
 
-    user_token = get_access_token(get_settings().docker.USERNAME, get_settings().docker.PASSWORD.get_secret_value())
+    username, password = _get_docker_hub_credentials()
+    user_token = get_access_token(username, password)
     headers = {'Accept': 'application/json', 'Authorization': f'Bearer {user_token}'}
 
     connector = None
@@ -64,7 +74,8 @@ def get_repository_tags(namespace: str, repo_name: str) -> list[str]:
     """Fetch and sort the latest Docker Hub tags for a repository."""
     url = f'https://hub.docker.com/v2/namespaces/{namespace}/repositories/{repo_name}/tags?page=1&page_size=10'
 
-    user_token = get_access_token(get_settings().docker.USERNAME, get_settings().docker.PASSWORD.get_secret_value())
+    username, password = _get_docker_hub_credentials()
+    user_token = get_access_token(username, password)
     headers = {'Accept': 'application/json', 'Authorization': f'Bearer {user_token}'}
 
     proxies = None
@@ -83,7 +94,8 @@ async def aget_repository_tags(namespace: str, repo_name: str) -> list[str]:
     """Asynchronously fetch and sort the latest Docker Hub tags for a repository."""
     url = f'https://hub.docker.com/v2/namespaces/{namespace}/repositories/{repo_name}/tags?page=1&page_size=5'
 
-    user_token = get_access_token(get_settings().docker.USERNAME, get_settings().docker.PASSWORD.get_secret_value())
+    username, password = _get_docker_hub_credentials()
+    user_token = get_access_token(username, password)
     headers = {'Accept': 'application/json', 'Authorization': f'Bearer {user_token}'}
 
     connector = None

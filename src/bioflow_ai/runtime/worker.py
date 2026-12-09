@@ -23,7 +23,7 @@ def _mark_worker_ready(**kwargs: object) -> None:  # noqa: ARG001
 def agent_main(*, concurrency: int | None = None) -> None:
     """Start the long-running LangGraph agent worker."""
     settings = get_settings()
-    resolved_concurrency = settings.celery.AGENT_CONCURRENCY if concurrency is None else concurrency
+    resolved_concurrency = settings.worker.agent.CONCURRENCY if concurrency is None else concurrency
     args = [
         'worker',
         f'--loglevel={settings.logger.CELERY_LEVEL}',
@@ -37,7 +37,7 @@ def agent_main(*, concurrency: int | None = None) -> None:
 def execution_main(*, concurrency: int | None = None) -> None:
     """Start the shared worker for workflow nodes and one-off resource jobs."""
     settings = get_settings()
-    resolved_concurrency = settings.celery.EXECUTION_CONCURRENCY if concurrency is None else concurrency
+    resolved_concurrency = settings.worker.execution.CONCURRENCY if concurrency is None else concurrency
     args = [
         'worker',
         f'--loglevel={settings.logger.CELERY_LEVEL}',

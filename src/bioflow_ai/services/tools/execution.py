@@ -1,10 +1,10 @@
 """Containerized tool execution independent of Celery and persistence."""
 
-import json
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import orjson
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, computed_field
 
@@ -13,6 +13,7 @@ from bioflow_ai.infrastructure.containers.mount_paths import resolve_mount_path
 from bioflow_ai.schemas.passthrough import ToolWorkspace, find_binding, inherited_log_path
 from bioflow_ai.schemas.tool_config import FileMount, ImageConfig, ParamDefine, ToolType
 from bioflow_ai.schemas.workflow_config import ToolOutput
+from bioflow_ai.services.resource.collections import is_collection_path
 from bioflow_ai.services.tools.input_format import PartialFormatter, build_command_template
 from bioflow_ai.services.workflow.execution_context import get_prefix
 from bioflow_ai.services.workflow.output_validation import (
@@ -122,8 +123,8 @@ def _load_mountlist_manifest(manifest_ref: str) -> dict[str, Any]:
     if not manifest_path.exists():
         raise FileNotFoundError(manifest_path)
 
-    manifest = json.loads(manifest_path.read_text())
-    if manifest.get('type') not in {'mount_dir_list', 'artifact_collection'}:
+    manifest = orjson.loads(manifest_path.read_bytes())
+    if manifest.get('type') != 'mount_dir_list':
         err_msg = f'Invalid mount-list manifest type: {manifest.get("type")}'
         raise ValueError(err_msg)
     if not isinstance(manifest.get('entries'), list):
@@ -324,6 +325,8 @@ def build_tool_mounts(
 
         if actual not in mount_paths:
             mount_paths[actual] = host_mount_path.absolute()
+        if is_collection_path(host_mount_path):
+            read_only_mounts.add(actual)
 
         param_inputs[file.name] = container_file_path
 

@@ -46,6 +46,7 @@ class PDFPreparationError(ValueError):
 def embedding_fingerprint() -> str:
     """Identify the embedding space without recording credentials."""
     config = get_settings().knowledge_base
+    # Keep stdlib json.dumps default formatting so existing persisted embedding fingerprints remain stable.
     return hashlib.sha256(json.dumps([config.BASE_URL, config.EMBEDDING_MODEL]).encode()).hexdigest()
 
 

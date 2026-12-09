@@ -16,7 +16,6 @@ from bioflow_ai.models.workflow import WorkflowRun
 from bioflow_ai.schemas.react_flow import Node, TaskInput, WorkflowDefinition
 from bioflow_ai.schemas.tools import WorkflowToolDefinition
 from bioflow_ai.schemas.workflow_config import ToolOutput
-from bioflow_ai.services.workflow.collection import collect_file_collection
 from bioflow_ai.tasks.archive_operation import compress, decompress
 from bioflow_ai.tasks.code import execute_bash, execute_python, execute_r
 from bioflow_ai.tasks.file_operation import (
@@ -26,6 +25,7 @@ from bioflow_ai.tasks.file_operation import (
     collect_sample_marks,
     create_text_file,
     join_path,
+    optional_file,
     project_mark,
     read_file_content,
     rename_file,
@@ -97,8 +97,6 @@ def node_numbered_dir_suffix(
         return 'sample_mark_collection'
     if node_type == 'collect_mount_dirs':
         return 'mount_dirs'
-    if node_type == 'collect_file_collection':
-        return 'file_collection'
     if node_type == 'foreach':
         return 'foreach'
     if node_type in _INDEXED_NODES:
@@ -249,17 +247,14 @@ def prepare_node(
         )
 
     if node_type == 'resource_sample_mark_collection':
-        output_dir = _output_dir(context, dir_index, 'sample_mark_collection')
         return PreparedExecutor(
             kwargs={
                 'project_id': context.run.project_id,
                 'sample_uid': str(context.run.sample_uid) if context.run.sample_uid else None,
-                'mark_names': data.get('mark_names', []),
-                'output_dir': output_dir,
+                'mark_name': str(data.get('mark_name', '')).strip(),
             },
             name='sample_mark_collection',
             track_progress=False,
-            base_dir=output_dir,
         )
 
     if node_type == 'collect_mount_dirs':
@@ -292,13 +287,11 @@ def prepare_node(
             track_progress=False,
         )
 
-    if node_type == 'collect_file_collection':
-        pattern = data['pattern']
-        output_dir = _output_dir(context, dir_index, 'file_collection')
+    if node_type == 'optional_file':
         return PreparedExecutor(
-            kwargs={'inputs': inputs, 'pattern': pattern.strip(), 'output_dir': output_dir},
-            name=str(data.get('name') or 'ForEach'),
-            base_dir=output_dir,
+            kwargs={'inputs': inputs},
+            name='optional_file',
+            track_progress=False,
         )
 
     if node_type == 'foreach':
@@ -309,7 +302,7 @@ def prepare_node(
                 'inputs': inputs,
                 'workflow': child.model_dump(mode='json'),
                 'item_port_id': data['item_port_id'],
-                'subfolder_prefix': data['subfolder_prefix'],
+                'pattern': str(data['pattern']).strip(),
                 'output_dir': output_dir,
             },
             name=str(data.get('name') or 'ForEach'),
@@ -335,6 +328,7 @@ def prepare_node(
         return PreparedExecutor(
             kwargs={'inputs': inputs, 'prompt': data.get('prompt', ''), 'output_dir': output_dir},
             name='summary',
+            track_progress=False,
             base_dir=output_dir,
         )
 
@@ -364,7 +358,7 @@ _EXECUTORS: dict[str, Callable[..., ToolOutput]] = {
     'select_file_in_folder': select_file,
     'read_file_content': read_file_content,
     'join_path': join_path,
-    'collect_file_collection': collect_file_collection,
+    'optional_file': optional_file,
     'rename_file': rename_file,
     'compress': compress,
     'decompress': decompress,

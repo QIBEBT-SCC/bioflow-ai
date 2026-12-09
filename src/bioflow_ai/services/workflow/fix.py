@@ -1,11 +1,11 @@
 """Prepare the current template and optional diagnosis for a workflow-fixer run."""
 
-import json
 import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+import orjson
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -137,7 +137,7 @@ def format_fixer_node_reference(attached_node: dict[str, Any], node_id_mapping: 
         mapped_root = node_id_mapping.get(subgraph_path[0])
         if mapped_root is not None and mapped_root != subgraph_path[0]:
             payload['panel_subgraph_path'] = [mapped_root, *subgraph_path[1:]]
-    reference = json.dumps(payload, ensure_ascii=False)
+    reference = orjson.dumps(payload).decode()
     return (
         f'<current_node_reference>\n{reference}\n</current_node_reference>\n'
         'Use panel_node_id or panel_subgraph_path (when provided) to locate the attached node on the current editing panel.'

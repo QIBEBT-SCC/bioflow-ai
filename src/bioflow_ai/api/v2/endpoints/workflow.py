@@ -1,12 +1,12 @@
 """Version 2 workflow execution, status, output, and monitoring endpoints."""
 
 import asyncio
-import json
 import uuid
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
+import orjson
 from anyio import Path as AsyncPath
 from fastapi import APIRouter, HTTPException, Query
 from fastapi import Path as PathParam
@@ -273,13 +273,21 @@ def list_project_runs(
     project_id: int,
     session: SessionDep,
     current_user: MemberDep,
+    workflow_uid: uuid.UUID | None = None,
     offset: int = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PaginatedWorkflowRuns:
     """List current workflow generations for one owned project."""
     _owned_project(session, project_id, current_user)
     owner_id = _owner_filter(current_user)
-    return runs.list_runs(session, owner_id=owner_id, project_id=project_id, offset=offset, limit=limit)
+    return runs.list_runs(
+        session,
+        owner_id=owner_id,
+        project_id=project_id,
+        workflow_uid=workflow_uid,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @project_router.get('/{project_id}/runs/stats')
@@ -805,7 +813,7 @@ async def get_node_monitor(
     """Read transient resource samples; Redis is not used for DAG correctness."""
     _owned_node(session, uid, current_user)
     raw_list = await monitor_redis_client.lrange(f'node-monitor-{uid}', 0, -1)
-    records = [MonitorPublic.model_validate(json.loads(record)) for record in raw_list]
+    records = [MonitorPublic.model_validate(orjson.loads(record)) for record in raw_list]
     if len(records) > max_points:
         records = records[:: max(1, len(records) // max_points)]
     return records
@@ -843,7 +851,7 @@ async def _stream_node_log(
                 offset = log_file.tell()
         if content:
             idle_ticks = 0
-            yield f'data: {json.dumps({"content": content})}\n\n'
+            yield f'data: {orjson.dumps({"content": content}).decode()}\n\n'
         elif node.status not in TERMINAL_NODE_STATUSES:
             idle_ticks += 1
             if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:

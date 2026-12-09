@@ -44,7 +44,7 @@ from bioflow_ai.models.tools import ToolDefine, ToolHelpDoc
 from bioflow_ai.schemas.tool_config import ImageConfig
 from bioflow_ai.schemas.tools import ToolNodePublic
 from bioflow_ai.services.tools.index import index_tools
-from bioflow_ai.utils.formatters import handle_formatter, search_nodes_formatter
+from bioflow_ai.utils.formatters import search_nodes_formatter
 from bioflow_ai.utils.llm.artifacts import latest_tool_artifact, parent_handoff_request
 from bioflow_ai.utils.uid_mapper import BidirectionalMapper
 
@@ -231,23 +231,7 @@ class CreateToolAgent:
 
                 mapper = BidirectionalMapper(datas=[TempIDClass(uid=tool_data.uid)])
                 tool_node = ToolNodePublic.model_validate(tool_data)
-                tool_info = (
-                    f'<tool>\n'
-                    f'  <name>{tool_node.name}</name>\n'
-                    f'  <description>{tool_node.description}</description>\n'
-                    f'  <input_handles>\n'
-                    f'{handle_formatter(tool_node.input_handles, 4)}\n'
-                    f'  </input_handles>\n'
-                    f'  <output_handles>\n'
-                    f'{handle_formatter(tool_node.output_handles, 4)}\n'
-                    f'  </output_handles>\n'
-                    f'  <data>\n'
-                    f'    <tool_id>{mapper.get_index_by_uid(str(tool_data.uid))}</tool_id>\n'
-                    f'    <args>{tool_node.modifiable_static_params}</args>\n'
-                    f'  </data>\n'
-                    f'  <command>{tool_node.complete_command}</command>\n'
-                    f'</tool>'
-                )
+                tool_info = search_nodes_formatter([tool_node], mapper)
             return Command[Literal['get_report', '__end__']](
                 goto=cast('Literal["__end__"]', END),
                 update={

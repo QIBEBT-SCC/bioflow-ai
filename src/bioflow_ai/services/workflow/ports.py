@@ -1,13 +1,54 @@
 """Pure dynamic-port and editing-boundary checks."""
 
-from bioflow_ai.schemas.react_flow import WorkflowDefinition
+from collections.abc import Sequence
+
+from bioflow_ai.schemas.react_flow import InterfaceOutput, WorkflowDefinition
 from bioflow_ai.schemas.tools import Handle
 from bioflow_ai.schemas.workflow_build import BuildEdge, BuildNode
+from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 
-def effective_nodes(nodes: list[BuildNode], edges: list[BuildEdge]) -> list[BuildNode]:
-    """Project output handles after a collection connects to a subgraph."""
-    by_id = {node.id: node for node in nodes}
+def output_folder_segment(port: InterfaceOutput) -> str:
+    """Return the sanitized directory segment for one subgraph output port."""
+    return to_safe_path_segment(port.name, fallback=to_safe_path_segment(port.id, fallback='output'))
+
+
+def assign_output_folders(outputs: Sequence[InterfaceOutput]) -> dict[str, str]:
+    """Map each subgraph output port ID to a unique, sanitized directory name."""
+    used: set[str] = set()
+    folders: dict[str, str] = {}
+    for port in outputs:
+        base = output_folder_segment(port)
+        candidate = base
+        if candidate in used:
+            port_tag = to_safe_path_segment(port.id, fallback='output')
+            candidate = f'{base}_{port_tag}'
+        suffix = 1
+        while candidate in used:
+            candidate = f'{base}_{suffix}'
+            suffix += 1
+        used.add(candidate)
+        folders[port.id] = candidate
+    return folders
+
+
+def batch_output_handles(outputs: Sequence[InterfaceOutput]) -> list[Handle]:
+    """Project subgraph output ports onto per-item batch folder handles."""
+    return [
+        Handle(
+            name=port.id,
+            description=(
+                f'Batch directory for {port.name} containing one subfolder per item (<item_name>/<file_or_contents>).'
+                + (f' {port.description}' if port.description else '')
+            ),
+        )
+        for port in outputs
+    ]
+
+
+def effective_nodes(nodes: list[BuildNode], edges: list[BuildEdge] | None = None) -> list[BuildNode]:
+    """Project output handles for subgraph nodes (batch vs ordinary)."""
+    del edges
     result: list[BuildNode] = []
     for node in nodes:
         if node.type != 'subgraph':
@@ -17,25 +58,10 @@ def effective_nodes(nodes: list[BuildNode], edges: list[BuildEdge]) -> list[Buil
         if child.interface is None:
             message = f'Subgraph {node.id} has no interface'
             raise ValueError(message)
-        batch_edges = [
-            edge
-            for edge in edges
-            if edge.target_node == node.id
-            and (source := by_id.get(edge.source_node)) is not None
-            and source.type == 'collect_file_collection'
-            and edge.source_handle == 'collection'
-        ]
-        if len(batch_edges) > 1:
-            message = f'Subgraph {node.id} has more than one ForEach input'
-            raise ValueError(message)
+        is_batch = bool(node.data.get('foreach'))
         output_handles = (
-            [
-                Handle(
-                    name='results_folder',
-                    description='Folder with manifest.json v1; each item.outputs[child output port ID] is a relative export path',
-                )
-            ]
-            if batch_edges
+            batch_output_handles(child.interface.outputs)
+            if is_batch
             else [Handle(name=port.id, description=port.description) for port in child.interface.outputs]
         )
         result.append(node.model_copy(update={'output_handles': output_handles}, deep=True))

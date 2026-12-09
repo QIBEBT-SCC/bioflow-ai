@@ -12,17 +12,24 @@ The fact that an operation can be implemented in Python is not enough reason to 
 - a `text_file` resource when the content is already known while designing the workflow;
 - a Bash code node when standard Linux commands, `fd`, `rg`, `jq`, `yq`, or `mlr` express the transformation clearly;
 - a tool node for bioinformatics command-line software;
-- `downstream_summary` for statistical analysis, clustering, visualization, data mining, biological interpretation, or other systematic scientific analysis.
+- the dedicated downstream analysis subsystem (marking only the specific upstream outputs it directly reads via `sample_mark` / `project_mark`) for statistical analysis, clustering, visualization, data mining, biological interpretation, or other systematic scientific analysis.
 
 The strongest signal for a Python code node is that a later workflow node cannot run until this small transformation produces a file, while implementing it in Bash would be fragile or obscure.
+
+## Related Nodes
+
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `bind_param` | `utility_node_manager` (`add_processor`) | `parameter` | `file` | `file_with_param` |
+| `text_file` | `resource_node_manager` (`add`) | `file_name`, `content` | - | `file_path` |
 
 ## Inputs and Request
 
 Every upstream input must pass through its own `bind_param` processor node before connecting to the Python node:
 
-- Connect file or directory inputs to `input_files`.
-- Connect text value inputs (`value_string` or `read_file_content`, or a subgraph boundary input carrying text) to
-  `input_values`.
+- Connect each upstream source to `bind_param`'s `file` input handle, and connect `bind_param`'s `file_with_param` output handle to:
+  - `input_files` for file or directory inputs;
+  - `input_values` for text value inputs (`value_string`, `read_file_content`, or a subgraph boundary input carrying text).
 
 Give each binding a descriptive long option such as `--input-json`, `--metadata-table`, or `--organism`; option names
 must be unique across both `input_files` and `input_values`. Use `input_values` only for dynamic values such as sample
@@ -54,4 +61,4 @@ result that another node must consume, with `file_name` exactly matching the pla
    returned code, including its dependencies and output file names.
 6. Add `select_file_in_folder` nodes for files consumed later in the workflow.
 
-Avoid using this node for a terminal report or plot merely because the code is short. If the output represents the scientific conclusion rather than an intermediate artifact needed by the DAG, use `downstream_summary`.
+Avoid using this node for a terminal report or plot merely because the code is short. If the output represents the scientific conclusion rather than an intermediate artifact needed by the DAG, leave the analysis to the downstream analysis subsystem and mark only the specific upstream output(s) it needs to read.

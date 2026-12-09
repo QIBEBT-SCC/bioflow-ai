@@ -2,7 +2,6 @@
 
 import difflib
 import hashlib
-import json
 import tomllib
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -11,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Protocol, cast
 
+import orjson
 import tomli_w
 from langchain_core.messages import BaseMessage, HumanMessage
 from pydantic import BaseModel, ConfigDict
@@ -18,10 +18,8 @@ from pydantic import BaseModel, ConfigDict
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.llm.context import CodingContext
 from bioflow_ai.llm.middleware.frontend_progress import SKILL_TOOLS, patch_files
-from bioflow_ai.llm.workflow_builder.foreach_manifest import foreach_manifest_contract
 from bioflow_ai.schemas.code import CodeNodeType
 from bioflow_ai.schemas.code_agent import CodeAgentProposal
-from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.schemas.workflow_build import BuildEdge, BuildNode
 from bioflow_ai.services.code.workspace import SCRIPT_FILENAMES, initialize_code_workspace_async
 from bioflow_ai.tasks.code import normalize_python_dependencies
@@ -104,21 +102,6 @@ def build_code_inputs(
             'source_handle': source_handle.name,
             'description': source_handle.description,
         }
-        if (
-            input_kind == 'file'
-            and upstream_node.type == 'subgraph'
-            and source_handle.name == 'results_folder'
-            and any(
-                item.target_node == upstream_node.id
-                and item.source_handle == 'collection'
-                and (source := nodes_by_id.get(item.source_node)) is not None
-                and source.type == 'collect_file_collection'
-                for item in exist_edges
-            )
-        ):
-            code_input['format_contract'] = foreach_manifest_contract(
-                WorkflowDefinition.model_validate(upstream_node.data['workflow'])
-            )
         inputs.append(code_input)
 
     parameters = [item['parameter'] for item in inputs]
@@ -130,9 +113,7 @@ def build_code_inputs(
 
 def baseline_hash(node_type: CodeNodeType, source: str, dependencies: list[str]) -> str:
     """Fingerprint the exact source and dependency order reviewed by the editor."""
-    payload = (
-        node_type.value + '\0' + source + '\0' + json.dumps(dependencies, ensure_ascii=False, separators=(',', ':'))
-    )
+    payload = node_type.value + '\0' + source + '\0' + orjson.dumps(dependencies).decode()
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -219,7 +200,7 @@ async def run_coding_turn(
             repository_instructions = ''
             if node_type is CodeNodeType.R:
                 repository_instructions = (
-                    f'CRAN repository for this turn: {get_settings().code.CRAN_REPOSITORY}\n'
+                    f'CRAN repository for this turn: {get_settings().coding.CRAN_REPOSITORY}\n'
                     'If script.R needs additional CRAN packages, check availability and install missing packages '
                     'inside script.R. Use this repository explicitly as the repos argument to install.packages().\n\n'
                 )

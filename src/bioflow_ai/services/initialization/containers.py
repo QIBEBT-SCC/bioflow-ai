@@ -1,4 +1,3 @@
-import json
 import shutil
 import subprocess
 import time
@@ -6,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import yaml
+import orjson
 from pydantic import BaseModel, ConfigDict, Field
 
 from bioflow_ai.infrastructure import health_check
@@ -14,7 +13,7 @@ from bioflow_ai.services.initialization.common import run_command
 from bioflow_ai.services.initialization.ports import UpdatePort
 
 if TYPE_CHECKING:
-    from bioflow_ai.core.config import DockerConfig
+    from bioflow_ai.core.config import ContainerConfig
 
 from bioflow_ai.core.paths import DEPLOY_DIR
 
@@ -90,8 +89,8 @@ def inspect_docker_proxy() -> DockerProxyInfo | None:
     if result.returncode != 0 or not result.stdout.strip():
         return None
     try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
+        payload = orjson.loads(result.stdout)
+    except orjson.JSONDecodeError:
         return None
     if not isinstance(payload, dict):
         return None
@@ -113,9 +112,9 @@ def compose_template_file(runtime: str) -> Path:
     return COMPOSE_TEMPLATE_ROOT / runtime / 'docker-compose.yml'
 
 
-def check_compose_command(docker: 'DockerConfig') -> ComposeCommandResult:
+def check_compose_command(container: 'ContainerConfig') -> ComposeCommandResult:
     """Detect the selected container runtime and a usable compose command."""
-    runtime = docker.CONTAINER
+    runtime = container.ENGINE
     if shutil.which(runtime) is None:
         return ComposeCommandResult(
             command=None, error=f'The {runtime} command was not found. Install {runtime} first.'
@@ -144,6 +143,15 @@ def check_compose_command(docker: 'DockerConfig') -> ComposeCommandResult:
     )
 
 
+def _replace_exact_once(content: str, target: str, replacement: str, *, description: str) -> str:
+    """Replace one exact template snippet, failing if it is missing or ambiguous."""
+    matches = content.count(target)
+    if matches != 1:
+        msg = f'Expected exactly one {description} entry ({target!r}), found {matches}.'
+        raise ValueError(msg)
+    return content.replace(target, replacement, 1)
+
+
 def load_compose_file(
     api_port: int,
     update_port: UpdatePort | None,
@@ -156,37 +164,40 @@ def load_compose_file(
             error=f'Compose template {template_file} was not found; project containers cannot be started.',
         )
 
-    compose_object = yaml.safe_load(template_file.read_text(encoding='utf-8'))
+    content = template_file.read_text(encoding='utf-8')
     updated_port: list[str] = []
 
     try:
-        services = compose_object['services']
-        services['web-ui']['environment']['BACKEND_API_URL'] = f'http://host.docker.internal:{api_port}/api/v1'
+        content = _replace_exact_once(
+            content,
+            'BACKEND_API_URL: http://host.docker.internal:8000/api/v1',
+            f'BACKEND_API_URL: http://host.docker.internal:{api_port}/api/v1',
+            description='web-ui BACKEND_API_URL',
+        )
         if update_port:
             if update_port.api:
                 updated_port.append(f'web-ui BACKEND_API_URL port: {api_port}')
-            if postgres_port := update_port.postgres:
-                services['postgres-db']['ports'][0] = f'{postgres_port}:5432'
-                updated_port.append(f'PostgreSQL host port: {postgres_port}')
-            if redis_port := update_port.redis:
-                services['redis-db']['ports'][0] = f'{redis_port}:6379'
-                updated_port.append(f'Redis host port: {redis_port}')
-            if rabbitmq_port := update_port.rabbitmq:
-                services['rabbitmq-db']['ports'][0] = f'{rabbitmq_port}:5672'
-                updated_port.append(f'RabbitMQ host port: {rabbitmq_port}')
-            if rustfs_port := update_port.rustfs:
-                services['rustfs']['ports'][0] = f'{rustfs_port}:9000'
-                updated_port.append(f'RustFS/S3 host port: {rustfs_port}')
-            if milvus_port := update_port.milvus:
-                services['standalone']['ports'][0] = f'{milvus_port}:19530'
-                updated_port.append(f'Milvus host port: {milvus_port}')
-            if web_ui_port := update_port.web_ui:
-                services['web-ui']['ports'][0] = f'{web_ui_port}:3000'
-                updated_port.append(f'Web UI host port: {web_ui_port}')
-    except (KeyError, IndexError, TypeError) as exc:
+            port_mappings = (
+                (update_port.postgres, 5432, 'PostgreSQL host port'),
+                (update_port.redis, 6379, 'Redis host port'),
+                (update_port.rabbitmq, 5672, 'RabbitMQ host port'),
+                (update_port.rustfs, 9000, 'RustFS/S3 host port'),
+                (update_port.milvus, 19530, 'Milvus host port'),
+                (update_port.web_ui, 3000, 'Web UI host port'),
+            )
+            for host_port, container_port, label in port_mappings:
+                if host_port is None:
+                    continue
+                content = _replace_exact_once(
+                    content,
+                    f'- "{container_port}:{container_port}"',
+                    f'- "{host_port}:{container_port}"',
+                    description=label,
+                )
+                updated_port.append(f'{label}: {host_port}')
+    except ValueError as exc:
         return ComposeFileResult(success=False, error=f'The Compose template has an invalid structure: {exc}')
 
-    content = yaml.safe_dump(compose_object, allow_unicode=True, sort_keys=False)
     COMPOSE_FILE.write_text(content, encoding='utf-8')
 
     return ComposeFileResult(success=True, written=True, updated_port=updated_port)
@@ -215,7 +226,7 @@ def check_exist_container(compose_command: list[str], runtime: str) -> RunningSe
 
     try:
         records = _parse_compose_ps_json(result.stdout)
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+    except (TypeError, ValueError) as exc:
         return RunningServicesResult(success=False, services=[], error=f'Unable to parse Compose service status: {exc}')
 
     services = sorted(
@@ -235,9 +246,9 @@ def _parse_compose_ps_json(output: str) -> list[dict[str, object]]:
         return []
 
     try:
-        parsed = json.loads(content)
-    except json.JSONDecodeError:
-        parsed = [json.loads(line) for line in content.splitlines() if line.strip()]
+        parsed = orjson.loads(content)
+    except orjson.JSONDecodeError:
+        parsed = [orjson.loads(line) for line in content.splitlines() if line.strip()]
 
     if isinstance(parsed, dict):
         parsed = [parsed]
@@ -277,7 +288,7 @@ def check_unready_volume_initializers(compose_command: list[str], runtime: str) 
 
     try:
         records = _parse_compose_ps_json(result.stdout)
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except (TypeError, ValueError):
         return sorted(VOLUME_INIT_SERVICES)
 
     completed = set()

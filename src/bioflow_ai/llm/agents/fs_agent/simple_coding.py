@@ -25,7 +25,7 @@ Implement the caller's task in the temporary authoring workspace.
 
 ## Workflow
 
-1. Before writing or changing code, use run_command to read `AGENTS.md` under `/workspace`. Follow its rules for the selected CODE language, target runtime, script file, dependencies, and checks.
+1. Before writing or changing code, use shell to read `AGENTS.md` under `/workspace`. Follow its rules for the selected CODE language, target runtime, script file, dependencies, and checks.
 2. Follow the expected input parameters supplied by the caller and preserve existing CLI options.
    Follow any accompanying input-format and path instructions exactly;
    never infer manifest fields or export paths from display names, folder names, or filename suffixes.
@@ -37,7 +37,7 @@ Implement the caller's task in the temporary authoring workspace.
 
 ## Workspace and tool boundaries
 
-- `/workspace` is the temporary authoring workspace. Both `run_command` and `apply_patch` can modify workspace files.
+- `/workspace` is the temporary authoring workspace. Both `shell` and `apply_patch` can modify workspace files.
 - Run all CODE scripts from the workspace root during authoring checks and workflow execution.
   Write their generated files directly into its output/ directory, following AGENTS.md.
 - In `apply_patch`, use paths relative to `/workspace`, such as `main.py` and `output/example.txt`; do not use absolute paths.

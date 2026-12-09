@@ -22,23 +22,13 @@ Tool C workdir ┘
 
 The `collect_mount_dirs` processor creates a mount-list manifest. During tool execution, the system expands that manifest into multiple container mounts under one logical input directory.
 
-## Processor Node
+## Related Nodes
 
-Use `utility_node_manager` to add the processor node named `collect_mount_dirs`.
+| Node | Manager Action | Args | Input Handles | Output Handles |
+|---|---|---|---|---|
+| `collect_mount_dirs` | `utility_node_manager` (`add_processor`) | - | `dirs` | `mount_dir_list` |
 
-Input handle:
-
-- `dirs`: connect one or more upstream tool `workdir` outputs to this handle
-
-Output handle:
-
-- `mount_dir_list`: connect this output to the downstream aggregation tool's directory input
-
-Arguments:
-
-- No arguments are required.
-
-When adding this processor, pass an empty arguments object.
+Connect one or more upstream tool `workdir` outputs to `dirs` and pass `{}` for `arguments`.
 
 ## Downstream Tool Definition
 
@@ -81,7 +71,7 @@ Common examples:
 
 This processor collects directories already present in the same workflow run. For a genuine project-level aggregation
 over outputs registered by separate sample runs, use the `sample_mark_collection` resource instead and connect its
-`mount_collection` output directly to the aggregation tool.
+`folder_path` output directly to the aggregation tool or CODE node.
 
 ## Important Notes
 

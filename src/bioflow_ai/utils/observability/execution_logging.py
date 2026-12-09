@@ -1,12 +1,12 @@
 """Readable execution records shared by graph, CODE and terminal callers."""
 
 import asyncio
-import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pprint import pformat
 from typing import Any
 
+import orjson
 from loguru import logger
 
 from bioflow_ai.utils.observability.stream_display import redact_image_payloads, select_stream_display
@@ -35,7 +35,11 @@ def _field(value: Any, name: str, default: Any = None) -> Any:
 def _preview(value: Any, limit: int = LOG_CONTENT_LIMIT) -> str:
     value = redact_image_payloads(value)
     try:
-        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+        text = (
+            value
+            if isinstance(value, str)
+            else orjson.dumps(value, default=str, option=orjson.OPT_NON_STR_KEYS).decode()
+        )
     except (TypeError, ValueError):
         text = str(value)
     if len(text) <= limit:

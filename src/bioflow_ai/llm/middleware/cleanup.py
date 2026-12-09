@@ -16,7 +16,7 @@ class ClearContainerMiddleware(AgentMiddleware[AgentState[Any], Any]):
         container_id = state.get('container_id')
         if isinstance(container_id, str) and container_id:
             remove_container(container_id)
-            logger.debug(f'Remove {get_settings().docker.CONTAINER} containers')
+            logger.debug(f'Remove {get_settings().container.ENGINE} containers')
 
     async def aafter_agent(self, state: StateT, runtime: Runtime) -> dict[str, Any] | None:
         """Asynchronously remove any leftover container associated with the agent state."""

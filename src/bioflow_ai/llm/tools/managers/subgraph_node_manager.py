@@ -1,9 +1,9 @@
 """Find, delegate creation of, and insert saved subgraph snapshots."""
 
-import json
 import uuid
 from typing import Any, Literal
 
+import orjson
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -16,9 +16,9 @@ from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import ProjectContext
 from bioflow_ai.llm.states import BuildEdge, BuildNode, SubgraphBuildState, WorkflowDraft
 from bioflow_ai.llm.tools.managers.subgraph_interface_manager import NamedPort
-from bioflow_ai.llm.workflow_builder.foreach_manifest import foreach_manifest_contract
 from bioflow_ai.llm.workflow_builder.graphs import workflow_document
 from bioflow_ai.llm.workflow_builder.node_ids import allocate_node_id
+from bioflow_ai.schemas.react_flow import SubgraphForeachConfig
 from bioflow_ai.schemas.tools import Handle
 from bioflow_ai.schemas.user_config import UserRole
 from bioflow_ai.services.workflow import catalog as workflow_catalog
@@ -54,6 +54,13 @@ class CreateSubgraph(BaseModel):
 class AddSubgraph(BaseModel):
     uid: uuid.UUID
     input_edges: list[BuildEdge] = Field(default_factory=list)
+    foreach: SubgraphForeachConfig | None = Field(
+        default=None,
+        description=(
+            'Optional ForEach batch config (input_port_id + relative glob pattern) to run the subgraph '
+            'once per matching file in the upstream directory connected to input_port_id.'
+        ),
+    )
 
 
 VALID_OPERATES: dict[str, type[BaseModel] | None] = {
@@ -150,7 +157,7 @@ async def subgraph_node_manager(action: str, params: dict[str, Any], runtime: To
                         ]
                     }
                 )
-            return _add(validate_param.uid, validate_param.input_edges, runtime)
+            return _add(validate_param.uid, validate_param.input_edges, validate_param.foreach, runtime)
         case _:
             return Command(
                 update={
@@ -184,11 +191,12 @@ async def _search(query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
                 item,
                 images_by_wf.get(item.uid, ()),
                 heading=item.name,
+                heading_level='###',
                 include_ports=False,
             )
             for item in items
         ]
-    content = '\n\n'.join(sections) if sections else 'No subgraphs found.'
+    content = f'## Matching Subgraphs ({len(items)})\n\n' + '\n\n'.join(sections) if sections else 'No subgraphs found.'
     return Command(
         update={
             'messages': [
@@ -237,7 +245,7 @@ async def _create(
     initial: SubgraphBuildState = {
         'messages': [
             HumanMessage(
-                content=json.dumps(
+                content=orjson.dumps(
                     {
                         'name': name,
                         'description': description,
@@ -245,9 +253,8 @@ async def _create(
                         'purpose': purpose,
                         'expected_inputs': [port.model_dump() for port in inputs],
                         'expected_outputs': [port.model_dump() for port in outputs],
-                    },
-                    ensure_ascii=False,
-                )
+                    }
+                ).decode()
             )
         ],
         'active_workflow_id': 'subgraph',
@@ -292,7 +299,12 @@ async def _create(
     )
 
 
-def _add(uid: uuid.UUID, input_edges: list[BuildEdge], runtime: ToolRuntime[ProjectContext]) -> Command:
+def _add(
+    uid: uuid.UUID,
+    input_edges: list[BuildEdge],
+    foreach: SubgraphForeachConfig | None,
+    runtime: ToolRuntime[ProjectContext],
+) -> Command:
     with Session(engine) as session:
         item = workflow_catalog.get_accessible_subgraph(session, uid, runtime.context.user_id)
     if item is None:
@@ -323,6 +335,7 @@ def _add(uid: uuid.UUID, input_edges: list[BuildEdge], runtime: ToolRuntime[Proj
             'source_uid': str(item.uid),
             'execution_scope': item.execution_scope.name.lower(),
             'workflow': item.workflow.model_dump(mode='json'),
+            **({'foreach': foreach.model_dump(mode='json')} if foreach is not None else {}),
         },
     )
     for edge in candidate_edges:
@@ -344,8 +357,9 @@ def _add(uid: uuid.UUID, input_edges: list[BuildEdge], runtime: ToolRuntime[Proj
     ] or ['- None']
     lines = [
         '## Added Subgraph Node',
-        f'- node_id: {node_id}',
+        f'- id: `{node_id}`',
         f'- name: {item.name}',
+        *([f'- foreach: input `{foreach.input_port_id}`, pattern `{foreach.pattern}`'] if foreach is not None else []),
         '',
         '### Inputs',
         *format_interface_ports(inputs),
@@ -353,17 +367,6 @@ def _add(uid: uuid.UUID, input_edges: list[BuildEdge], runtime: ToolRuntime[Proj
         '### Outputs',
         *outputs,
     ]
-    if any(
-        edge.source_handle == 'collection'
-        and (source := next((candidate for candidate in existing_nodes if candidate.id == edge.source_node), None))
-        is not None
-        and source.type == 'collect_file_collection'
-        for edge in candidate_edges
-    ):
-        contract = foreach_manifest_contract(item.workflow)
-        lines.extend(
-            ['', '### Foreach Manifest Contract', '```json', json.dumps(contract, indent=2, ensure_ascii=False), '```']
-        )
     return _message(
         runtime,
         '\n'.join(lines),

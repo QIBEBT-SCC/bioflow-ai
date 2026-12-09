@@ -5,18 +5,51 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from bioflow_ai.models.user import User
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
-from bioflow_ai.schemas.workflow_run import NodeRunStatus
+from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, NodeRunStatus
+
+_NON_TIMELINE_NODE_TYPES = (
+    'resource_file',
+    'resource_frozen_path',
+    'resource_text_file',
+    'resource_sequence',
+    'resource_db',
+    'value_string',
+    'bind_param',
+    'project_mark',
+    'sample_mark',
+    'resource_sample_mark_collection',
+    'collect_mount_dirs',
+    'select_file_in_folder',
+    'read_file_content',
+    'join_path',
+    'optional_file',
+    'collect_file_collection',
+    'foreach',
+    'downstream_summary',
+)
 
 
-def get(session: Session, uid: uuid.UUID, *, lock: bool = False) -> NodeRun | None:
-    """Load a node with an optional row lock."""
-    return session.get(NodeRun, uid, with_for_update=True if lock else None)
+def get(session: Session, uid: uuid.UUID, *, lock: bool = False, skip_locked: bool = False) -> NodeRun | None:
+    """Load a node with an optional ``FOR NO KEY UPDATE`` row lock."""
+    if not lock:
+        return session.get(NodeRun, uid)
+    return session.scalar(
+        select(NodeRun)
+        .where(NodeRun.uid == uid)
+        .with_for_update(key_share=True, skip_locked=skip_locked)
+        .execution_options(populate_existing=True)
+    )
+
+
+def get_run_uid(session: Session, uid: uuid.UUID) -> uuid.UUID | None:
+    """Return the immutable owning ``run_uid`` without locking the node row."""
+    return session.scalar(select(NodeRun.run_uid).where(NodeRun.uid == uid))
 
 
 def insert(session: Session, node: NodeRun) -> None:
@@ -49,9 +82,11 @@ def list_for_runs(session: Session, run_uids: Sequence[uuid.UUID]) -> list[NodeR
 
 def get_all_by_uid(session: Session, uids: Collection[uuid.UUID], *, lock: bool = False) -> list[NodeRun]:
     """Load nodes in stable lock order."""
+    if not uids:
+        return []
     statement = select(NodeRun).where(NodeRun.uid.in_(uids)).order_by(NodeRun.uid)
     if lock:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update(key_share=True)
     return list(session.scalars(statement))
 
 
@@ -102,15 +137,28 @@ def get_page(
 def list_recent(
     session: Session, *, owner_id: int | None, since: datetime, limit: int
 ) -> list[tuple[NodeRun, WorkflowRun, str]]:
-    """Load task-center rows created at or after the supplied cutoff."""
+    """Load tracked node executions whose active interval overlaps the window starting at ``since``."""
     filters = _node_list_filters(owner_id=owner_id, project_id=None, status=None)
-    filters.append(NodeRun.create_time >= since)
+    filters.append(NodeRun.track_progress.is_(True))
+    filters.append(NodeRun.node_type.notin_(_NON_TIMELINE_NODE_TYPES))
+    filters.append(NodeRun.status != NodeRunStatus.BLOCKED)
+    filters.append(
+        or_(
+            NodeRun.end_time >= since,
+            and_(NodeRun.end_time.is_(None), NodeRun.status.in_(ACTIVE_NODE_STATUSES)),
+            func.coalesce(NodeRun.start_time, NodeRun.create_time) >= since,
+        )
+    )
     statement = (
         select(NodeRun, WorkflowRun, User.username)
         .join(WorkflowRun, WorkflowRun.uid == NodeRun.run_uid)
         .join(User, User.id == WorkflowRun.owner_id)
         .where(*filters)
-        .order_by(NodeRun.create_time.desc(), NodeRun.uid.desc())
+        .order_by(
+            NodeRun.end_time.is_(None).desc(),
+            func.coalesce(NodeRun.end_time, NodeRun.start_time, NodeRun.create_time).desc(),
+            NodeRun.uid.desc(),
+        )
         .limit(limit)
     )
     return [tuple(row) for row in session.execute(statement)]
@@ -165,7 +213,7 @@ def lock_ready_uids(session: Session, limit: int) -> list[uuid.UUID]:
             .where(NodeRun.status == NodeRunStatus.READY, NodeRun.node_type != 'foreach')
             .order_by(NodeRun.create_time, NodeRun.uid)
             .limit(limit)
-            .with_for_update(skip_locked=True)
+            .with_for_update(key_share=True, skip_locked=True)
         )
     )
 

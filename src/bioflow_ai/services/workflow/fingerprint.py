@@ -1,7 +1,7 @@
 """Merkle DAG fingerprinting, artifact validation, and pass-through taint pruning for incremental workflow reruns."""
 
+import contextlib
 import hashlib
-import json
 import re
 import uuid
 from collections import defaultdict
@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import orjson
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,10 +24,15 @@ from bioflow_ai.schemas.react_flow import Edge, Node, WorkflowDefinition
 from bioflow_ai.schemas.tool_config import ToolType
 from bioflow_ai.schemas.tools import WorkflowToolDefinition
 from bioflow_ai.schemas.workflow_run import NodeRunStatus
+from bioflow_ai.services.resource.collections import (
+    collection_has_entries,
+    sample_collection_dir,
+    sample_collection_entry_dir,
+)
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
-from bioflow_ai.services.workflow.collection import read_collection
 from bioflow_ai.services.workflow.execution_context import resolve_path
 from bioflow_ai.services.workflow.output_validation import all_output_paths_exist, output_path_exists
+from bioflow_ai.services.workflow.ports import assign_output_folders
 from bioflow_ai.services.workflow.subgraphs import definition_id, flatten_workflow
 from bioflow_ai.services.workflow.validation._topology import order_nodes
 from bioflow_ai.services.workflow.validation.passthrough import PATH_INPUTS
@@ -44,7 +50,7 @@ def parse_dir_index(dir_name: str) -> int | None:
 
 
 def _canonical_hash(payload: dict[str, Any]) -> str:
-    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    encoded = orjson.dumps(payload, option=orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS)
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -93,6 +99,18 @@ def _path_stat_signature(path: Path) -> dict[str, Any]:
         'size': st.st_size,
         'mtime_ns': st.st_mtime_ns,
     }
+
+
+def _collection_dir_signature(collection_dir: Path) -> list[dict[str, Any]]:
+    if not collection_dir.is_dir():
+        return []
+    return [
+        {
+            'rel': path.relative_to(collection_dir).as_posix(),
+            'stat': _path_stat_signature(path),
+        }
+        for path in sorted(collection_dir.rglob('*'))
+    ]
 
 
 def _resolve_resource_signature(
@@ -215,11 +233,12 @@ def _compute_foreach_subgraph_fingerprint(
         sample_uid=sample_uid,
         sample_name=sample_name,
     )
-    outputs: list[tuple[str, str, str]] = []
+    port_folders = assign_output_folders(child.interface.outputs)
+    outputs: list[tuple[str, str, str, str]] = []
     for port in child.interface.outputs:
         source_id, handle = _output_source(child, port.source.node_id, port.source.handle)
-        outputs.append((port.id, inner_fps.get(source_id, ''), handle))
-    return {'has_interface': True, 'outputs': sorted(outputs)}
+        outputs.append((port.id, port_folders[port.id], inner_fps.get(source_id, ''), handle))
+    return {'has_interface': True, 'layout_version': 2, 'outputs': sorted(outputs)}
 
 
 def _node_self_config(
@@ -315,10 +334,13 @@ def _node_self_config(
         }
 
     if node_type == 'resource_sample_mark_collection':
-        mark_names = list(dict.fromkeys(str(name).strip() for name in data.get('mark_names', [])))
+        mark_name = str(data.get('mark_name', '')).strip()
         entries: list[dict[str, Any]] = []
-        if project_id is not None and mark_names:
-            for sample_file, item_sample_name in sample_crud.get_dynamic_files_by_tags(session, project_id, mark_names):
+        collection_files: list[dict[str, Any]] = []
+        if project_id is not None and mark_name:
+            for sample_file, item_sample_name in sample_crud.get_dynamic_files_by_tags(
+                session, project_id, [mark_name]
+            ):
                 entries.append(
                     {
                         'sample_uid': str(sample_file.sample_uid),
@@ -331,7 +353,14 @@ def _node_self_config(
                         'stat': _path_stat_signature(Path(sample_file.file_path)),
                     }
                 )
-        return {'project_id': project_id, 'mark_names': mark_names, 'entries': entries}
+            with contextlib.suppress(ValueError):
+                collection_files = _collection_dir_signature(sample_collection_dir(project_id, mark_name))
+        return {
+            'project_id': project_id,
+            'mark_name': mark_name,
+            'entries': entries,
+            'files': collection_files,
+        }
 
     if node_type in {'select_file_in_folder', 'read_file_content'}:
         return {'file_name': str(data.get('file_name', ''))}
@@ -339,14 +368,11 @@ def _node_self_config(
     if node_type == 'join_path':
         return {'relative_path': str(data.get('relative_path', ''))}
 
-    if node_type == 'collect_file_collection':
-        return {'pattern': str(data.get('pattern', '')).strip()}
-
     if node_type == 'foreach':
         child = WorkflowDefinition.model_validate(data['workflow'])
         return {
             'item_port_id': str(data.get('item_port_id', '')),
-            'subfolder_prefix': str(data.get('subfolder_prefix', '')),
+            'pattern': str(data.get('pattern', '')).strip(),
             'subgraph': _compute_foreach_subgraph_fingerprint(
                 session,
                 child,
@@ -379,7 +405,7 @@ def _node_self_config(
     if node_type == 'downstream_summary':
         return {'prompt': str(data.get('prompt', ''))}
 
-    if node_type in {'collect_mount_dirs', 'decompress'}:
+    if node_type in {'collect_mount_dirs', 'decompress', 'optional_file'}:
         return {}
 
     return {'data': {key: value for key, value in data.items() if key not in {'run_data', 'preview_data'}}}
@@ -527,7 +553,7 @@ def _verify_manifest_sources(manifest_path: Path) -> bool:
     if not manifest_path.is_file():
         return False
     try:
-        payload = json.loads(manifest_path.read_text(encoding='utf-8'))
+        payload = orjson.loads(manifest_path.read_bytes())
     except (OSError, ValueError):
         return False
     entries = payload.get('entries')
@@ -598,25 +624,24 @@ def node_artifacts_intact(
         return _verify_manifest_sources(Path(raw.removeprefix('mountlist:')))
 
     if node_type == 'resource_sample_mark_collection':
-        raw = result.get('collection_manifest')
-        return raw is not None and _verify_manifest_sources(Path(str(raw)))
-
-    if node_type == 'collect_file_collection':
-        raw = result.get('collection')
-        if raw is None or not Path(str(raw)).is_file():
-            return False
-        try:
-            items = read_collection(str(raw))
-        except (OSError, ValueError, KeyError):
-            return False
-        return bool(items) and all(Path(item['path']).exists() for item in items)
+        raw = result.get('folder_path')
+        return raw is not None and collection_has_entries(Path(str(raw)))
 
     if node_type == 'foreach':
-        results_folder = result.get('results_folder')
-        if results_folder is None:
+        raw_workflow = (old_node.prepared_data or {}).get('kwargs', {}).get('workflow')
+        if raw_workflow is None:
             return False
-        folder = Path(str(results_folder))
-        return folder.is_dir() and (folder / 'manifest.json').is_file()
+        child = WorkflowDefinition.model_validate(raw_workflow)
+        if child.interface is None or not child.interface.outputs:
+            return False
+        for port in child.interface.outputs:
+            raw_folder = result.get(port.id)
+            if raw_folder is None:
+                return False
+            folder = Path(str(raw_folder))
+            if not folder.is_dir() or not any(entry.is_dir() for entry in folder.iterdir()):
+                return False
+        return True
 
     if node_type == 'downstream_summary':
         if not old_node.base_dir:
@@ -626,12 +651,20 @@ def node_artifacts_intact(
             return False
         return all(entry.exists() for entry in summary_dir.iterdir())
 
+    if node_type == 'optional_file':
+        file_path = result.get('file_path')
+        return True if file_path is None else output_path_exists(file_path)
+
     if node_type == 'project_mark':
-        marked = result.get('file_path')
-        if marked is None or not output_path_exists(marked) or run.project_id is None:
+        if run.project_id is None:
             return False
         keyword = str(kwargs.get('mark_name', '')).strip()
         mapping = project_file_mapping_crud.get_by_keyword(session, run.project_id, keyword)
+        marked = result.get('file_path')
+        if marked is None:
+            return mapping is None or mapping.producer_run_uid != run.uid
+        if not output_path_exists(marked):
+            return False
         return (
             mapping is not None
             and mapping.is_dynamic
@@ -642,19 +675,36 @@ def node_artifacts_intact(
         )
 
     if node_type == 'sample_mark':
-        marked = result.get('file_path')
-        if marked is None or not output_path_exists(marked) or run.sample_uid is None:
+        if run.sample_uid is None or run.project_id is None:
             return False
         tag = str(kwargs.get('mark_name', '')).strip()
+        sample = sample_crud.get(session, run.sample_uid)
         sample_file = sample_crud.get_file_by_tag(session, run.sample_uid, tag)
-        return (
-            sample_file is not None
+        marked = result.get('file_path')
+        if marked is None:
+            return sample is not None and (sample_file is None or sample_file.producer_run_uid != run.uid)
+        if not output_path_exists(marked):
+            return False
+        if not (
+            sample is not None
+            and sample_file is not None
             and sample_file.is_dynamic
             and sample_file.producer_workflow_uid == run.workflow_uid
             and sample_file.producer_run_uid == run.uid
             and sample_file.file_path == str(Path(str(marked)).absolute())
             and sample_file.description == str(kwargs.get('description', ''))
-        )
+        ):
+            return False
+        try:
+            entry_dir = sample_collection_entry_dir(
+                run.project_id,
+                tag,
+                sample.sample_name,
+                sample_uid=sample.uid,
+            )
+        except ValueError:
+            return False
+        return entry_dir.is_dir() and any(entry_dir.iterdir())
 
     return bool(result) and all(output_path_exists(value) for value in result.values())
 

@@ -10,6 +10,7 @@ from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.schemas.tool_config import FileMount, ToolType
 from bioflow_ai.schemas.tools import WorkflowToolDefinition
 from bioflow_ai.schemas.workflow_config import ToolOutput
+from bioflow_ai.services.workflow.validation._rules import MARK_NODE_TYPES
 from bioflow_ai.services.workflow.validation.types import Diagnostic
 
 if TYPE_CHECKING:
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from bioflow_ai.services.tools.execution import ResolvedToolInput
 
 PATH_INPUTS = {'select_file_in_folder': 'folder_path', 'join_path': 'base_path'}
-COLLECTIONS = {'collect_mount_dirs', 'collect_file_collection', 'foreach'}
+COLLECTIONS = {'collect_mount_dirs', 'foreach'}
 
 
 def _normalized_data_path(target: str) -> bool:
@@ -71,6 +72,11 @@ def validate_file_mounts(files: list[FileMount], tool_type: ToolType) -> None:
 
 def _external_source(node_type: str) -> bool:
     return (node_type.startswith('resource_') and node_type != 'resource_text_file') or node_type == 'value_string'
+
+
+def requires_isolated_copy(node_type: str) -> bool:
+    """Return whether ``node_type`` outputs must be fully copied instead of hardlinked."""
+    return _external_source(node_type) or node_type in MARK_NODE_TYPES
 
 
 def _requires_copy_for_passthrough(

@@ -103,6 +103,21 @@ class AgentRunTarget(Base):
     )
 
 
+class AgentRunDownstreamTarget(Base):
+    """The downstream workflow targeted by an interactive downstream-builder agent run."""
+
+    __tablename__ = 'agent_run_downstream_targets'
+
+    agent_run_uid: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(AgentRun.uid, ondelete='CASCADE'),
+        primary_key=True,
+    )
+    downstream_workflow_uid: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey('downstream_workflows.uid', ondelete='CASCADE'),
+        index=True,
+    )
+
+
 class AgentMessage(Base):
     """A durable domain message independent of any frontend SDK."""
 

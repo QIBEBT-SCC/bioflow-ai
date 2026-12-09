@@ -1,9 +1,9 @@
-import json
 import shutil
 import uuid
 from glob import has_magic
 from pathlib import Path
 
+import orjson
 from loguru import logger
 from sqlalchemy.orm import Session
 
@@ -15,8 +15,19 @@ from bioflow_ai.schemas.workflow_config import ToolOutput
 from bioflow_ai.schemas.workflow_nodes import MARK_NAME_MAX_LENGTH, MARK_NAME_PATTERN
 from bioflow_ai.services.projects import file_mapping as project_file_mapping_service
 from bioflow_ai.services.resource import sample as sample_service
-from bioflow_ai.services.workflow.execution_context import get_node_output, get_prefix
+from bioflow_ai.services.resource.collections import (
+    collection_has_entries,
+    sample_collection_dir,
+    sync_sample_collection_entry,
+)
+from bioflow_ai.services.workflow.execution_context import (
+    get_node_output,
+    get_optional_node_output,
+    get_prefix,
+    input_requires_isolated_copy,
+)
 from bioflow_ai.services.workflow.output_validation import output_path_exists
+from bioflow_ai.utils.file.operations import copy_or_link_to_folder
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 TEXT_FILE_CONTENT_MAX_BYTES = 5 * 1024 * 1024
@@ -177,27 +188,45 @@ def rename_file(
     return ToolOutput(result={'renamed_file': renamed_file}, sample_name=sample_name)
 
 
+def optional_file(
+    *,
+    inputs: dict[str, TaskInput | list[TaskInput]],
+) -> ToolOutput:
+    """Pass an optional Tool output through when present, or omit it when absent."""
+    input_file = inputs.get('file')
+    if input_file is None or isinstance(input_file, list):
+        msg = 'optional_file requires exactly one file input'
+        raise ValueError(msg)
+
+    file_path, sample_name = get_node_output(input_file.source_uid, input_file.source_k, allow_missing=True)
+    if not output_path_exists(file_path):
+        logger.info(f'Optional output {input_file.source_k!r} not found at {file_path}; ignoring.')
+        return ToolOutput(result={}, sample_name=sample_name)
+    return ToolOutput(result={'file_path': file_path}, sample_name=sample_name)
+
+
 def collect_files(
     *,
     inputs: dict[str, TaskInput | list[TaskInput]],
     output_dir: str,
 ) -> ToolOutput:
-    """Copy upstream files into one output folder."""
+    """Copy or hardlink upstream files and directories into one output folder."""
     input_files = inputs.get('files', [])
     kwargs = input_files if isinstance(input_files, list) else [input_files]
 
-    output_folder = Path(output_dir)
+    output_folder = Path(output_dir).absolute()
     output_folder.mkdir(parents=True, exist_ok=True)
 
     for kwarg in kwargs:
-        origin_file = Path(get_node_output(kwarg.source_uid, kwarg.source_k)[0])
-        if origin_file.exists():
-            new_file = output_folder / origin_file.name
-            if new_file.exists() or new_file.is_symlink():
-                new_file.unlink()
-            shutil.copy2(origin_file, new_file)
+        origin_str, _ = get_optional_node_output(kwarg.source_uid, kwarg.source_k)
+        if origin_str is None:
+            continue
+        origin_path = Path(origin_str)
+        if origin_path.exists():
+            force_copy = input_requires_isolated_copy(kwarg.source_uid)
+            copy_or_link_to_folder(origin_path, output_folder, hardlink=not force_copy)
         else:
-            logger.warning(f'file {origin_file} did not exist!')
+            logger.warning(f'path {origin_path} did not exist!')
 
     return ToolOutput(result={'folder_path': output_folder})
 
@@ -230,7 +259,10 @@ def _register_mark(
         raise ValueError(msg)
 
     normalized_name = _normalize_mark_name(mark_name)
-    file_path, sample_name = get_node_output(input_file.source_uid, input_file.source_k)
+    file_path, sample_name = get_optional_node_output(input_file.source_uid, input_file.source_k)
+    if file_path is None:
+        logger.info(f'Skipping mark {normalized_name!r} because optional input was not produced.')
+        return ToolOutput(result={}, sample_name=sample_name)
     marked_path = Path(file_path).absolute()
     if not output_path_exists(marked_path):
         raise FileNotFoundError(marked_path)
@@ -246,6 +278,9 @@ def _register_mark(
             if run.sample_uid is None:
                 msg = 'sample_mark requires a sample-level workflow run.'
                 raise ValueError(msg)
+            sample = sample_crud.get(session, run.sample_uid)
+            if sample is None:
+                raise sample_service.SampleNotFoundError
             sample_service.upsert_dynamic_file(
                 session,
                 sample_uid=run.sample_uid,
@@ -254,6 +289,13 @@ def _register_mark(
                 tag=normalized_name,
                 file_path=str(marked_path),
                 description=description,
+            )
+            sync_sample_collection_entry(
+                run.project_id,
+                normalized_name,
+                sample.sample_name,
+                marked_path,
+                sample_uid=sample.uid,
             )
         else:
             if run.sample_uid is not None:
@@ -310,13 +352,9 @@ def collect_sample_marks(
     *,
     project_id: int | None,
     sample_uid: str | None,
-    mark_names: list[str],
-    output_dir: str,
+    mark_name: str,
 ) -> ToolOutput:
-    """Freeze the samples that currently have the requested marks into a manifest and virtual mount collection.
-
-    Samples without a requested mark, or whose marked output no longer exists, are skipped.
-    """
+    """Return the materialized project collection directory for one sample mark."""
     if project_id is None:
         msg = 'Sample mark collections require a project-level workflow run.'
         raise ValueError(msg)
@@ -324,76 +362,13 @@ def collect_sample_marks(
         msg = 'Sample mark collections cannot run inside a sample-level workflow.'
         raise ValueError(msg)
 
-    normalized_names = list(dict.fromkeys(_normalize_mark_name(name) for name in mark_names))
-    if not normalized_names:
-        msg = 'mark_names must contain at least one mark.'
-        raise ValueError(msg)
-
-    output_folder = Path(output_dir).absolute()
-    output_folder.mkdir(parents=True, exist_ok=True)
-    mount_root = output_folder / 'mount_root'
-    mount_root.mkdir(parents=True, exist_ok=True)
-
-    with Session(engine) as session:
-        sample_files = sample_crud.get_dynamic_files_by_tags(session, project_id, normalized_names)
-
-    entries = []
-    seen_targets: set[str] = set()
-    for sample_file, sample_name in sample_files:
-        source_path = Path(sample_file.file_path).absolute()
-        if not output_path_exists(source_path):
-            logger.warning(f'Skip sample mark {sample_name}:{sample_file.tag}; output is missing: {source_path}')
-            continue
-
-        sample_segment = to_safe_path_segment(sample_name, fallback=str(sample_file.sample_uid))
-        mark_segment = to_safe_path_segment(sample_file.tag, fallback='mark')
-        relative_path = f'{sample_segment}/{mark_segment}'
-        if source_path.is_file():
-            relative_path = f'{relative_path}/{to_safe_path_segment(source_path.name, fallback="file")}'
-        if relative_path in seen_targets:
-            msg = f'Duplicate collection target: {relative_path}'
-            raise ValueError(msg)
-        seen_targets.add(relative_path)
-
-        entries.append(
-            {
-                'mount_name': relative_path,
-                'source_path': str(source_path),
-                'source_uid': str(sample_file.uid),
-                'source_key': sample_file.tag,
-                'sample_uid': str(sample_file.sample_uid),
-                'sample_name': sample_name,
-                'mark_name': sample_file.tag,
-                'description': sample_file.description,
-                'workflow_uid': (
-                    str(sample_file.producer_workflow_uid) if sample_file.producer_workflow_uid is not None else None
-                ),
-                'run_uid': str(sample_file.producer_run_uid) if sample_file.producer_run_uid is not None else None,
-                'kind': 'directory' if source_path.is_dir() else 'file',
-            }
-        )
-
-    if not entries:
-        msg = f'No sample has an existing output for marks: {", ".join(normalized_names)}'
+    normalized_name = _normalize_mark_name(mark_name)
+    collection_dir = sample_collection_dir(project_id, normalized_name)
+    if not collection_has_entries(collection_dir):
+        msg = f'No sample has an existing output for mark: {normalized_name}'
         raise FileNotFoundError(msg)
 
-    manifest_path = output_folder / 'collection_manifest.json'
-    manifest = {
-        'version': 1,
-        'type': 'artifact_collection',
-        'project_id': project_id,
-        'mark_names': normalized_names,
-        'root_dir': str(mount_root),
-        'entries': entries,
-    }
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')
-
-    return ToolOutput(
-        result={
-            'mount_collection': f'mountlist:{manifest_path}',
-            'collection_manifest': manifest_path,
-        }
-    )
+    return ToolOutput(result={'folder_path': collection_dir})
 
 
 def collect_mount_dirs(
@@ -448,7 +423,7 @@ def collect_mount_dirs(
         'root_dir': str(mount_root),
         'entries': entries,
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+    manifest_path.write_bytes(orjson.dumps(manifest, option=orjson.OPT_INDENT_2))
 
     common_sample_name = get_prefix(sample_names)
     return ToolOutput(result={'mount_dir_list': f'mountlist:{manifest_path}'}, sample_name=common_sample_name)
@@ -464,4 +439,6 @@ def bind_param(
     if kwarg is None:
         raise ValueError
     file_path, sample_name = get_node_output(kwarg.source_uid, kwarg.source_k)
-    return ToolOutput(result={'file_with_param': json.dumps({parameter: file_path})}, sample_name=sample_name)
+    return ToolOutput(
+        result={'file_with_param': orjson.dumps({parameter: file_path}).decode()}, sample_name=sample_name
+    )

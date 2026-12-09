@@ -47,7 +47,7 @@ PROJECT_WORK_DIR = '/work'
 def _resolve_timeout(timeout: int | None, *, default: int, maximum: int) -> tuple[int, str | None]:
     if timeout is None:
         return default, None
-    minimum = get_settings().agent_command.MIN_TIMEOUT
+    minimum = get_settings().worker.agent.shell.MIN_TIMEOUT
     if not (minimum <= timeout <= maximum):
         return default, f'Invalid timeout {timeout}s: must be between {minimum} and {maximum} seconds.'
     return timeout, None
@@ -198,7 +198,7 @@ async def _validate_extra_mounts(
         )
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def advance_run_command_tool(
     command: str,
     runtime: ToolRuntime[TestRunContext],
@@ -207,7 +207,7 @@ async def advance_run_command_tool(
     mounts: list[ContainerMount] | None = None,
     timeout: int | None = None,
 ) -> Command:
-    """在容器环境中运行指定 bash 命令或生物信息学命令行工具并返回执行结果.
+    """在容器环境中运行指定 shell 命令或生物信息学命令行工具并返回执行结果.
 
     使用默认的较短超时时间; 超时会主动终止命令并返回提示. 仅在确定工具本身确实需要更长耗时(如加载 Kraken2 等大型数据库)时作为最后手段传入更大的 `timeout`.
 
@@ -221,7 +221,7 @@ async def advance_run_command_tool(
     if invalid_command := _validate_command(command, workdir, runtime.tool_call_id):
         return invalid_command
 
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.TRIAL_DEFAULT_TIMEOUT,
@@ -300,7 +300,7 @@ async def advance_run_command_tool(
     return Command(update=update)
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def coding_run_command(
     command: str,
     runtime: ToolRuntime[CodingContext],
@@ -320,7 +320,7 @@ async def coding_run_command(
         workdir: Working directory inside the container.
         timeout: Optional timeout in seconds. Last resort only; prefer downsampling or constraining parameters first.
     """
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.CODING_DEFAULT_TIMEOUT,
@@ -476,7 +476,7 @@ def resolve_workflow_run(
     return child
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def run_evidence_command(
     source: str,
     command: str,
@@ -497,7 +497,7 @@ async def run_evidence_command(
         command: Shell inspection command using ``/app/data/input`` as the evidence path.
         timeout: Optional timeout in seconds. Last resort only; prefer sampling or narrowing the inspection command first.
     """
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.INSPECTION_DEFAULT_TIMEOUT,
@@ -561,7 +561,7 @@ def resolve_project_cwd(workdir: str | None, default_dir: str) -> str:
     return cwd
 
 
-@tool('run_command', parse_docstring=True)
+@tool('shell', parse_docstring=True)
 async def planner_run_command(
     command: str,
     runtime: ToolRuntime[ProjectContext, ProjectPlannerState],
@@ -581,7 +581,7 @@ async def planner_run_command(
         workdir: Working dir for this call only, inside /work or /app/data. Defaults to the current default dir.
         timeout: Optional timeout in seconds. Last resort only; prefer sampling or narrowing the command first.
     """
-    timeout_cfg = get_settings().agent_command
+    timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
         default=timeout_cfg.INSPECTION_DEFAULT_TIMEOUT,
@@ -640,7 +640,7 @@ def _truncate_report_output(command: str, output: str) -> str:
     return f'{output[:1500]}\n...\n{output[-500:]}'
 
 
-@tool('run_command')
+@tool('shell')
 async def report_run_command(command: str, runtime: ToolRuntime, workdir: str | None = None) -> str:
     """Execute shell commands within the container."""
     runtime.stream_writer(f'run: {command[:100]}')

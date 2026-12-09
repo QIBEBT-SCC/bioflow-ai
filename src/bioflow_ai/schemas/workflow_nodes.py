@@ -23,20 +23,6 @@ class SimpleSchema(BaseModel):
     pass
 
 
-class FileCollectionSchema(BaseModel):
-    pattern: str = Field(min_length=1)
-    subfolder_prefix: str = Field(default='item', pattern=r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-
-    @field_validator('pattern')
-    @classmethod
-    def validate_pattern(cls, pattern: str) -> str:
-        """Keep the glob literal while rejecting an empty selection."""
-        if not pattern.strip():
-            message = 'pattern must be a non-empty glob string'
-            raise ValueError(message)
-        return pattern
-
-
 # 处理器节点
 class FrozenPathSchema(BaseModel):
     path: str = Field(min_length=1)
@@ -49,20 +35,7 @@ class ArtifactMarkSchema(BaseModel):
 
 
 class SampleMarkCollectionSchema(BaseModel):
-    mark_names: list[str] = Field(min_length=1)
-
-    @field_validator('mark_names')
-    @classmethod
-    def validate_mark_names(cls, mark_names: list[str]) -> list[str]:
-        """Normalize duplicate mark names and reject invalid names."""
-        normalized = list(dict.fromkeys(mark_names))
-        invalid = [
-            name for name in normalized if len(name) > MARK_NAME_MAX_LENGTH or MARK_NAME_PATTERN.fullmatch(name) is None
-        ]
-        if invalid:
-            msg = f'invalid mark names: {invalid}'
-            raise ValueError(msg)
-        return normalized
+    mark_name: str = Field(min_length=1, max_length=MARK_NAME_MAX_LENGTH, pattern=MARK_NAME_PATTERN.pattern)
 
 
 class SelectFileInFolderSchema(BaseModel):
@@ -209,23 +182,16 @@ class TextFileResourceSchema(BaseModel):
 
 
 PROCESSORS: dict[str, NodeSchema] = {
-    'collect_file_collection': {
-        'name': 'ForEach',
-        'description': 'Select files from a directory by one relative glob pattern. Connect collection to one input of a subgraph; its other inputs are shared. subfolder_prefix names each child directory.',
-        'args': FileCollectionSchema,
-        'input_handles': [Handle(name='folder_path', description='Upstream directory')],
-        'output_handles': [Handle(name='collection', description='Versioned file collection manifest')],
-    },
     'project_mark': {
         'name': 'Project Mark',
-        'description': 'Registers one project-level workflow output immediately when this node succeeds. Use only in project-level workflows. Later workflows load it with `proj:<mark_name>`. The mapping is stored with normal project files but tagged as dynamic, and is cleared when its producer workflow reruns.',
+        'description': 'Registers one project-level workflow output immediately when this node succeeds. Use only in project-level workflows, and only when the output is read by a later workflow (`proj:<mark_name>`) or by downstream script analysis (`data/project_marks/<mark_name>/`). Do not mark intra-workflow intermediates or unconsumed outputs. The mapping is stored with normal project files but tagged as dynamic, and is cleared when its producer workflow reruns.',
         'args': ArtifactMarkSchema,
         'input_handles': [Handle(name='file', description='Project-level file or directory to register')],
         'output_handles': [],
     },
     'sample_mark': {
         'name': 'Sample Mark',
-        'description': 'Registers one output for the current sample immediately when this node succeeds. Use only in sample-level workflows. A later workflow for the same sample loads it with `sample:<mark_name>`; project-level aggregation uses the `sample_mark_collection` resource.',
+        'description': 'Registers one output for the current sample immediately when this node succeeds and materializes it into the project collection directory (`collections/<mark_name>/<sample_name>/`). Use only in sample-level workflows, and only when the output is read by a later workflow (`sample:<mark_name>` or `sample_mark_collection`) or by downstream script analysis (`data/collections/<mark_name>/<sample_name>/`). Do not mark intra-workflow intermediates or unconsumed outputs.',
         'args': ArtifactMarkSchema,
         'input_handles': [Handle(name='file', description='Current sample file or directory to register')],
         'output_handles': [],
@@ -270,9 +236,9 @@ PROCESSORS: dict[str, NodeSchema] = {
     },
     'copy2folder': {
         'name': 'Copy Files to Folder',
-        'description': 'This node is used to copy multiple files connected to the input handle into same folder. Use the `folder_name` parameter to specify the name of the output folder.',
+        'description': 'This node is used to copy or hardlink multiple files or directories connected to the input handle into one folder (hardlinking regular workflow outputs by default and performing full isolated copies for resource, value, and mark sources). Use the `folder_name` parameter to specify the name of the output folder.',
         'args': MoveFilesToFolderSchema,
-        'input_handles': [Handle(name='files', description='Input files')],
+        'input_handles': [Handle(name='files', description='Input files or directories')],
         'output_handles': [Handle(name='folder_path', description='Folder path')],
     },
     'collect_mount_dirs': {
@@ -303,6 +269,19 @@ PROCESSORS: dict[str, NodeSchema] = {
         'input_handles': [Handle(name='old_file', description='Old file to be renamed')],
         'output_handles': [Handle(name='renamed_file', description='Renamed file')],
     },
+    'optional_file': {
+        'name': 'Optional File',
+        'description': (
+            'Adapts an optional Tool output (`is_required=False`) for `copy2folder`, `sample_mark`, or `project_mark`. '
+            'Passes the file path through when the file exists, and omits it when absent so downstream copy or mark '
+            'nodes ignore it instead of failing.'
+        ),
+        'args': SimpleSchema,
+        'input_handles': [
+            Handle(name='file', description='Optional output file or directory from an upstream Tool node')
+        ],
+        'output_handles': [Handle(name='file_path', description='Existing file path, or omitted when absent')],
+    },
 }
 
 RESOURCES: dict[str, NodeSchema] = {
@@ -325,24 +304,20 @@ RESOURCES: dict[str, NodeSchema] = {
     },
     'sample_mark_collection': {
         'name': 'Sample Mark Collection',
-        'description': 'Collects files saved by `sample_mark` from every project sample that currently has the requested marks; samples without them are skipped. It returns a JSON file that lists the collected files and a read-only folder input for Docker tools. If the next tool needs both a generated manifest and the collected files, use the `adapt-sample-mark-collections` skill.',
+        'description': (
+            'Returns the materialized project collection folder for a single `mark_name`. '
+            'The directory layout is `<folder_path>/<sample_name>/<file_or_dir_contents>`, containing one '
+            'subdirectory per sample that currently has this mark. Works as a normal folder input for Docker tools, '
+            'CODE nodes (via `bind_param`), `select_file_in_folder`, and ForEach subgraphs.'
+        ),
         'args': SampleMarkCollectionSchema,
         'input_handles': [],
         'output_handles': [
             Handle(
-                name='mount_collection',
+                name='folder_path',
                 description=(
-                    'Special read-only folder containing the collected files. Each file is located at the relative '
-                    'path stored in its JSON entry `mount_name`. Connect this output directly to a Docker tool folder '
-                    'input; do not connect it to CODE or file processors'
-                ),
-            ),
-            Handle(
-                name='collection_manifest',
-                description=(
-                    'JSON file listing the collected items. Each entry includes `sample_name`, `mark_name`, '
-                    '`mount_name`, `source_path`, and `kind`. Python CODE should use `mount_name` when writing paths '
-                    'for the next tool and must not try to open or copy `source_path`'
+                    'Directory containing one subfolder per marked sample (<sample_name>/<file_or_contents>). '
+                    'Can connect directly to Tool, CODE (via bind_param), or folder processor nodes.'
                 ),
             ),
         ],

@@ -70,7 +70,13 @@ def update_node(data: NodeRunUpdate) -> None:
         node_run_crud.update_if_status(session, [current_node_uid()], [NodeRunStatus.RUNNING], values)
 
 
-def get_node_output(source_uid: str, output_key: str) -> tuple[str, str | None]:
+def _resolve_node_output(
+    source_uid: str,
+    output_key: str,
+    *,
+    allow_missing_tool_path: bool = False,
+    allow_omitted_optional: bool = False,
+) -> tuple[str | None, str | None]:
     """Resolve one predecessor output referenced by the executing node's frozen inputs.
 
     The compiler builds these references from the run's edges, and a node only becomes
@@ -85,13 +91,39 @@ def get_node_output(source_uid: str, output_key: str) -> tuple[str, str | None]:
             return str(Path(source.base_dir).absolute()), source.tool_output.sample_name
         values = source.tool_output.all_files()
         if output_key not in values:
+            if allow_omitted_optional and source.node_type == 'optional_file' and output_key == 'file_path':
+                return None, source.tool_output.sample_name
             message = f'Dependency {source_uid} has no output named {output_key!r}'
             raise WorkflowRuntimeInvariantError(message)
         value = values[output_key]
-        if source.node_type == 'tool' and not output_path_exists(value):
+        if not allow_missing_tool_path and source.node_type == 'tool' and not output_path_exists(value):
             message = f'Dependency {source.name!r} ({source_uid}) output {output_key!r} does not exist: {value}'
             raise FileNotFoundError(message)
         return str(value), source.tool_output.sample_name
+
+
+def get_node_output(source_uid: str, output_key: str, *, allow_missing: bool = False) -> tuple[str, str | None]:
+    """Resolve one required predecessor output path and sample name."""
+    value, sample_name = _resolve_node_output(
+        source_uid,
+        output_key,
+        allow_missing_tool_path=allow_missing,
+        allow_omitted_optional=False,
+    )
+    if value is None:
+        message = f'Dependency {source_uid} output {output_key!r} is missing'
+        raise WorkflowRuntimeInvariantError(message)
+    return value, sample_name
+
+
+def get_optional_node_output(source_uid: str, output_key: str) -> tuple[str | None, str | None]:
+    """Resolve a predecessor output, returning ``None`` when an ``optional_file`` omitted it."""
+    return _resolve_node_output(
+        source_uid,
+        output_key,
+        allow_missing_tool_path=False,
+        allow_omitted_optional=True,
+    )
 
 
 def resolve_path(
@@ -240,6 +272,40 @@ def tool_input_provenance(
             raise ValueError(message)
         workspace = node.tool_output.workspace if node.tool_output else None
         return (workspace, str(node.uid), dynamic_root) if workspace else (None, '', dynamic_root)
+
+
+def input_requires_isolated_copy(source_uid: str) -> bool:
+    """Resolve upstream path adapters and report whether the producing node requires a full copy."""
+    from bioflow_ai.models.workflow import NodeRun
+    from bioflow_ai.services.workflow.validation.passthrough import PATH_INPUTS, requires_isolated_copy
+
+    try:
+        current_uid = uuid.UUID(source_uid)
+    except (TypeError, ValueError):
+        return True
+
+    with Session(engine) as session:
+        seen: set[uuid.UUID] = set()
+        node = session.get(NodeRun, current_uid)
+        while node is not None:
+            if node.uid in seen:
+                return True
+            seen.add(node.uid)
+            base_input = PATH_INPUTS.get(node.node_type)
+            if base_input is None:
+                return requires_isolated_copy(node.node_type)
+            upstream = (node.prepared_data or {}).get('kwargs', {}).get('inputs', {}).get(base_input)
+            if not isinstance(upstream, dict):
+                return True
+            raw_uid = upstream.get('source_uid')
+            if not raw_uid:
+                return True
+            try:
+                next_uid = uuid.UUID(str(raw_uid))
+            except ValueError:
+                return True
+            node = session.get(NodeRun, next_uid)
+    return True
 
 
 def current_run_provenance() -> tuple[str, str]:
