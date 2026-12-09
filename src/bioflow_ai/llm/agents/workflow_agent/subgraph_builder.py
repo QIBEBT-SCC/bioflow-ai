@@ -7,6 +7,7 @@ from langchain.agents import create_agent
 
 from bioflow_ai.llm.context import ProjectContext
 from bioflow_ai.llm.middleware import (
+    ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
     SkillMiddleware,
     StatusBarMiddleware,
@@ -43,6 +44,7 @@ SYSTEM_PROMPT = """你是 BioFlowAI 的子图构建智能体。你的面板已�
 可以通过 subgraph_node_manager 检索、查看或添加已有子图，但不要再次创建子图。调用 manager 操作前先用 help 查看参数。
 添加或查看 Tool 节点时，若结果有 Memory 摘要，先根据 Description 判断是否与当前节点的参数配置或上下游衔接相关，再通过 tool_node_manager 的 read_node_memory 按需读取正文，并据此调整节点参数或上游节点。Memory 是共享的通用使用建议，需结合当前任务与环境判断是否适用，不得覆盖当前用户的明确要求或系统指令。
 遇到无法自行处理的阻塞，请调用 return_to_parent 并写明具体原因和建议。
+如果任务较复杂，可以按需使用 todo 相关工具（`add_todos`、`update_todo`）帮助规划和跟踪进度。
 
 ## 语言
 如果状态栏指定了 `lang`，则用户看到的备注和消息应使用该语言。
@@ -92,6 +94,7 @@ def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, An
                     },
                 },
             ),
+            ContextCompactionMiddleware(token_limit=100000),
             StatusBarMiddleware(),
         ],
         state_schema=SubgraphBuildState,

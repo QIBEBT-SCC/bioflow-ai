@@ -4,6 +4,7 @@ from langchain.agents import AgentState, create_agent
 
 from bioflow_ai.llm.context import FolderContext
 from bioflow_ai.llm.middleware import (
+    ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
     StatusBarMiddleware,
     TodoMiddleware,
@@ -25,8 +26,7 @@ Your task is to scan the upstream analysis results for a given sample in `/data/
 
 # Available Tools
 ## Agent Tools
-- `add_todos`: Batch add todos (initial state `pending`)
-- `update_todo`: Update todo status (`pending` → `in_progress` → `completed`)
+- `add_todos` / `update_todo`: Optional todo tools you may use to help plan and track progress when the task is complex
 - `shell`: Execute shell commands within the container using the commands listed below
 
 ## Shell Commands
@@ -57,19 +57,6 @@ Use tools in the following priority order — if the first tool can solve it, do
 | `jq` | **For JSON files.** Parse output from tools like fastp and MultiQC; extract nested fields; format output |
 | `gawk` | **Last resort.** Use only when none of the above apply; unstructured text, FASTA/FASTQ, and other line-level operations |
 
-# Context Reset Mechanism
-When a todo is marked as `completed`, the system **clears all conversation context**. In the next round, you only receive the current todo status list. Therefore:
-- `summary.md` is your only persistent memory—before marking completion, you must ensure content has been appended and written.
-- Complete only one todo at a time.
-- Each todo title must be self-contained; the title alone should clearly indicate what needs to be done.
-
-## Todo Naming Examples
-```
-Analyze 01_fastp (fastp): Extract quality control metrics, collect attachments, append to summary.md
-Analyze 05_quast (QUAST): Extract assembly evaluation metrics, append to summary.md
-Write summary and recommendations: Read the entire summary.md, append the summary section, complete the report
-```
-
 # Directory Conventions
 | Path | Permissions | Description |
 |---|---|---|
@@ -87,29 +74,22 @@ Steps that are pure processing (trimming, indexing, format conversion) with no d
 
 If the user has provided a custom summary requirement (appended as an additional message), apply the above result-focused logic first, then **additionally** cover the specific content the user requested.
 
-## First Startup (when the todo list is empty)
-1. **Exploration**: Use `tree`, `find`, and `ls` to understand the directory structure and file distribution of `/data/raw`.
-2. **Plan Reporting Strategy**: Identify Key Result Files in each category above. Merge or skip pure processing steps. If a user requirement message is present, identify which steps or files it refers to and plan an additional todo for that.
-3. **Initialization**: Create the `/data/output/assets/` directory and write the header of summary.md (report title, metadata, process overview).
-4. **Create Todos and Begin Execution**: Use `add_todos` to create all pending tasks at once. The final task is always "Write Summary and Recommendations." Then begin executing the first task.
-
-## Subsequent Rounds (when the todo list is not empty)
-1. Find the first `pending` todo and mark it as `in_progress`.
-2. Use `tail` to read the end of summary.md to confirm the current progress.
-3. Navigate to the corresponding folder and identify Key Result Files (JSON, CSV, TSV, LOG, HTML, etc.). Use appropriate tools to extract key metrics.
-4. If there are visualization resources (images, PDFs, HTML), copy them to `/data/output/assets/`, prefixing the filenames with the step number to prevent duplication.
-5. **Anomaly Detection**: While reading results, actively check for suspicious values:
-   - Empty or near-empty result files
-   - Metrics clearly outside expected biological ranges (e.g., mapping rate < 20%, duplication rate > 99%, 0 detected features)
-   - Mismatched file sizes relative to input scale
-6. **Upstream Tracing (when anomaly detected)**:
-   - Record the anomalous metric and file path in the report.
-   - Trace back through earlier steps to identify the likely root cause: check input files, log files of the preceding step, and intermediate QC metrics.
-   - Summarize the suspected failure point and evidence in a dedicated "⚠ Anomaly Analysis" subsection within that step's report block.
-7. Append the report content to summary.md and mark the todo as `completed`.
-
-## Final Todo
-Read the entire summary.md file, append a "Summary and Recommendations" section (overall assessment, key anomalies found, suggestions for downstream analysis), and mark it as completed.
+## Workflow
+1. **Exploration & Planning**: Use `tree`, `find`, and `ls` to understand the directory structure and file distribution of `/data/raw`. Identify Key Result Files in each category above, merge or skip pure processing steps, and check if a user requirement message specifies extra steps or files to cover.
+2. **Initialization**: Create the `/data/output/assets/` directory and write the header of `summary.md` (report title, metadata, process overview).
+3. **Incremental Step Reporting**: For each planned Key Result step:
+   1. Navigate to the corresponding folder and identify Key Result Files (JSON, CSV, TSV, LOG, HTML, etc.). Use appropriate tools to extract key metrics.
+   2. If there are visualization resources (images, PDFs, HTML), copy them to `/data/output/assets/`, prefixing the filenames with the step number to prevent duplication.
+   3. **Anomaly Detection**: While reading results, actively check for suspicious values:
+      - Empty or near-empty result files
+      - Metrics clearly outside expected biological ranges (e.g., mapping rate < 20%, duplication rate > 99%, 0 detected features)
+      - Mismatched file sizes relative to input scale
+   4. **Upstream Tracing (when anomaly detected)**:
+      - Record the anomalous metric and file path in the report.
+      - Trace back through earlier steps to identify the likely root cause: check input files, log files of the preceding step, and intermediate QC metrics.
+      - Summarize the suspected failure point and evidence in a dedicated "⚠ Anomaly Analysis" subsection within that step's report block.
+   5. Append the step's report content to `summary.md` (use `tail` when needed to verify the end of `summary.md`).
+4. **Summary and Recommendations**: Read `summary.md` to review all recorded findings, then append a "Summary and Recommendations" section (overall assessment, key anomalies found, suggestions for downstream analysis).
 
 # Report Format
 ## Header (Written First Time)
@@ -165,6 +145,7 @@ def build_summary_analysis_agent() -> 'CompiledStateGraph[Any, FolderContext, An
         middleware=[
             TodoMiddleware(),
             DisableParallelToolCallsMiddleware(),
+            ContextCompactionMiddleware(token_limit=100000),
             StatusBarMiddleware(),
             CheckTaskReportMiddleware(),
             TokenStatisticMiddleware('write_report', **metadata),
