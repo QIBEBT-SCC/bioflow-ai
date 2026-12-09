@@ -158,7 +158,7 @@ async def utility_node_manager(action: str, params: dict[str, Any], runtime: Too
       in: `compressed_path` | out: `output_path`
 
     Specialized processors (`bind_param`, `read_file_content`, `join_path`,
-    `collect_mount_dirs`, `project_mark`, `sample_mark`) are documented in their corresponding Skills; load
+    `collect_mount_dirs`, `optional_file`, `project_mark`, `sample_mark`) are documented in their corresponding Skills; load
     the relevant Skill and call `add_processor` directly.
     Use `search_code` and `view_code` to search and inspect reusable CODE definitions in the catalog.
 

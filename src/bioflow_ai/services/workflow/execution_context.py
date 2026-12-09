@@ -70,7 +70,13 @@ def update_node(data: NodeRunUpdate) -> None:
         node_run_crud.update_if_status(session, [current_node_uid()], [NodeRunStatus.RUNNING], values)
 
 
-def get_node_output(source_uid: str, output_key: str) -> tuple[str, str | None]:
+def _resolve_node_output(
+    source_uid: str,
+    output_key: str,
+    *,
+    allow_missing_tool_path: bool = False,
+    allow_omitted_optional: bool = False,
+) -> tuple[str | None, str | None]:
     """Resolve one predecessor output referenced by the executing node's frozen inputs.
 
     The compiler builds these references from the run's edges, and a node only becomes
@@ -85,13 +91,39 @@ def get_node_output(source_uid: str, output_key: str) -> tuple[str, str | None]:
             return str(Path(source.base_dir).absolute()), source.tool_output.sample_name
         values = source.tool_output.all_files()
         if output_key not in values:
+            if allow_omitted_optional and source.node_type == 'optional_file' and output_key == 'file_path':
+                return None, source.tool_output.sample_name
             message = f'Dependency {source_uid} has no output named {output_key!r}'
             raise WorkflowRuntimeInvariantError(message)
         value = values[output_key]
-        if source.node_type == 'tool' and not output_path_exists(value):
+        if not allow_missing_tool_path and source.node_type == 'tool' and not output_path_exists(value):
             message = f'Dependency {source.name!r} ({source_uid}) output {output_key!r} does not exist: {value}'
             raise FileNotFoundError(message)
         return str(value), source.tool_output.sample_name
+
+
+def get_node_output(source_uid: str, output_key: str, *, allow_missing: bool = False) -> tuple[str, str | None]:
+    """Resolve one required predecessor output path and sample name."""
+    value, sample_name = _resolve_node_output(
+        source_uid,
+        output_key,
+        allow_missing_tool_path=allow_missing,
+        allow_omitted_optional=False,
+    )
+    if value is None:
+        message = f'Dependency {source_uid} output {output_key!r} is missing'
+        raise WorkflowRuntimeInvariantError(message)
+    return value, sample_name
+
+
+def get_optional_node_output(source_uid: str, output_key: str) -> tuple[str | None, str | None]:
+    """Resolve a predecessor output, returning ``None`` when an ``optional_file`` omitted it."""
+    return _resolve_node_output(
+        source_uid,
+        output_key,
+        allow_missing_tool_path=False,
+        allow_omitted_optional=True,
+    )
 
 
 def resolve_path(

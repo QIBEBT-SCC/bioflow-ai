@@ -347,6 +347,8 @@ def compile_run(
         mark_name = str((node_run.prepared_data or {}).get('kwargs', {}).get('mark_name', '')).strip()
         if not mark_name:
             continue
+        if not (node_run.tool_output and node_run.tool_output.result.get('file_path')):
+            continue
         if node_run.node_type == 'project_mark':
             reused_project_marks.add(mark_name)
         elif node_run.node_type == 'sample_mark':

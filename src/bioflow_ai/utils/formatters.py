@@ -236,7 +236,7 @@ def manager_help_command(
 
 
 def handle_formatter(handles: Sequence[Handle], *, indent: int = 2) -> list[str]:
-    """将工作流节点的 ``Handle`` 列表格式化为紧凑的 Markdown 子列表(含 ``shared_writable`` 标记).
+    """将工作流节点的 ``Handle`` 列表格式化为紧凑的 Markdown 子列表(含 ``shared_writable`` 和 ``optional`` 标记).
 
     使用位置: 由本模块 ``node_formatter`` 与 ``search_nodes_formatter`` 内部复用,
     用于统一输出 ``input_handles`` 和 ``output_handles``.
@@ -244,7 +244,12 @@ def handle_formatter(handles: Sequence[Handle], *, indent: int = 2) -> list[str]
     prefix = ' ' * indent
     lines: list[str] = []
     for handle in handles:
-        suffix = ' [shared_writable]' if handle.shared_writable else ''
+        tags = []
+        if handle.shared_writable:
+            tags.append('[shared_writable]')
+        if handle.optional:
+            tags.append('[optional]')
+        suffix = f' {" ".join(tags)}' if tags else ''
         desc = handle.description.strip()
         lines.append(f'{prefix}- `{handle.name}`{suffix}: {desc}' if desc else f'{prefix}- `{handle.name}`{suffix}')
     return lines

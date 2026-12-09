@@ -405,7 +405,7 @@ def _node_self_config(
     if node_type == 'downstream_summary':
         return {'prompt': str(data.get('prompt', ''))}
 
-    if node_type in {'collect_mount_dirs', 'decompress'}:
+    if node_type in {'collect_mount_dirs', 'decompress', 'optional_file'}:
         return {}
 
     return {'data': {key: value for key, value in data.items() if key not in {'run_data', 'preview_data'}}}
@@ -651,12 +651,20 @@ def node_artifacts_intact(
             return False
         return all(entry.exists() for entry in summary_dir.iterdir())
 
+    if node_type == 'optional_file':
+        file_path = result.get('file_path')
+        return True if file_path is None else output_path_exists(file_path)
+
     if node_type == 'project_mark':
-        marked = result.get('file_path')
-        if marked is None or not output_path_exists(marked) or run.project_id is None:
+        if run.project_id is None:
             return False
         keyword = str(kwargs.get('mark_name', '')).strip()
         mapping = project_file_mapping_crud.get_by_keyword(session, run.project_id, keyword)
+        marked = result.get('file_path')
+        if marked is None:
+            return mapping is None or mapping.producer_run_uid != run.uid
+        if not output_path_exists(marked):
+            return False
         return (
             mapping is not None
             and mapping.is_dynamic
@@ -667,12 +675,16 @@ def node_artifacts_intact(
         )
 
     if node_type == 'sample_mark':
-        marked = result.get('file_path')
-        if marked is None or not output_path_exists(marked) or run.sample_uid is None or run.project_id is None:
+        if run.sample_uid is None or run.project_id is None:
             return False
         tag = str(kwargs.get('mark_name', '')).strip()
         sample = sample_crud.get(session, run.sample_uid)
         sample_file = sample_crud.get_file_by_tag(session, run.sample_uid, tag)
+        marked = result.get('file_path')
+        if marked is None:
+            return sample is not None and (sample_file is None or sample_file.producer_run_uid != run.uid)
+        if not output_path_exists(marked):
+            return False
         if not (
             sample is not None
             and sample_file is not None
