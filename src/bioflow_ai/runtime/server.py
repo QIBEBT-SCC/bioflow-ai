@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI
 from loguru import logger
 from starlette.middleware.cors import CORSMiddleware
 
-from bioflow_ai.api.middleware import AuthCookieCleanupMiddleware, LogRequestMiddleware
+from bioflow_ai.api.middleware import AuthCookieCleanupMiddleware, LogRequestMiddleware, SelectiveGZipMiddleware
 from bioflow_ai.api.v1.endpoints import (
     agent,
     auth,
@@ -85,6 +85,7 @@ def create_app(*, log_requests: bool = False) -> FastAPI:
         allow_methods=['*'],
         allow_headers=['*'],
     )
+    app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024, compresslevel=5)
     app.add_middleware(AuthCookieCleanupMiddleware)
     if log_requests:
         app.add_middleware(LogRequestMiddleware)
