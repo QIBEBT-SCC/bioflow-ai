@@ -10,7 +10,7 @@ import orjson
 from anyio import Path as AsyncPath
 from fastapi import APIRouter, HTTPException, Query
 from fastapi import Path as PathParam
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -96,6 +96,13 @@ from bioflow_ai.services.workflow import runs
 from bioflow_ai.services.workflow.compiler import WorkflowCompileError
 from bioflow_ai.services.workflow.runs import file_still_written
 from bioflow_ai.services.workflow.runtime import node_log_path
+from bioflow_ai.utils.file.log_reader import (
+    DEFAULT_LOG_TAIL_BYTES,
+    MAX_LOG_CHUNK_BYTES,
+    MAX_LOG_TAIL_BYTES,
+    read_log_delta,
+    read_log_tail,
+)
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 if TYPE_CHECKING:
@@ -851,16 +858,39 @@ async def get_node_monitor(
     return records
 
 
-@node_router.get('/{uid}/log')
-def get_node_log(uid: uuid.UUID, session: SessionDep, current_user: MemberDep) -> dict[str, str | int]:
-    """Read the durable node log if one exists."""
-    path = node_log_path(_owned_node(session, uid, current_user))
-    if path is None or not path.exists():
-        return {'content': '', 'offset': 0}
-    with path.open('r', encoding='utf-8') as log_file:
-        content = log_file.read()
-        offset = log_file.tell()
-    return {'content': content, 'offset': offset}
+@node_router.get('/{uid}/log', response_model=None)
+def get_node_log(
+    uid: uuid.UUID,
+    session: SessionDep,
+    current_user: MemberDep,
+    offset: Annotated[int | None, Query(ge=0)] = None,
+    tail_bytes: Annotated[int, Query(ge=1024, le=MAX_LOG_TAIL_BYTES)] = DEFAULT_LOG_TAIL_BYTES,
+    *,
+    download: bool = False,
+) -> dict[str, str | int | bool] | FileResponse:
+    """Read a tail-truncated or incremental node log, or download the raw log file."""
+    node = _owned_node(session, uid, current_user)
+    path = node_log_path(node)
+    if download:
+        if path is None or not path.is_file():
+            raise HTTPException(HTTP_404_NOT_FOUND, 'Node log not found')
+        return FileResponse(
+            path,
+            media_type='text/plain; charset=utf-8',
+            filename=f'{to_safe_path_segment(node.name or str(node.uid))}.log',
+        )
+    if path is None or not path.is_file():
+        return {'content': '', 'offset': 0, 'start_offset': 0, 'total_bytes': 0, 'truncated': False}
+    log_slice = (
+        read_log_delta(path, offset=offset) if offset is not None else read_log_tail(path, tail_bytes=tail_bytes)
+    )
+    return {
+        'content': log_slice.content,
+        'offset': log_slice.offset,
+        'start_offset': log_slice.start_offset,
+        'total_bytes': log_slice.total_bytes,
+        'truncated': log_slice.truncated,
+    }
 
 
 async def _stream_node_log(
@@ -876,19 +906,22 @@ async def _stream_node_log(
         node = _owned_node(session, uid, user)
         path = node_log_path(node)
         content = ''
-        if path is not None and path.exists():
-            with path.open('r', encoding='utf-8') as log_file:
-                log_file.seek(offset)
-                content = log_file.read()
-                offset = log_file.tell()
+        has_more = False
+        if path is not None and path.is_file():
+            log_slice = read_log_delta(path, offset=offset, max_bytes=MAX_LOG_CHUNK_BYTES)
+            content = log_slice.content
+            offset = log_slice.offset
+            has_more = log_slice.offset < log_slice.total_bytes
         if content:
             idle_ticks = 0
-            yield f'data: {orjson.dumps({"content": content}).decode()}\n\n'
+            yield f'data: {orjson.dumps({"content": content, "offset": offset}).decode()}\n\n'
         elif node.status not in TERMINAL_NODE_STATUSES:
             idle_ticks += 1
             if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:
                 idle_ticks = 0
                 yield ': keepalive\n\n'
+        if has_more:
+            continue
         if node.status in TERMINAL_NODE_STATUSES:
             return
         await asyncio.sleep(2)

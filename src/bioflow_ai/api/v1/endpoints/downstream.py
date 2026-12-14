@@ -39,6 +39,8 @@ from bioflow_ai.services.downstream import export as downstream_export
 from bioflow_ai.services.downstream import workflow as downstream_service
 from bioflow_ai.services.downstream import workspace as downstream_workspace
 from bioflow_ai.services.file_preview.browser import serve_file
+from bioflow_ai.utils.file.log_reader import DEFAULT_LOG_TAIL_BYTES, MAX_LOG_TAIL_BYTES
+from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 router = APIRouter()
 
@@ -272,7 +274,7 @@ def get_downstream_run(
         _raise_service_error(error)
 
 
-@router.get('/{wf_uid}/runs/{run_uid}/nodes/{node_id}/log')
+@router.get('/{wf_uid}/runs/{run_uid}/nodes/{node_id}/log', response_model=None)
 def get_downstream_node_log(
     project_id: int,
     wf_uid: uuid.UUID,
@@ -281,10 +283,24 @@ def get_downstream_node_log(
     session: SessionDep,
     current_user: UserDep,
     offset: Annotated[int | None, Query(ge=0)] = None,
-) -> DownstreamNodeLogResponse:
+    tail_bytes: Annotated[int, Query(ge=1024, le=MAX_LOG_TAIL_BYTES)] = DEFAULT_LOG_TAIL_BYTES,
+    *,
+    download: bool = False,
+) -> DownstreamNodeLogResponse | FileResponse:
     del current_user
     try:
-        return downstream_service.read_node_log(session, project_id, wf_uid, run_uid, node_id, offset=offset)
+        if download:
+            _, _, log_path = downstream_service.resolve_node_log_path(session, project_id, wf_uid, run_uid, node_id)
+            if not log_path.is_file():
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Node log not found')
+            return FileResponse(
+                log_path,
+                media_type='text/plain; charset=utf-8',
+                filename=f'{to_safe_path_segment(node_id)}.log',
+            )
+        return downstream_service.read_node_log(
+            session, project_id, wf_uid, run_uid, node_id, offset=offset, tail_bytes=tail_bytes
+        )
     except downstream_service.DownstreamServiceError as error:
         _raise_service_error(error)
 
