@@ -77,6 +77,15 @@ def get_by_uids(
     return [sample_by_uid[uid] for uid in sample_uids if uid in sample_by_uid]
 
 
+def get_by_name(session: Session, project_id: int, sample_name: str) -> Sample | None:
+    """Return a sample in a project by its unique sample name."""
+    statement = select(Sample).where(
+        Sample.project_id == project_id,
+        Sample.sample_name == sample_name,
+    )
+    return session.scalar(statement)
+
+
 def get_with_files(session: Session, sample_uid: UUIDLike) -> Sample | None:
     """Return a sample with its file collection eagerly loaded."""
     return get(session, sample_uid, with_files=True)

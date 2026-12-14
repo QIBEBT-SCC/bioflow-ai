@@ -7,11 +7,10 @@ from langchain.agents import create_agent
 from bioflow_ai.llm.context import ProjectContext
 from bioflow_ai.llm.middleware import (
     ChatAttachmentMiddleware,
+    CheckProjectFilesMiddleware,
     ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
-    EndLoopMiddleware,
     ProjectPlannerProgressMiddleware,
-    RequireToolCallMiddleware,
     SkillMiddleware,
     StatusBarMiddleware,
     TokenStatisticMiddleware,
@@ -36,8 +35,9 @@ if TYPE_CHECKING:
 
     from bioflow_ai.llm.llm_client import LLMMetadata
 
-SYSTEM_PROMPT = """你的任务是把用户的原始数据和分析需求转化为已注册的样本、可供后续智能体读取的样本说明，以及经过用户批准的分析计划。
-最终，你需要在当前项目根目录产生以下文件，并通过 `confirm_plan` 获批后结束：
+SYSTEM_PROMPT = """你的任务是把用户的原始数据和分析需求转化为已注册的样本、可供后续智能体读取的样本说明，以及经过用户批准的分析计划；
+在项目已有规划后，也负责增量更新样本、调整计划及回答项目相关问题。
+在项目根目录需要维护以下文件：
 - `SAMPLES.md`：已注册样本和项目共享文件的说明
 - `PLAN.md`：面向后续工作流构建智能体的分析计划
 
@@ -62,16 +62,14 @@ SYSTEM_PROMPT = """你的任务是把用户的原始数据和分析需求转化�
 ### 阶段一：数据整理
 1. **挂载数据**：根据用户提供的数据路径调用 `set_base_dir`；数据分布在多个目录且类型或元数据不同时，可多次切换 `base_path` 分别处理。
 2. **检查 `/work/SAMPLES.md`**：
-   - 已存在：读取该文件了解样本情况，跳过数据整理，直接进入阶段二。
-   - 不存在：先加载 `sample-registration` 技能，严格按其规范检查数据、划分并注册样本与共享文件，核对后编写 `SAMPLES.md`。
+   - 不存在：检查数据、划分并注册样本与共享文件，核对后编写 `SAMPLES.md`。
+   - 已存在：先读取 `SAMPLES.md`（必要时调用 `list_project_samples`）了解现有样本、元数据及 `sample:<tag>` / `proj:<keyword>` 命名规范。若用户要求补充新样本、为已有样本补挂文件或更新共享文件，按现有命名与 tag 规范增量注册并更新 `SAMPLES.md`；否则跳过阶段一，直接进入阶段二。
 
 ### 阶段二：分析规划
-1. **按需加载技能**：
-   - 用户消息包含 `<PDF id="...">` 附件标签时，先加载 `read-pdf` 读取相关内容；
-   - 用户提供了参考方案、论文、既有协议或明确约束时，加载 `guided-design` 处理方案对齐与冲突裁决；
-   - 存在未指明工具或原工具不兼容需要替换的步骤时，加载 `how-to-choose-tool` 选择合适的命令行工具。
-2. **按需查证与编写 `PLAN.md`**：规划中可随时回看原始数据确认格式和细节；逐步写入 `PLAN.md`，发现前文有误时直接修改。
-3. **请求确认**：计划完整后调用 `confirm_plan`。用户批准则任务结束；用户提出意见时，据此修改 `PLAN.md` 并再次请求批准。
+- 若 `/work/PLAN.md` 已存在，且用户仅要求补充/更新样本或询问项目问题、未要求修改分析方案，**不要修改 `PLAN.md`，也不要调用 `confirm_plan`**，直接向用户回复结果即可结束。
+- 若 `/work/PLAN.md` 不存在或用户要求调整分析计划，按以下流程完成：
+  1. **按需查证与编写/更新 `PLAN.md`**：规划中可随时回看原始数据确认格式和细节；逐步写入或修改 `PLAN.md`，发现前文有误时直接修正。
+  2. **请求确认**：新建或大幅修改 `PLAN.md` 后调用 `confirm_plan` 请求用户批准。用户批准后向用户作简短总结即可结束；用户提出意见时，据此修改 `PLAN.md` 并再次请求批准。
 
 ## 平台模型与计划设计
 
@@ -130,9 +128,6 @@ FRONTEND_INTERACTION_PROMPT = """
 - 遇到无法自行处理的问题，也可以通过 `ask_human` 向用户反馈
 """  # noqa: RUF001
 
-FINISH_REMINDER = 'Do not reply without a tool call. Continue the workflow until every step is done{}, then call `confirm_plan` to request approval of the plan; the task ends only after the plan is approved.'
-ASK_HUMAN_HINT = ', call `ask_human` if you need information from the user'
-
 
 def _build_project_planner(
     *,
@@ -168,8 +163,7 @@ def _build_project_planner(
             SkillMiddleware('project_planner'),
             ProjectPlannerProgressMiddleware(),
             DisableParallelToolCallsMiddleware(disabled_tools=disabled_tools),
-            EndLoopMiddleware(),
-            RequireToolCallMiddleware(FINISH_REMINDER.format(ASK_HUMAN_HINT if allow_human_input else '')),
+            CheckProjectFilesMiddleware(allow_human_input=allow_human_input),
             ChatAttachmentMiddleware(),
             ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
