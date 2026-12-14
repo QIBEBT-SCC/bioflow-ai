@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any
 
 import orjson
 from anyio import Path as AsyncPath
@@ -44,7 +44,6 @@ from bioflow_ai.schemas.user_config import UserRole
 from bioflow_ai.schemas.workflow_config import ExecutionScope, ToolOutput
 from bioflow_ai.schemas.workflow_run import (
     TERMINAL_NODE_STATUSES,
-    FileContentRequest,
     FilePreviewMetaRequest,
     FilePreviewRegionRequest,
     FileTablePreviewMetaRequest,
@@ -427,48 +426,12 @@ _SSE_KEEPALIVE_INTERVAL_TICKS = 15
 _SSE_STREAM_HEADERS = {'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'}
 
 
-def _read_run_snapshot(uid: uuid.UUID, owner_id: int, *, is_admin: bool) -> WorkflowRunPublic | None:
-    with Session(engine) as poll_session:
-        run = run_crud.get(poll_session, uid)
-        if run is None or (run.owner_id != owner_id and not is_admin):
-            return None
-        return runs.to_public(poll_session, run)
-
-
 def _read_run_patch(uid: uuid.UUID, owner_id: int, *, is_admin: bool) -> WorkflowRunPatch | None:
     with Session(engine) as poll_session:
         run = run_crud.get(poll_session, uid)
         if run is None or (run.owner_id != owner_id and not is_admin):
             return None
         return runs.to_patch_state(poll_session, run)
-
-
-async def _stream_run_updates(
-    uid: uuid.UUID,
-    owner_id: int,
-    *,
-    is_admin: bool,
-    request: Request,
-) -> AsyncGenerator[str]:
-    last_payload: str | None = None
-    idle_ticks = 0
-    while not await request.is_disconnected():
-        public = await run_in_threadpool(_read_run_snapshot, uid, owner_id, is_admin=is_admin)
-        if public is None:
-            return
-        payload = public.model_dump_json()
-        if payload != last_payload:
-            last_payload = payload
-            idle_ticks = 0
-            yield f'data: {payload}\n\n'
-        else:
-            idle_ticks += 1
-            if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:
-                idle_ticks = 0
-                yield ': keepalive\n\n'
-        if public.settled:
-            return
-        await asyncio.sleep(2)
 
 
 async def _stream_run_deltas(
@@ -538,20 +501,14 @@ def stream_run(
     request: Request,
     session: SessionDep,
     current_user: MemberDep,
-    mode: Annotated[Literal['delta', 'full'], Query()] = 'full',
 ) -> StreamingResponse:
-    """Stream run updates until all branches converge and settled=true."""
+    """Stream delta run updates until all branches converge and settled=true."""
     _owned_run(session, uid, current_user)
     owner_id = current_user.id
     is_admin = _is_admin(current_user)
     session.close()
-    stream = (
-        _stream_run_deltas(uid, owner_id, is_admin=is_admin, request=request)
-        if mode == 'delta'
-        else _stream_run_updates(uid, owner_id, is_admin=is_admin, request=request)
-    )
     return StreamingResponse(
-        stream,
+        _stream_run_deltas(uid, owner_id, is_admin=is_admin, request=request),
         media_type='text/event-stream',
         headers=_SSE_STREAM_HEADERS,
     )
@@ -569,19 +526,6 @@ async def get_run_files(
     if not await base.exists():
         return []
     return await build_file_tree(base, base)
-
-
-@run_router.post('/{uid}/files/content')
-async def get_run_file_content(
-    uid: uuid.UUID,
-    body: FileContentRequest,
-    session: SessionDep,
-    current_user: MemberDep,
-) -> Response:
-    """Serve a current-generation file without allowing path traversal."""
-    run = _owned_run(session, uid, current_user)
-    full_path = await _run_output_file(run, body.path)
-    return await serve_file(full_path)
 
 
 async def _run_output_file(run: WorkflowRun, path: str) -> AsyncPath:

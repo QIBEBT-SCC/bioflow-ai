@@ -77,7 +77,7 @@ from bioflow_ai.services.downstream.workspace import (
 )
 from bioflow_ai.services.file_preview.browser import build_file_tree
 from bioflow_ai.services.file_preview.table import TablePreviewError, profile_column, query_table, table_metadata
-from bioflow_ai.utils.file.log_reader import read_log_delta, read_log_tail
+from bioflow_ai.utils.file.log_reader import DEFAULT_LOG_TAIL_BYTES, read_log_delta, read_log_tail
 from bioflow_ai.utils.system import random_uid, utc_now
 
 
@@ -759,7 +759,7 @@ def read_node_log(
     node_id: str,
     *,
     offset: int | None = None,
-    tail_bytes: int | None = None,
+    tail_bytes: int = DEFAULT_LOG_TAIL_BYTES,
 ) -> DownstreamNodeLogResponse:
     """Read the persisted execution log for ``(run_uid, node_id)``."""
     resolved_run_uid, rel_log, log_path = resolve_node_log_path(session, project_id, wf_uid, run_uid, node_id)
@@ -774,22 +774,11 @@ def read_node_log(
             total_bytes=0,
             truncated=False,
         )
-    if offset is not None:
-        log_slice = read_log_delta(log_path, offset=offset)
-    elif tail_bytes is not None:
-        log_slice = read_log_tail(log_path, tail_bytes=tail_bytes)
-    else:
-        raw = log_path.read_bytes()
-        return DownstreamNodeLogResponse(
-            run_uid=resolved_run_uid,
-            node_id=node_id,
-            log_path=rel_log,
-            content=raw.decode('utf-8', errors='replace'),
-            offset=len(raw),
-            start_offset=0,
-            total_bytes=len(raw),
-            truncated=False,
-        )
+    log_slice = (
+        read_log_delta(log_path, offset=offset)
+        if offset is not None
+        else read_log_tail(log_path, tail_bytes=tail_bytes)
+    )
     return DownstreamNodeLogResponse(
         run_uid=resolved_run_uid,
         node_id=node_id,

@@ -219,12 +219,6 @@ class ProjectWorkflowRunRequest(BaseModel):
     run_name_prefix: str | None = None
 
 
-class FileContentRequest(BaseModel):
-    """Relative run output path."""
-
-    path: str
-
-
 class FilePreviewMetaRequest(BaseModel):
     """Metadata lookup for one file in the active run generation."""
 
