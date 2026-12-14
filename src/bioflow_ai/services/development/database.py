@@ -7,7 +7,7 @@ TOOL_STATUS_INTERRUPTED = 'INTERRUPTED'
 TOOL_STATUS_FAILED = 'FAILED'
 TOOL_STATUS_COMPLETED = 'COMPLETED'
 TOOL_INCOMPLETE_STATUSES = (TOOL_STATUS_RUNNING, TOOL_STATUS_INTERRUPTED, TOOL_STATUS_FAILED)
-TOOL_TRAJECTORY_AGENTS = ('test_run', 'tool_generator')
+TOOL_TRAJECTORY_AGENTS = ('tool_generator',)
 
 
 def row_to_dict(con: Any, query: str, params: list | None = None) -> dict[str, Any] | None:

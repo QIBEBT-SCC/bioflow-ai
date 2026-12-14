@@ -269,6 +269,7 @@ async def _create_db(name: str, description: str, query: str, runtime: ToolRunti
                 user_id=runtime.context.user_id,
                 language=runtime.context.language,
                 auto_approve=runtime.context.auto_approve,
+                save_message=runtime.context.save_message,
                 staging_dir=staging_dir,
                 session_label=session_label,
             ),

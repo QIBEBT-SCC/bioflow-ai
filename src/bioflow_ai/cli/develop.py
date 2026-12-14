@@ -57,9 +57,6 @@ def update_tool_requirement_cmd(index: int, requirement: str) -> None:
 @click.option(
     '--drop-old', is_flag=True, default=False, help='Delete the old checkpoint for this thread before running.'
 )
-@click.option(
-    '--langsmith-tracing', is_flag=True, default=False, help='Enable LangSmith tracing (disabled by default).'
-)
 @handle_service_errors
 @agent_logging_to_console(enabled=False)
 def create_tools_cmd(
@@ -70,7 +67,6 @@ def create_tools_cmd(
     thread_id: str | None,
     *,
     drop_old: bool,
-    langsmith_tracing: bool,
 ) -> None:
     """Create tools automatically, or create one manually with --name."""
     from bioflow_ai.services.development.tool_generation import create_tool_manually, init_tools
@@ -97,7 +93,6 @@ def create_tools_cmd(
                 cast('str', function),
                 cast('str', thread_id),
                 drop_old=drop_old,
-                langsmith_tracing=langsmith_tracing,
                 on_event=create_progress_renderer(),
             )
         )
@@ -106,7 +101,7 @@ def create_tools_cmd(
     if drop_old:
         message = '--drop-old can only be used in manual creation mode'
         raise click.UsageError(message)
-    asyncio.run(init_tools(index, langsmith_tracing=langsmith_tracing, on_event=create_progress_renderer()))
+    asyncio.run(init_tools(index, on_event=create_progress_renderer()))
 
 
 @cli.command()
@@ -124,20 +119,13 @@ def read_interrupt_cmd(index: int) -> None:
 @click.argument('index', type=int)
 @click.option('--message', '-m', type=str, default=None, help='Message to send when resuming the run.')
 @click.option('--approve', is_flag=True, default=False, help='Approve the interrupted action.')
-@click.option(
-    '--langsmith-tracing', is_flag=True, default=False, help='Enable LangSmith tracing (disabled by default).'
-)
 @handle_service_errors
 @agent_logging_to_console(enabled=False)
-def continue_run_cmd(index: int, message: str | None, *, approve: bool, langsmith_tracing: bool) -> None:
+def continue_run_cmd(index: int, message: str | None, *, approve: bool) -> None:
     """Resume the tool creation task at the specified index."""
     from bioflow_ai.services.development.tool_generation import continue_run
 
-    asyncio.run(
-        continue_run(
-            index, message, approve=approve, langsmith_tracing=langsmith_tracing, on_event=create_progress_renderer()
-        )
-    )
+    asyncio.run(continue_run(index, message, approve=approve, on_event=create_progress_renderer()))
 
 
 @cli.command()

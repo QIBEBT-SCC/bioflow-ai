@@ -419,9 +419,70 @@
     }
     .badge-model { background: var(--model-bg); color: var(--model-fg); border-color: var(--model-border); }
     .badge-tool { background: var(--tool-bg); color: var(--tool-fg); border-color: var(--tool-border); }
+    .badge-subagent { background: #e0f2fe; color: #0369a1; border-color: #bae6fd; }
     .badge-life { background: var(--life-bg); color: var(--life-fg); border-color: var(--life-border); }
     .badge-err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-border); }
     .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
+
+    .subagent-group {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 4px;
+      padding-left: 12px;
+      border-left: 3px solid #38bdf8;
+    }
+    .subagent-card {
+      border: 1px solid #bae6fd;
+      border-radius: 8px;
+      background: #f8fafc;
+      box-shadow: var(--shadow);
+    }
+    .subagent-card.is-hidden {
+      display: none;
+    }
+    .subagent-card > summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px;
+      background: #f0f9ff;
+      border-radius: 8px;
+    }
+    .subagent-card[open] > summary {
+      border-bottom: 1px solid #bae6fd;
+      border-radius: 8px 8px 0 0;
+    }
+    .subagent-card > summary::-webkit-details-marker { display: none; }
+    .subagent-body {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .subagent-body .step-card {
+      margin-bottom: 0;
+    }
+    .outline-sub-badge {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: #0369a1;
+      background: #e0f2fe;
+      padding: 0 5px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .outline-sub-header {
+      font-size: 11px;
+      font-weight: 700;
+      color: #0369a1;
+      padding: 4px 8px;
+      font-family: var(--mono);
+    }
 
     .step-title {
       font-weight: 700;
@@ -870,6 +931,311 @@
   </div>
 {% endmacro %}
 
+{% macro render_step(step, is_root=False) %}
+  <article
+    class="step-card {% if step.has_error %}has-error{% endif %}"
+    id="step-{{ step.index }}"
+    data-step-index="{{ step.index }}"
+    data-root-step="{{ '1' if is_root else '0' }}"
+    data-event-type="{{ step.event_type }}"
+    data-tool-name="{{ step.tool_name or '' }}"
+    data-has-error="{{ '1' if step.has_error else '0' }}"
+  >
+    <div class="step-header">
+      <div class="step-left">
+        <span class="step-num">#{{ step.index }}</span>
+        {% if step.event_type == 'model_call' %}
+          <span class="badge badge-model">{{ step.badge_label }}</span>
+        {% elif step.event_type == 'tool_call' %}
+          <span class="badge badge-tool">{{ step.badge_label }}</span>
+        {% else %}
+          <span class="badge badge-life">{{ step.badge_label }}</span>
+        {% endif %}
+        {% if step.has_error %}<span class="badge badge-err">ERROR</span>{% endif %}
+        <span class="step-title">{{ step.title }}</span>
+        {% if step.subtitle %}<span class="step-subtitle">{{ step.subtitle }}</span>{% endif %}
+      </div>
+      <div class="step-right">
+        {% if step.linked_model_step %}
+          <a class="pill" href="#step-{{ step.linked_model_step }}">← Model #{{ step.linked_model_step }}</a>
+        {% endif %}
+        {% for pill in step.token_pills %}
+          <span class="pill">{{ pill }}</span>
+        {% endfor %}
+        {% if step.duration_display %}
+          <span class="pill">{{ step.duration_display }}</span>
+        {% endif %}
+        {% if step.started_at %}
+          <span class="step-subtitle">{{ step.started_at }}</span>
+        {% endif %}
+        <button type="button" class="btn btn-xs step-collapse-btn">Collapse</button>
+      </div>
+    </div>
+
+    <div class="step-body">
+      {% if step.error_type or step.error_message %}
+        <div class="banner banner-err">
+          <strong>{{ step.error_type or 'Error' }}:</strong>
+          <pre style="margin:6px 0 0; white-space:pre-wrap; font-family:var(--mono);">{{ step.error_message }}</pre>
+        </div>
+      {% endif %}
+
+      {% if step.event_type == 'model_call' %}
+        {% if step.context_compacted %}
+          <div class="banner banner-warn">
+            Context compacted: message count changed from {{ step.compacted_from_count }} to {{ step.context_message_count }}.
+          </div>
+        {% endif %}
+        {% if step.system_prompt_changed and step.system_prompt_text %}
+          <details class="drawer">
+            <summary>System Prompt Updated in This Call</summary>
+            <div class="drawer-body"><pre class="plain-output">{{ step.system_prompt_text }}</pre></div>
+          </details>
+        {% endif %}
+        {% if step.tools_changed and step.tools_changed_summary %}
+          <div class="banner">Tool schemas changed in this call ({{ step.tools_changed_summary }}).</div>
+        {% endif %}
+
+        {% if step.new_input_messages %}
+          <details class="drawer" open>
+            <summary>New Input / Context Update ({{ step.new_input_messages | length }})</summary>
+            <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
+              {% for msg in step.new_input_messages %}
+                {{ render_message(msg) }}
+              {% endfor %}
+            </div>
+          </details>
+        {% endif %}
+
+        {% for msg in step.response_messages %}
+          {{ render_message(msg) }}
+        {% endfor %}
+
+        {% if step.structured_response_json %}
+          <div class="block-box">
+            <div class="block-header">
+              <span>Structured Response</span>
+              <button type="button" class="btn btn-xs copy-btn">Copy</button>
+            </div>
+            <div class="block-content">
+              <pre class="code-block" data-copy-source>{{ step.structured_response_json }}</pre>
+            </div>
+          </div>
+        {% endif %}
+
+        {% if step.model_command %}
+          {{ render_command(step.model_command) }}
+        {% endif %}
+
+        {% if step.model_settings_json %}
+          <details class="drawer">
+            <summary>Model Request Settings</summary>
+            <div class="drawer-body"><pre class="code-block">{{ step.model_settings_json }}</pre></div>
+          </details>
+        {% endif %}
+
+      {% elif step.event_type == 'tool_call' %}
+        <div class="block-box">
+          <div class="block-header">
+            <span>Tool Arguments</span>
+            <button type="button" class="btn btn-xs copy-btn">Copy JSON</button>
+          </div>
+          <div class="block-content toggle-group">
+            {% if step.tool_call_args_json %}
+              <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
+                <button type="button" class="btn btn-xs active" data-mode-btn="kv">Arguments</button>
+                <button type="button" class="btn btn-xs" data-mode-btn="json">Raw JSON</button>
+              </div>
+              <div data-mode-panel="kv">
+                {% if step.tool_call_args_items %}
+                  <table class="kv-table">
+                    {% for item in step.tool_call_args_items %}
+                      <tr>
+                        <th>{{ item.key }}</th>
+                        <td>{% if item.is_multiline %}<pre>{{ item.value }}</pre>{% else %}<code>{{ item.value }}</code>{% endif %}</td>
+                      </tr>
+                    {% endfor %}
+                  </table>
+                {% else %}
+                  <span class="step-subtitle">(no arguments)</span>
+                {% endif %}
+              </div>
+              <pre class="code-block hidden" data-mode-panel="json" data-copy-source>{{ step.tool_call_args_json }}</pre>
+            {% else %}
+              <span class="step-subtitle">(no arguments)</span>
+            {% endif %}
+          </div>
+        </div>
+
+        {% if step.child_spans %}
+          <div class="subagent-group">
+            {% for sub in step.child_spans %}
+              {{ render_subagent(sub) }}
+            {% endfor %}
+          </div>
+        {% endif %}
+
+        {% if step.tool_response_view %}
+          {{ render_tool_response(step.tool_response_view) }}
+        {% elif step.tool_command_view %}
+          {{ render_command(step.tool_command_view) }}
+        {% elif step.tool_raw_response_json %}
+          <div class="block-box">
+            <div class="block-header">
+              <span>Tool Output</span>
+              <button type="button" class="btn btn-xs copy-btn">Copy</button>
+            </div>
+            <div class="block-content">
+              <pre class="code-block" data-copy-source>{{ step.tool_raw_response_json }}</pre>
+            </div>
+          </div>
+        {% endif %}
+
+      {% else %}
+        {% if step.lifecycle_context_json %}
+          <details class="drawer">
+            <summary>Runtime Context</summary>
+            <div class="drawer-body"><pre class="code-block">{{ step.lifecycle_context_json }}</pre></div>
+          </details>
+        {% endif %}
+        {% if step.lifecycle_messages %}
+          <details class="drawer" {% if step.event_type == 'agent_start' %}open{% endif %}>
+            <summary>Messages in State ({{ step.lifecycle_messages | length }})</summary>
+            <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
+              {% for msg in step.lifecycle_messages %}
+                {{ render_message(msg) }}
+              {% endfor %}
+            </div>
+          </details>
+        {% endif %}
+      {% endif %}
+
+      {% if step.state_json %}
+        <details class="drawer">
+          <summary>Agent State Snapshot</summary>
+          <div class="drawer-body"><pre class="code-block">{{ step.state_json }}</pre></div>
+        </details>
+      {% elif step.state_unchanged_since_step %}
+        <div>
+          <a class="pill" href="#step-{{ step.state_unchanged_since_step }}">
+            State unchanged since Step #{{ step.state_unchanged_since_step }}
+          </a>
+        </div>
+      {% endif %}
+
+      <details class="drawer">
+        <summary>
+          Raw Event JSON
+          {% if step.raw_event_summarized %}
+            <span class="step-subtitle">(repeated context arrays &amp; encrypted reasoning summarized; use --include-raw-events for verbatim JSON)</span>
+          {% endif %}
+        </summary>
+        <div class="drawer-body">
+          <div style="display:flex; justify-content:flex-end; margin-bottom:6px;">
+            <button type="button" class="btn btn-xs copy-btn">Copy</button>
+          </div>
+          <pre class="code-block scrollable-tall" data-copy-source>{{ step.raw_event_json }}</pre>
+        </div>
+      </details>
+    </div>
+  </article>
+{% endmacro %}
+
+{% macro render_subagent(span, open_default=False) %}
+  <details class="subagent-card" data-subagent-name="{{ span.agent }}" {% if open_default %}open{% endif %}>
+    <summary>
+      <div class="step-left">
+        <span class="badge badge-subagent">SUBAGENT</span>
+        <span class="step-title">{{ span.agent }}</span>
+        <span class="status-pill status-{{ span.status }}">{{ span.status }}</span>
+        <span class="step-subtitle">
+          {{ span.model_call_count }} model · {{ span.tool_call_count }} tool
+          {% if span.subagent_count %} · {{ span.subagent_count }} nested{% endif %}
+          {% if span.error_count %} · {{ span.error_count }} err{% endif %}
+        </span>
+      </div>
+      <div class="step-right">
+        {% if span.usage.metered_calls > 0 %}
+          <span class="pill">{{ "{:,}".format(span.usage.total_tokens) }} tok</span>
+        {% endif %}
+        {% if span.duration_display %}
+          <span class="pill">{{ span.duration_display }}</span>
+        {% endif %}
+      </div>
+    </summary>
+    <div class="subagent-body">
+      {% if span.initial_system_prompt or span.initial_tools %}
+        <details class="drawer">
+          <summary>SubAgent Configuration · System Prompt &amp; Tools ({{ span.initial_tools | length }})</summary>
+          <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
+            {% if span.initial_system_prompt %}
+              <div class="block-box">
+                <div class="block-header">
+                  <span>System Prompt ({{ "{:,}".format(span.initial_system_prompt | length) }} chars)</span>
+                  <button type="button" class="btn btn-xs copy-btn">Copy</button>
+                </div>
+                <div class="block-content">
+                  <pre class="plain-output scrollable-tall" data-copy-source>{{ span.initial_system_prompt }}</pre>
+                </div>
+              </div>
+            {% endif %}
+            {% if span.initial_tools %}
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                {% for tool in span.initial_tools %}
+                  <details class="drawer">
+                    <summary><code>{{ tool.name }}</code>{% if tool.description %} — {{ tool.description.splitlines()[0][:120] }}{% endif %}</summary>
+                    <div class="drawer-body" style="display:flex; flex-direction:column; gap:8px;">
+                      {% if tool.description %}
+                        <pre class="plain-output">{{ tool.description }}</pre>
+                      {% endif %}
+                      {% if tool.schema_json %}
+                        <pre class="code-block">{{ tool.schema_json }}</pre>
+                      {% endif %}
+                    </div>
+                  </details>
+                {% endfor %}
+              </div>
+            {% endif %}
+          </div>
+        </details>
+      {% endif %}
+      {% for child_step in span.steps %}
+        {{ render_step(child_step, is_root=False) }}
+      {% endfor %}
+    </div>
+  </details>
+{% endmacro %}
+
+{% macro render_outline_step(step, indent=0) %}
+  <a
+    class="outline-item {% if step.has_error %}has-error{% endif %}"
+    style="{% if indent %}padding-left:{{ 8 + indent * 12 }}px;{% endif %}"
+    href="#step-{{ step.index }}"
+    data-step-target="{{ step.index }}"
+    data-event-type="{{ step.event_type }}"
+    data-tool-name="{{ step.tool_name or '' }}"
+    data-has-error="{{ '1' if step.has_error else '0' }}"
+  >
+    <span class="outline-num">#{{ step.index }}</span>
+    {% if step.has_error %}<span class="err-dot" title="Error"></span>{% endif %}
+    <span class="outline-label">{{ step.badge_label }} · {{ step.title }}</span>
+    {% if step.child_spans %}<span class="outline-sub-badge">↳{{ step.child_spans | length }}</span>{% endif %}
+    {% if step.duration_display %}<span class="outline-dur">{{ step.duration_display }}</span>{% endif %}
+  </a>
+  {% for sub in step.child_spans %}
+    {{ render_outline_subagent(sub, indent=indent + 1) }}
+  {% endfor %}
+{% endmacro %}
+
+{% macro render_outline_subagent(span, indent=0) %}
+  <div class="outline-sub-header" style="padding-left:{{ 8 + indent * 12 }}px;">
+    ↳ {{ span.agent }} ({{ span.steps | length }})
+  </div>
+  {% for child_step in span.steps %}
+    {{ render_outline_step(child_step, indent=indent + 1) }}
+  {% endfor %}
+{% endmacro %}
+
 <div class="layout" id="app-layout">
   <aside class="sidebar">
     <div class="sidebar-title">
@@ -877,19 +1243,10 @@
     </div>
     <nav class="outline-list" id="outline-list">
       {% for step in steps %}
-        <a
-          class="outline-item {% if step.has_error %}has-error{% endif %}"
-          href="#step-{{ step.index }}"
-          data-step-target="{{ step.index }}"
-          data-event-type="{{ step.event_type }}"
-          data-tool-name="{{ step.tool_name or '' }}"
-          data-has-error="{{ '1' if step.has_error else '0' }}"
-        >
-          <span class="outline-num">#{{ step.index }}</span>
-          {% if step.has_error %}<span class="err-dot" title="Error"></span>{% endif %}
-          <span class="outline-label">{{ step.badge_label }} · {{ step.title }}</span>
-          {% if step.duration_display %}<span class="outline-dur">{{ step.duration_display }}</span>{% endif %}
-        </a>
+        {{ render_outline_step(step, indent=0) }}
+      {% endfor %}
+      {% for stage in root_child_spans %}
+        {{ render_outline_subagent(stage, indent=0) }}
       {% endfor %}
     </nav>
   </aside>
@@ -917,7 +1274,9 @@
         <div class="kpi-card">
           <div class="kpi-label">Model Calls</div>
           <div class="kpi-value">{{ model_call_count }}</div>
-          <div class="kpi-sub">{{ event_count }} total events</div>
+          <div class="kpi-sub">
+            {{ event_count }} total events{% if subagent_count %} · {{ subagent_count }} subagents{% endif %}
+          </div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Tool Calls</div>
@@ -1030,204 +1389,10 @@
 
     <section id="timeline">
       {% for step in steps %}
-        <article
-          class="step-card {% if step.has_error %}has-error{% endif %}"
-          id="step-{{ step.index }}"
-          data-step-index="{{ step.index }}"
-          data-event-type="{{ step.event_type }}"
-          data-tool-name="{{ step.tool_name or '' }}"
-          data-has-error="{{ '1' if step.has_error else '0' }}"
-        >
-          <div class="step-header">
-            <div class="step-left">
-              <span class="step-num">#{{ step.index }}</span>
-              {% if step.event_type == 'model_call' %}
-                <span class="badge badge-model">{{ step.badge_label }}</span>
-              {% elif step.event_type == 'tool_call' %}
-                <span class="badge badge-tool">{{ step.badge_label }}</span>
-              {% else %}
-                <span class="badge badge-life">{{ step.badge_label }}</span>
-              {% endif %}
-              {% if step.has_error %}<span class="badge badge-err">ERROR</span>{% endif %}
-              <span class="step-title">{{ step.title }}</span>
-              {% if step.subtitle %}<span class="step-subtitle">{{ step.subtitle }}</span>{% endif %}
-            </div>
-            <div class="step-right">
-              {% if step.linked_model_step %}
-                <a class="pill" href="#step-{{ step.linked_model_step }}">← Model #{{ step.linked_model_step }}</a>
-              {% endif %}
-              {% for pill in step.token_pills %}
-                <span class="pill">{{ pill }}</span>
-              {% endfor %}
-              {% if step.duration_display %}
-                <span class="pill">{{ step.duration_display }}</span>
-              {% endif %}
-              {% if step.started_at %}
-                <span class="step-subtitle">{{ step.started_at }}</span>
-              {% endif %}
-              <button type="button" class="btn btn-xs step-collapse-btn">Collapse</button>
-            </div>
-          </div>
-
-          <div class="step-body">
-            {% if step.error_type or step.error_message %}
-              <div class="banner banner-err">
-                <strong>{{ step.error_type or 'Error' }}:</strong>
-                <pre style="margin:6px 0 0; white-space:pre-wrap; font-family:var(--mono);">{{ step.error_message }}</pre>
-              </div>
-            {% endif %}
-
-            {% if step.event_type == 'model_call' %}
-              {% if step.context_compacted %}
-                <div class="banner banner-warn">
-                  Context compacted: message count changed from {{ step.compacted_from_count }} to {{ step.context_message_count }}.
-                </div>
-              {% endif %}
-              {% if step.system_prompt_changed and step.system_prompt_text %}
-                <details class="drawer">
-                  <summary>System Prompt Updated in This Call</summary>
-                  <div class="drawer-body"><pre class="plain-output">{{ step.system_prompt_text }}</pre></div>
-                </details>
-              {% endif %}
-              {% if step.tools_changed and step.tools_changed_summary %}
-                <div class="banner">Tool schemas changed in this call ({{ step.tools_changed_summary }}).</div>
-              {% endif %}
-
-              {% if step.new_input_messages %}
-                <details class="drawer" open>
-                  <summary>New Input / Context Update ({{ step.new_input_messages | length }})</summary>
-                  <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
-                    {% for msg in step.new_input_messages %}
-                      {{ render_message(msg) }}
-                    {% endfor %}
-                  </div>
-                </details>
-              {% endif %}
-
-              {% for msg in step.response_messages %}
-                {{ render_message(msg) }}
-              {% endfor %}
-
-              {% if step.structured_response_json %}
-                <div class="block-box">
-                  <div class="block-header">
-                    <span>Structured Response</span>
-                    <button type="button" class="btn btn-xs copy-btn">Copy</button>
-                  </div>
-                  <div class="block-content">
-                    <pre class="code-block" data-copy-source>{{ step.structured_response_json }}</pre>
-                  </div>
-                </div>
-              {% endif %}
-
-              {% if step.model_command %}
-                {{ render_command(step.model_command) }}
-              {% endif %}
-
-              {% if step.model_settings_json %}
-                <details class="drawer">
-                  <summary>Model Request Settings</summary>
-                  <div class="drawer-body"><pre class="code-block">{{ step.model_settings_json }}</pre></div>
-                </details>
-              {% endif %}
-
-            {% elif step.event_type == 'tool_call' %}
-              <div class="block-box">
-                <div class="block-header">
-                  <span>Tool Arguments</span>
-                  <button type="button" class="btn btn-xs copy-btn">Copy JSON</button>
-                </div>
-                <div class="block-content toggle-group">
-                  {% if step.tool_call_args_json %}
-                    <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
-                      <button type="button" class="btn btn-xs active" data-mode-btn="kv">Arguments</button>
-                      <button type="button" class="btn btn-xs" data-mode-btn="json">Raw JSON</button>
-                    </div>
-                    <div data-mode-panel="kv">
-                      {% if step.tool_call_args_items %}
-                        <table class="kv-table">
-                          {% for item in step.tool_call_args_items %}
-                            <tr>
-                              <th>{{ item.key }}</th>
-                              <td>{% if item.is_multiline %}<pre>{{ item.value }}</pre>{% else %}<code>{{ item.value }}</code>{% endif %}</td>
-                            </tr>
-                          {% endfor %}
-                        </table>
-                      {% else %}
-                        <span class="step-subtitle">(no arguments)</span>
-                      {% endif %}
-                    </div>
-                    <pre class="code-block hidden" data-mode-panel="json" data-copy-source>{{ step.tool_call_args_json }}</pre>
-                  {% else %}
-                    <span class="step-subtitle">(no arguments)</span>
-                  {% endif %}
-                </div>
-              </div>
-
-              {% if step.tool_response_view %}
-                {{ render_tool_response(step.tool_response_view) }}
-              {% elif step.tool_command_view %}
-                {{ render_command(step.tool_command_view) }}
-              {% elif step.tool_raw_response_json %}
-                <div class="block-box">
-                  <div class="block-header">
-                    <span>Tool Output</span>
-                    <button type="button" class="btn btn-xs copy-btn">Copy</button>
-                  </div>
-                  <div class="block-content">
-                    <pre class="code-block" data-copy-source>{{ step.tool_raw_response_json }}</pre>
-                  </div>
-                </div>
-              {% endif %}
-
-            {% else %}
-              {% if step.lifecycle_context_json %}
-                <details class="drawer">
-                  <summary>Runtime Context</summary>
-                  <div class="drawer-body"><pre class="code-block">{{ step.lifecycle_context_json }}</pre></div>
-                </details>
-              {% endif %}
-              {% if step.lifecycle_messages %}
-                <details class="drawer" {% if step.event_type == 'agent_start' %}open{% endif %}>
-                  <summary>Messages in State ({{ step.lifecycle_messages | length }})</summary>
-                  <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
-                    {% for msg in step.lifecycle_messages %}
-                      {{ render_message(msg) }}
-                    {% endfor %}
-                  </div>
-                </details>
-              {% endif %}
-            {% endif %}
-
-            {% if step.state_json %}
-              <details class="drawer">
-                <summary>Agent State Snapshot</summary>
-                <div class="drawer-body"><pre class="code-block">{{ step.state_json }}</pre></div>
-              </details>
-            {% elif step.state_unchanged_since_step %}
-              <div>
-                <a class="pill" href="#step-{{ step.state_unchanged_since_step }}">
-                  State unchanged since Step #{{ step.state_unchanged_since_step }}
-                </a>
-              </div>
-            {% endif %}
-
-            <details class="drawer">
-              <summary>
-                Raw Event JSON
-                {% if step.raw_event_summarized %}
-                  <span class="step-subtitle">(repeated context arrays &amp; encrypted reasoning summarized; use --include-raw-events for verbatim JSON)</span>
-                {% endif %}
-              </summary>
-              <div class="drawer-body">
-                <div style="display:flex; justify-content:flex-end; margin-bottom:6px;">
-                  <button type="button" class="btn btn-xs copy-btn">Copy</button>
-                </div>
-                <pre class="code-block scrollable-tall" data-copy-source>{{ step.raw_event_json }}</pre>
-              </div>
-            </details>
-          </div>
-        </article>
+        {{ render_step(step, is_root=True) }}
+      {% endfor %}
+      {% for stage in root_child_spans %}
+        {{ render_subagent(stage, open_default=True) }}
       {% endfor %}
     </section>
   </main>
@@ -1244,12 +1409,35 @@
     const expandAllBtn = document.getElementById('expand-all-btn');
     const collapseAllBtn = document.getElementById('collapse-all-btn');
     const stepCards = Array.from(document.querySelectorAll('.step-card'));
+    const rootStepCards = Array.from(document.querySelectorAll('#timeline > .step-card'));
+    const rootStageCards = Array.from(document.querySelectorAll('#timeline > .subagent-card'));
+    const subagentCards = Array.from(document.querySelectorAll('.subagent-card'));
     const outlineItems = Array.from(document.querySelectorAll('.outline-item'));
     const toolChips = Array.from(document.querySelectorAll('.tool-chip'));
 
     let activeType = 'all';
     let activeTool = '';
     let searchQuery = '';
+
+    function cardMatchesFilters(card, q) {
+      const eventType = card.dataset.eventType || '';
+      const toolName = card.dataset.toolName || '';
+      const hasError = card.dataset.hasError === '1';
+
+      let matchesType = true;
+      if (activeType === 'model_call') matchesType = eventType === 'model_call';
+      else if (activeType === 'tool_call') matchesType = eventType === 'tool_call';
+      else if (activeType === 'lifecycle') matchesType = eventType !== 'model_call' && eventType !== 'tool_call';
+      else if (activeType === 'errors') matchesType = hasError;
+
+      let matchesTool = true;
+      if (activeTool) {
+        matchesTool = toolName === activeTool || card.textContent.toLowerCase().includes(activeTool.toLowerCase());
+      }
+
+      const matchesSearch = !q || card.textContent.toLowerCase().includes(q);
+      return matchesType && matchesTool && matchesSearch;
+    }
 
     function applyFilters() {
       const q = searchQuery.trim().toLowerCase();
@@ -1260,32 +1448,39 @@
         outlineByStep.set(item.dataset.stepTarget, item);
       }
 
-      for (const card of stepCards) {
-        const eventType = card.dataset.eventType || '';
-        const toolName = card.dataset.toolName || '';
-        const hasError = card.dataset.hasError === '1';
-
-        let matchesType = true;
-        if (activeType === 'model_call') matchesType = eventType === 'model_call';
-        else if (activeType === 'tool_call') matchesType = eventType === 'tool_call';
-        else if (activeType === 'lifecycle') matchesType = eventType !== 'model_call' && eventType !== 'tool_call';
-        else if (activeType === 'errors') matchesType = hasError;
-
-        let matchesTool = true;
-        if (activeTool) {
-          matchesTool = toolName === activeTool || (eventType === 'model_call' && card.textContent.toLowerCase().includes(activeTool.toLowerCase()));
+      if (rootStepCards.length > 0) {
+        for (const card of rootStepCards) {
+          const visible = cardMatchesFilters(card, q);
+          card.classList.toggle('is-hidden', !visible);
+          const outline = outlineByStep.get(card.dataset.stepIndex);
+          if (outline) outline.classList.toggle('is-hidden', !visible);
+          if (visible) visibleCount += 1;
         }
-
-        const matchesSearch = !q || card.textContent.toLowerCase().includes(q);
-        const visible = matchesType && matchesTool && matchesSearch;
-
-        card.classList.toggle('is-hidden', !visible);
-        const outline = outlineByStep.get(card.dataset.stepIndex);
-        if (outline) outline.classList.toggle('is-hidden', !visible);
-        if (visible) visibleCount += 1;
+        matchCountEl.textContent = `${visibleCount} / ${rootStepCards.length}`;
+      } else {
+        for (const card of stepCards) {
+          const visible = cardMatchesFilters(card, q);
+          card.classList.toggle('is-hidden', !visible);
+          const outline = outlineByStep.get(card.dataset.stepIndex);
+          if (outline) outline.classList.toggle('is-hidden', !visible);
+          if (visible) visibleCount += 1;
+        }
+        for (const stage of rootStageCards) {
+          const hasVisibleStep = stage.querySelector('.step-card:not(.is-hidden)') !== null;
+          stage.classList.toggle('is-hidden', !hasVisibleStep);
+        }
+        matchCountEl.textContent = `${visibleCount} / ${stepCards.length}`;
       }
 
-      matchCountEl.textContent = `${visibleCount} / ${stepCards.length}`;
+      if (q || activeTool) {
+        for (const sub of subagentCards) {
+          const text = sub.textContent.toLowerCase();
+          const matchQ = !q || text.includes(q);
+          const matchTool = !activeTool || text.includes(activeTool.toLowerCase());
+          if (matchQ && matchTool) sub.open = true;
+        }
+      }
+
       for (const chip of toolChips) {
         chip.classList.toggle('active', chip.dataset.filterTool === activeTool && activeTool !== '');
       }
@@ -1330,6 +1525,9 @@
         const btn = card.querySelector('.step-collapse-btn');
         if (btn) btn.textContent = 'Collapse';
       }
+      for (const sub of subagentCards) {
+        sub.open = true;
+      }
     });
 
     collapseAllBtn.addEventListener('click', () => {
@@ -1337,6 +1535,9 @@
         card.classList.add('collapsed');
         const btn = card.querySelector('.step-collapse-btn');
         if (btn) btn.textContent = 'Expand';
+      }
+      for (const sub of subagentCards) {
+        sub.open = false;
       }
     });
 

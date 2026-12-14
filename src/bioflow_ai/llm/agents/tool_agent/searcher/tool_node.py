@@ -8,6 +8,7 @@ from bioflow_ai.llm.middleware import (
     ChatAttachmentMiddleware,
     DisableParallelToolCallsMiddleware,
     EndLoopMiddleware,
+    SaveMessagesMiddleware,
     TokenStatisticMiddleware,
     ToolCreationProgressMiddleware,
 )
@@ -99,6 +100,7 @@ def build_search_exist_tool_agent() -> 'CompiledStateGraph[Any, BaseContext, Any
             DisableParallelToolCallsMiddleware(disabled_tools={'select_tool'}),
             EndLoopMiddleware(),
             ToolCreationProgressMiddleware(),
+            SaveMessagesMiddleware('search_exist_node'),
             ChatAttachmentMiddleware(),
             TokenStatisticMiddleware('search_exist_node', **metadata),
         ],

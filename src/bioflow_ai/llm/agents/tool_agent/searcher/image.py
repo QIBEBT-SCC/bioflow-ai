@@ -8,6 +8,7 @@ from bioflow_ai.llm.middleware import (
     DisableParallelToolCallsMiddleware,
     EndLoopMiddleware,
     ParentHandoffMiddleware,
+    SaveMessagesMiddleware,
     TokenStatisticMiddleware,
     ToolCreationProgressMiddleware,
 )
@@ -58,6 +59,7 @@ def build_search_image_agent() -> 'CompiledStateGraph[Any, BaseContext, Any, Any
             ParentHandoffMiddleware(),
             EndLoopMiddleware(),
             ToolCreationProgressMiddleware(),
+            SaveMessagesMiddleware('search_image'),
             ChatAttachmentMiddleware(),
             TokenStatisticMiddleware('search_image', **metadata),
         ],

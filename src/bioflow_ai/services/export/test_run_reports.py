@@ -67,7 +67,7 @@ def _final_report(event: dict[str, Any]) -> Mapping[str, Any] | None:
     if report is None:
         return None
     if not isinstance(report, Mapping):
-        msg = f'Invalid test-run report in trajectory event {event.get("event_id", "unknown")}: expected an object.'
+        msg = f'Invalid test-run report in trajectory event {event.get("trace_id", "unknown")}: expected an object.'
         raise TypeError(msg)
     return report
 
@@ -192,7 +192,7 @@ def _load_tool_records(db_path: Path) -> list[_ToolRecord]:
     return [
         _ToolRecord(
             lookup_id=f'tool_{task_index}_{tool_name}',
-            run_id=f'test_run:{thread_id}' if thread_id is not None else None,
+            run_id=str(thread_id) if thread_id is not None else None,
             tool_uid=str(tool_uid),
         )
         for task_index, tool_name, thread_id, tool_uid in rows
@@ -263,14 +263,17 @@ def export_test_run_reports(
     first_attempts: dict[str, _ReportAttempt] = {}
     run_ids: set[str] = set()
     event_count = 0
-    events = iter_trajectory_events(trajectory_root, agent_name=TEST_RUN_AGENT)
+    events = iter_trajectory_events(trajectory_root, root_agent='tool_generator', agent_name=TEST_RUN_AGENT)
     for event in with_progress(events, progress):
         if not isinstance(event, dict) or event.get('agent') != TEST_RUN_AGENT:
             msg = 'Invalid test-run trajectory event.'
             raise ValueError(msg)
-        run_id = event.get('run_id')
+        trace_id = event.get('trace_id')
+        run_id = event.get('thread_id') or (
+            trace_id.split(':', 1)[-1] if isinstance(trace_id, str) and ':' in trace_id else ''
+        )
         if not isinstance(run_id, str) or not run_id:
-            msg = f'Invalid run ID in test-run trajectory event {event.get("event_id", "unknown")}.'
+            msg = f'Invalid run ID in test-run trajectory event {trace_id or "unknown"}.'
             raise ValueError(msg)
         event_count += 1
         run_ids.add(run_id)
