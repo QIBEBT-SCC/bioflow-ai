@@ -280,10 +280,11 @@ def get_downstream_node_log(
     node_id: str,
     session: SessionDep,
     current_user: UserDep,
+    offset: Annotated[int | None, Query(ge=0)] = None,
 ) -> DownstreamNodeLogResponse:
     del current_user
     try:
-        return downstream_service.read_node_log(session, project_id, wf_uid, run_uid, node_id)
+        return downstream_service.read_node_log(session, project_id, wf_uid, run_uid, node_id, offset=offset)
     except downstream_service.DownstreamServiceError as error:
         _raise_service_error(error)
 
