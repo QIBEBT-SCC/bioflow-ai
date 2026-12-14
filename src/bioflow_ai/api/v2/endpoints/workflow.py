@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.status import (
     HTTP_202_ACCEPTED,
@@ -31,7 +32,7 @@ from bioflow_ai.crud import node_run as node_run_crud
 from bioflow_ai.crud import project_workflow as project_workflow_crud
 from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.crud.resource import sample as sample_crud
-from bioflow_ai.infrastructure.database import SessionDep
+from bioflow_ai.infrastructure.database import SessionDep, engine
 from bioflow_ai.infrastructure.redis.client import monitor_redis_client
 from bioflow_ai.models.project import Project
 from bioflow_ai.models.workflow import NodeRun, Workflow, WorkflowRun
@@ -397,20 +398,30 @@ def cancel_run(uid: uuid.UUID, session: SessionDep, current_user: MemberDep) -> 
 
 
 _SSE_KEEPALIVE_INTERVAL_TICKS = 15
+_SSE_STREAM_HEADERS = {'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'}
+
+
+def _read_run_snapshot(uid: uuid.UUID, owner_id: int, *, is_admin: bool) -> WorkflowRunPublic | None:
+    with Session(engine) as poll_session:
+        run = run_crud.get(poll_session, uid)
+        if run is None or (run.owner_id != owner_id and not is_admin):
+            return None
+        return runs.to_public(poll_session, run)
 
 
 async def _stream_run_updates(
     uid: uuid.UUID,
-    session: Session,
-    user: CurrentUser,
+    owner_id: int,
+    *,
+    is_admin: bool,
     request: Request,
 ) -> AsyncGenerator[str]:
     last_payload: str | None = None
     idle_ticks = 0
     while not await request.is_disconnected():
-        session.expire_all()
-        run = _owned_run(session, uid, user)
-        public = runs.to_public(session, run)
+        public = await run_in_threadpool(_read_run_snapshot, uid, owner_id, is_admin=is_admin)
+        if public is None:
+            return
         payload = public.model_dump_json()
         if payload != last_payload:
             last_payload = payload
@@ -435,10 +446,13 @@ def stream_run(
 ) -> StreamingResponse:
     """Stream run updates until all branches converge and settled=true."""
     _owned_run(session, uid, current_user)
+    owner_id = current_user.id
+    is_admin = _is_admin(current_user)
+    session.close()
     return StreamingResponse(
-        _stream_run_updates(uid, session, current_user, request),
+        _stream_run_updates(uid, owner_id, is_admin=is_admin, request=request),
         media_type='text/event-stream',
-        headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+        headers=_SSE_STREAM_HEADERS,
     )
 
 
@@ -893,36 +907,54 @@ def get_node_log(
     }
 
 
+def _read_node_log_tick(
+    uid: uuid.UUID,
+    owner_id: int,
+    *,
+    is_admin: bool,
+    offset: int,
+) -> tuple[NodeRunStatus, str, int, bool] | None:
+    with Session(engine) as poll_session:
+        node = node_run_crud.get(poll_session, uid)
+        if node is None:
+            return None
+        run = run_crud.get(poll_session, node.run_uid)
+        if run is None or (run.owner_id != owner_id and not is_admin):
+            return None
+        status = node.status
+        path = node_log_path(node)
+
+    if path is not None and path.is_file():
+        log_slice = read_log_delta(path, offset=offset, max_bytes=MAX_LOG_CHUNK_BYTES)
+        return status, log_slice.content, log_slice.offset, log_slice.offset < log_slice.total_bytes
+    return status, '', offset, False
+
+
 async def _stream_node_log(
     uid: uuid.UUID,
-    session: Session,
-    user: CurrentUser,
+    owner_id: int,
+    *,
+    is_admin: bool,
     request: Request,
     offset: int,
 ) -> AsyncGenerator[str]:
     idle_ticks = 0
     while not await request.is_disconnected():
-        session.expire_all()
-        node = _owned_node(session, uid, user)
-        path = node_log_path(node)
-        content = ''
-        has_more = False
-        if path is not None and path.is_file():
-            log_slice = read_log_delta(path, offset=offset, max_bytes=MAX_LOG_CHUNK_BYTES)
-            content = log_slice.content
-            offset = log_slice.offset
-            has_more = log_slice.offset < log_slice.total_bytes
+        tick = await run_in_threadpool(_read_node_log_tick, uid, owner_id, is_admin=is_admin, offset=offset)
+        if tick is None:
+            return
+        status, content, offset, has_more = tick
         if content:
             idle_ticks = 0
             yield f'data: {orjson.dumps({"content": content, "offset": offset}).decode()}\n\n'
-        elif node.status not in TERMINAL_NODE_STATUSES:
+        elif status not in TERMINAL_NODE_STATUSES:
             idle_ticks += 1
             if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:
                 idle_ticks = 0
                 yield ': keepalive\n\n'
         if has_more:
             continue
-        if node.status in TERMINAL_NODE_STATUSES:
+        if status in TERMINAL_NODE_STATUSES:
             return
         await asyncio.sleep(2)
 
@@ -937,8 +969,11 @@ def stream_node_log(
 ) -> StreamingResponse:
     """Stream log additions until the node reaches a terminal state."""
     _owned_node(session, uid, current_user)
+    owner_id = current_user.id
+    is_admin = _is_admin(current_user)
+    session.close()
     return StreamingResponse(
-        _stream_node_log(uid, session, current_user, request, offset),
+        _stream_node_log(uid, owner_id, is_admin=is_admin, request=request, offset=offset),
         media_type='text/event-stream',
-        headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+        headers=_SSE_STREAM_HEADERS,
     )
