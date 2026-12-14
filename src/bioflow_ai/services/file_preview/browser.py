@@ -3,9 +3,9 @@ import mimetypes
 from os import PathLike
 from pathlib import Path
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from starlette.responses import FileResponse, Response
-from starlette.status import HTTP_413_CONTENT_TOO_LARGE
+from starlette.status import HTTP_304_NOT_MODIFIED, HTTP_413_CONTENT_TOO_LARGE
 
 from bioflow_ai.schemas.workflow_run import OutputFileItem, OutputFileNode, OutputFolderItem
 
@@ -134,9 +134,40 @@ async def serve_file(file_path: FileSystemPath, *, inline: bool = False) -> Resp
         content = await asyncio.to_thread(file_path.read_bytes)
         return Response(content=content, media_type=effective_mime)
 
+    stat_result = await asyncio.to_thread(file_path.stat)
     return FileResponse(
         path=str(file_path),
         media_type=mime_type or 'application/octet-stream',
         filename=file_path.name,
+        stat_result=stat_result,
         content_disposition_type='inline' if inline else 'attachment',
     )
+
+
+def _normalize_etag(tag: str) -> str:
+    stripped = tag.strip()
+    if stripped.startswith('W/'):
+        return stripped[2:].strip()
+    return stripped
+
+
+def maybe_not_modified(request: Request, response: Response) -> Response:
+    """Return HTTP 304 when the client's ``If-None-Match`` header matches the response ETag."""
+    etag = response.headers.get('etag')
+    if_none_match = request.headers.get('if-none-match')
+    if not etag or not if_none_match:
+        return response
+
+    target = _normalize_etag(etag)
+    matched = if_none_match.strip() == '*' or any(
+        _normalize_etag(candidate) == target for candidate in if_none_match.split(',')
+    )
+    if not matched:
+        return response
+
+    headers = {
+        key: response.headers[key]
+        for key in ('etag', 'last-modified', 'cache-control', 'x-downstream-freshness')
+        if key in response.headers
+    }
+    return Response(status_code=HTTP_304_NOT_MODIFIED, headers=headers)

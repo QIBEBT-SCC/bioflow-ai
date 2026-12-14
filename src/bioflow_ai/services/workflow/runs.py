@@ -1,7 +1,8 @@
 """Creation, rerun and read models for durable workflow runs."""
 
-import io
+import contextlib
 import shutil
+import tempfile
 import uuid
 import zipfile
 from collections import Counter
@@ -723,14 +724,35 @@ def run_statistics(session: Session, *, owner_id: int | None, project_id: int | 
     )
 
 
+def cleanup_package_archive(archive_path: Path) -> None:
+    """Delete a temporary workflow package ZIP archive after streaming completes."""
+    with contextlib.suppress(OSError):
+        archive_path.unlink(missing_ok=True)
+
+
+def ensure_project_workflow_package_ready(
+    session: Session,
+    *,
+    project_id: int,
+    workflow_uid: uuid.UUID,
+    owner_id: int | None,
+) -> None:
+    """Validate that at least one current-generation run exists to package."""
+    current_runs = run_crud.list_for_workflow(
+        session, project_id=project_id, workflow_uid=workflow_uid, owner_id=owner_id
+    )
+    if not current_runs:
+        raise WorkflowRunNotFoundError(_NO_RUN)
+
+
 def package_project_workflow_runs(
     session: Session,
     *,
     project_id: int,
     workflow_uid: uuid.UUID,
     owner_id: int | None,
-) -> bytes:
-    """Build a zip containing only current-generation outputs."""
+) -> Path:
+    """Build a temporary zip file containing only current-generation outputs."""
     current_runs = run_crud.list_for_workflow(
         session, project_id=project_id, workflow_uid=workflow_uid, owner_id=owner_id
     )
@@ -740,21 +762,28 @@ def package_project_workflow_runs(
     sample_uids = [run.sample_uid for run in current_runs if run.sample_uid is not None]
     sample_names = {sample.uid: sample.sample_name for sample in sample_crud.get_by_uids(session, sample_uids)}
 
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, mode='w', compression=zipfile.ZIP_DEFLATED) as archive:
-        for run in current_runs:
-            run_dir = Path(run.base_dir)
-            if not run_dir.exists():
-                continue
-            root_name = (
-                f'{to_safe_path_segment(sample_names[run.sample_uid])}-{run.sample_uid}'
-                if run.sample_uid
-                else 'project'
-            )
-            for directory, subdirectories, filenames in run_dir.walk():
-                subdirectories[:] = [name for name in subdirectories if name != '.venv']
-                for filename in filenames:
-                    file_path = directory / filename
-                    if file_path.is_file():
-                        archive.write(file_path, arcname=Path(root_name) / file_path.relative_to(run_dir))
-    return buffer.getvalue()
+    with tempfile.NamedTemporaryFile(prefix='bioflow_runs_', suffix='.zip', delete=False) as tmp_file:
+        archive_path = Path(tmp_file.name)
+
+    try:
+        with zipfile.ZipFile(archive_path, mode='w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for run in current_runs:
+                run_dir = Path(run.base_dir)
+                if not run_dir.exists():
+                    continue
+                root_name = (
+                    f'{to_safe_path_segment(sample_names[run.sample_uid])}-{run.sample_uid}'
+                    if run.sample_uid
+                    else 'project'
+                )
+                for directory, subdirectories, filenames in run_dir.walk():
+                    subdirectories[:] = [name for name in subdirectories if name != '.venv']
+                    for filename in filenames:
+                        file_path = directory / filename
+                        if file_path.is_file():
+                            archive.write(file_path, arcname=Path(root_name) / file_path.relative_to(run_dir))
+    except BaseException:
+        cleanup_package_archive(archive_path)
+        raise
+
+    return archive_path

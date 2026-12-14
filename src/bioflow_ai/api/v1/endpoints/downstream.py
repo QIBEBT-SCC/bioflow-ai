@@ -38,7 +38,7 @@ from bioflow_ai.services.downstream import events as downstream_events
 from bioflow_ai.services.downstream import export as downstream_export
 from bioflow_ai.services.downstream import workflow as downstream_service
 from bioflow_ai.services.downstream import workspace as downstream_workspace
-from bioflow_ai.services.file_preview.browser import serve_file
+from bioflow_ai.services.file_preview.browser import maybe_not_modified, serve_file
 from bioflow_ai.utils.file.log_reader import DEFAULT_LOG_TAIL_BYTES, MAX_LOG_TAIL_BYTES
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 
@@ -361,6 +361,7 @@ async def get_downstream_node_artifact(
     project_id: int,
     wf_uid: uuid.UUID,
     node_id: str,
+    request: Request,
     session: SessionDep,
     current_user: UserDep,
     fmt: Annotated[Literal['png', 'svg'], Query(alias='format')] = 'png',
@@ -381,6 +382,9 @@ async def get_downstream_node_artifact(
         _raise_service_error(error)
     file_response = await serve_file(path, inline=not download)
     file_response.headers['X-Downstream-Freshness'] = freshness
+    if not download:
+        file_response.headers['Cache-Control'] = 'private, no-cache'
+        return maybe_not_modified(request, file_response)
     return file_response
 
 
@@ -404,6 +408,7 @@ async def get_downstream_output_file(
     project_id: int,
     wf_uid: uuid.UUID,
     rel_path: str,
+    request: Request,
     session: SessionDep,
     current_user: UserDep,
     *,
@@ -414,7 +419,26 @@ async def get_downstream_output_file(
         path = await run_in_threadpool(downstream_service.resolve_output_file, session, project_id, wf_uid, rel_path)
     except downstream_service.DownstreamServiceError as error:
         _raise_service_error(error)
-    return await serve_file(path, inline=not download)
+    file_response = await serve_file(path, inline=not download)
+    if not download:
+        file_response.headers['Cache-Control'] = 'private, no-cache'
+        return maybe_not_modified(request, file_response)
+    return file_response
+
+
+@router.head('/{wf_uid}/export', status_code=status.HTTP_204_NO_CONTENT)
+def head_export_downstream_workflow(
+    project_id: int,
+    wf_uid: uuid.UUID,
+    session: SessionDep,
+    current_user: UserDep,
+) -> Response:
+    del current_user
+    try:
+        downstream_export.preflight_downstream_export(session, project_id, wf_uid)
+    except downstream_service.DownstreamServiceError as error:
+        _raise_service_error(error)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get('/{wf_uid}/export')

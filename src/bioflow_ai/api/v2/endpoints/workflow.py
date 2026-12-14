@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.status import (
@@ -71,7 +72,7 @@ from bioflow_ai.services.file_preview.annotation import (
     annotation_metadata,
     annotation_region,
 )
-from bioflow_ai.services.file_preview.browser import build_file_tree, serve_file
+from bioflow_ai.services.file_preview.browser import build_file_tree, maybe_not_modified, serve_file
 from bioflow_ai.services.file_preview.service import run_preview
 from bioflow_ai.services.file_preview.signal import (
     TEXT_SIGNAL_KINDS,
@@ -247,19 +248,19 @@ def cancel_project_workflow_runs(
         raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
 
 
-@project_router.get('/{project_id}/workflows/{workflow_uid}/package')
-def package_project_workflow_runs(
+@project_router.head('/{project_id}/workflows/{workflow_uid}/package', status_code=HTTP_204_NO_CONTENT)
+def head_project_workflow_runs_package(
     project_id: int,
     workflow_uid: uuid.UUID,
     session: SessionDep,
     current_user: MemberDep,
-) -> StreamingResponse:
-    """Download only the current generation for each project/sample run."""
+) -> Response:
+    """Validate ownership and run availability before triggering a native ZIP download."""
     _owned_project(session, project_id, current_user)
-    workflow = _project_workflow(session, project_id, workflow_uid)
+    _project_workflow(session, project_id, workflow_uid)
     owner_id = _owner_filter(current_user)
     try:
-        content = runs.package_project_workflow_runs(
+        runs.ensure_project_workflow_package_ready(
             session,
             project_id=project_id,
             workflow_uid=workflow_uid,
@@ -267,10 +268,34 @@ def package_project_workflow_runs(
         )
     except runs.WorkflowRunNotFoundError as error:
         raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
-    return StreamingResponse(
-        iter([content]),
+    return Response(status_code=HTTP_204_NO_CONTENT)
+
+
+@project_router.get('/{project_id}/workflows/{workflow_uid}/package')
+def package_project_workflow_runs(
+    project_id: int,
+    workflow_uid: uuid.UUID,
+    session: SessionDep,
+    current_user: MemberDep,
+) -> FileResponse:
+    """Download only the current generation for each project/sample run."""
+    _owned_project(session, project_id, current_user)
+    workflow = _project_workflow(session, project_id, workflow_uid)
+    owner_id = _owner_filter(current_user)
+    try:
+        archive_path = runs.package_project_workflow_runs(
+            session,
+            project_id=project_id,
+            workflow_uid=workflow_uid,
+            owner_id=owner_id,
+        )
+    except runs.WorkflowRunNotFoundError as error:
+        raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
+    return FileResponse(
+        path=archive_path,
         media_type='application/zip',
         headers={'Content-Disposition': f'attachment; filename="{to_safe_path_segment(workflow.name)}_results.zip"'},
+        background=BackgroundTask(runs.cleanup_package_archive, archive_path),
     )
 
 
@@ -575,6 +600,7 @@ async def view_run_file(
     uid: uuid.UUID,
     generation: int,
     path: str,
+    request: Request,
     session: SessionDep,
     current_user: MemberDep,
 ) -> Response:
@@ -584,14 +610,14 @@ async def view_run_file(
         raise HTTPException(HTTP_409_CONFLICT, 'Run was restarted. Refresh its file tree.')
     full_path = await _run_output_file(run, path)
     response = await serve_file(full_path, inline=True)
-    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Cache-Control'] = 'private, no-cache'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     suffix = full_path.suffix.lower()
     if suffix in {'.html', '.htm'}:
         response.headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-same-origin'
     elif suffix == '.svg':
         response.headers['Content-Security-Policy'] = 'sandbox'
-    return response
+    return maybe_not_modified(request, response)
 
 
 async def _preview_file(
