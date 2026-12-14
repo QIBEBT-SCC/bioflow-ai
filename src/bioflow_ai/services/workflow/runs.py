@@ -1,7 +1,8 @@
 """Creation, rerun and read models for durable workflow runs."""
 
-import io
+import contextlib
 import shutil
+import tempfile
 import uuid
 import zipfile
 from collections import Counter
@@ -36,6 +37,7 @@ from bioflow_ai.schemas.workflow_run import (
     PaginatedNodeRuns,
     PaginatedWorkflowRuns,
     RunStatus,
+    WorkflowRunPatch,
     WorkflowRunPublic,
     WorkflowRunRecord,
     WorkflowRunStatistics,
@@ -563,11 +565,7 @@ def to_public(session: Session, run: WorkflowRun) -> WorkflowRunPublic:
     return _public_runs(session, [run])[0]
 
 
-def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunPublic]:
-    nodes_by_run: dict[uuid.UUID, list[NodeRun]] = {run.uid: [] for run in runs}
-    nodes = node_run_crud.list_for_runs(session, list(nodes_by_run))
-    for node in nodes:
-        nodes_by_run[node.run_uid].append(node)
+def _load_item_statistics(session: Session, nodes: Sequence[NodeRun]) -> dict[str, dict[str, int]]:
     item_statistics: dict[str, dict[str, int]] = {}
     child_rows = run_crud.count_children_by_state(session, [node.uid for node in nodes if node.node_type == 'foreach'])
     for parent_uid, status, has_started, settled, count in child_rows:
@@ -577,6 +575,35 @@ def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunP
         counts['total'] += count
         state = status.value if settled else ('running' if has_started else 'pending')
         counts[state] += count
+    return item_statistics
+
+
+def _build_node_run_data_map(
+    run_uid: uuid.UUID,
+    nodes: Sequence[NodeRun],
+    item_statistics: dict[str, dict[str, int]],
+) -> dict[str, dict[str, Any]]:
+    return {
+        node.definition_node_id: NodeRunData(
+            uid=node.uid,
+            run_uid=run_uid,
+            status=node.status,
+            reused=_is_reused(node),
+            create_time=node.create_time,
+            start_time=node.start_time,
+            end_time=node.end_time,
+            item_statistics=item_statistics.get(str(node.uid)),
+        ).model_dump(mode='json')
+        for node in nodes
+    }
+
+
+def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunPublic]:
+    nodes_by_run: dict[uuid.UUID, list[NodeRun]] = {run.uid: [] for run in runs}
+    nodes = node_run_crud.list_for_runs(session, list(nodes_by_run))
+    for node in nodes:
+        nodes_by_run[node.run_uid].append(node)
+    item_statistics = _load_item_statistics(session, nodes)
     parents = run_crud.get_parent_details(
         session, [run.parent_node_uid for run in runs if run.parent_node_uid is not None]
     )
@@ -601,19 +628,7 @@ def _to_public(
 ) -> WorkflowRunPublic:
     graph_nodes = inject_run_data(
         run.workflow,
-        {
-            node.definition_node_id: NodeRunData(
-                uid=node.uid,
-                run_uid=run.uid,
-                status=node.status,
-                reused=_is_reused(node),
-                create_time=node.create_time,
-                start_time=node.start_time,
-                end_time=node.end_time,
-                item_statistics=item_statistics.get(str(node.uid)),
-            ).model_dump(mode='json')
-            for node in nodes
-        },
+        _build_node_run_data_map(run.uid, nodes, item_statistics),
         build_preview_data(run, nodes),
     )
     record = _build_run_record(run, parent_details)
@@ -624,6 +639,25 @@ def _to_public(
         interface=run.workflow.interface,
         node_statistics=_node_statistics(nodes),
         reused_duration_seconds=_reused_duration_seconds(nodes),
+    )
+
+
+def to_patch_state(session: Session, run: WorkflowRun) -> WorkflowRunPatch:
+    """Build lightweight runtime state for delta SSE updates without copying graph topology."""
+    nodes = node_run_crud.list_for_runs(session, [run.uid])
+    item_statistics = _load_item_statistics(session, nodes)
+    return WorkflowRunPatch(
+        uid=run.uid,
+        generation=run.generation,
+        status=run.status,
+        settled=run.settled,
+        cancel_requested=run.cancel_requested,
+        start_time=run.start_time,
+        end_time=run.end_time,
+        node_statistics=_node_statistics(nodes),
+        reused_duration_seconds=_reused_duration_seconds(nodes),
+        node_runs=_build_node_run_data_map(run.uid, nodes, item_statistics),
+        preview_data=build_preview_data(run, nodes),
     )
 
 
@@ -690,14 +724,35 @@ def run_statistics(session: Session, *, owner_id: int | None, project_id: int | 
     )
 
 
+def cleanup_package_archive(archive_path: Path) -> None:
+    """Delete a temporary workflow package ZIP archive after streaming completes."""
+    with contextlib.suppress(OSError):
+        archive_path.unlink(missing_ok=True)
+
+
+def ensure_project_workflow_package_ready(
+    session: Session,
+    *,
+    project_id: int,
+    workflow_uid: uuid.UUID,
+    owner_id: int | None,
+) -> None:
+    """Validate that at least one current-generation run exists to package."""
+    current_runs = run_crud.list_for_workflow(
+        session, project_id=project_id, workflow_uid=workflow_uid, owner_id=owner_id
+    )
+    if not current_runs:
+        raise WorkflowRunNotFoundError(_NO_RUN)
+
+
 def package_project_workflow_runs(
     session: Session,
     *,
     project_id: int,
     workflow_uid: uuid.UUID,
     owner_id: int | None,
-) -> bytes:
-    """Build a zip containing only current-generation outputs."""
+) -> Path:
+    """Build a temporary zip file containing only current-generation outputs."""
     current_runs = run_crud.list_for_workflow(
         session, project_id=project_id, workflow_uid=workflow_uid, owner_id=owner_id
     )
@@ -707,21 +762,28 @@ def package_project_workflow_runs(
     sample_uids = [run.sample_uid for run in current_runs if run.sample_uid is not None]
     sample_names = {sample.uid: sample.sample_name for sample in sample_crud.get_by_uids(session, sample_uids)}
 
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, mode='w', compression=zipfile.ZIP_DEFLATED) as archive:
-        for run in current_runs:
-            run_dir = Path(run.base_dir)
-            if not run_dir.exists():
-                continue
-            root_name = (
-                f'{to_safe_path_segment(sample_names[run.sample_uid])}-{run.sample_uid}'
-                if run.sample_uid
-                else 'project'
-            )
-            for directory, subdirectories, filenames in run_dir.walk():
-                subdirectories[:] = [name for name in subdirectories if name != '.venv']
-                for filename in filenames:
-                    file_path = directory / filename
-                    if file_path.is_file():
-                        archive.write(file_path, arcname=Path(root_name) / file_path.relative_to(run_dir))
-    return buffer.getvalue()
+    with tempfile.NamedTemporaryFile(prefix='bioflow_runs_', suffix='.zip', delete=False) as tmp_file:
+        archive_path = Path(tmp_file.name)
+
+    try:
+        with zipfile.ZipFile(archive_path, mode='w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for run in current_runs:
+                run_dir = Path(run.base_dir)
+                if not run_dir.exists():
+                    continue
+                root_name = (
+                    f'{to_safe_path_segment(sample_names[run.sample_uid])}-{run.sample_uid}'
+                    if run.sample_uid
+                    else 'project'
+                )
+                for directory, subdirectories, filenames in run_dir.walk():
+                    subdirectories[:] = [name for name in subdirectories if name != '.venv']
+                    for filename in filenames:
+                        file_path = directory / filename
+                        if file_path.is_file():
+                            archive.write(file_path, arcname=Path(root_name) / file_path.relative_to(run_dir))
+    except BaseException:
+        cleanup_package_archive(archive_path)
+        raise
+
+    return archive_path
