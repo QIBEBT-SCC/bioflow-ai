@@ -18,6 +18,7 @@ class RunStatus(StrEnum):
     RUNNING = 'running'
     SUCCEEDED = 'succeeded'
     FAILED = 'failed'
+    CANCELLED = 'cancelled'
 
 
 class NodeRunStatus(StrEnum):
@@ -30,12 +31,14 @@ class NodeRunStatus(StrEnum):
     SUCCEEDED = 'succeeded'
     FAILED = 'failed'
     BLOCKED = 'blocked'
+    CANCELLED = 'cancelled'
 
 
 TERMINAL_NODE_STATUSES = {
     NodeRunStatus.SUCCEEDED,
     NodeRunStatus.FAILED,
     NodeRunStatus.BLOCKED,
+    NodeRunStatus.CANCELLED,
 }
 
 ACTIVE_NODE_STATUSES = {
@@ -57,6 +60,7 @@ class NodeRunStatistics(BaseModel):
     succeeded: int = 0
     failed: int = 0
     blocked: int = 0
+    cancelled: int = 0
     reused: int = 0
 
 
@@ -94,6 +98,7 @@ class WorkflowRunRecord(BaseModel):
     base_dir: str
     status: RunStatus
     settled: bool
+    cancel_requested: bool = False
     create_time: datetime | None
     start_time: datetime | None
     end_time: datetime | None
@@ -186,6 +191,7 @@ class WorkflowRunStatistics(BaseModel):
     running: int = 0
     succeeded: int = 0
     failed: int = 0
+    cancelled: int = 0
 
 
 class ProjectWorkflowRunRequest(BaseModel):

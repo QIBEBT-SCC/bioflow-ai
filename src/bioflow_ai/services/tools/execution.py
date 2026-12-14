@@ -1,5 +1,6 @@
 """Containerized tool execution independent of Celery and persistence."""
 
+import threading
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -8,7 +9,12 @@ import orjson
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, computed_field
 
-from bioflow_ai.infrastructure.containers import ContainerMount, run_command, run_command_background
+from bioflow_ai.infrastructure.containers import (
+    ContainerCancelledError,
+    ContainerMount,
+    run_command,
+    run_command_background,
+)
 from bioflow_ai.infrastructure.containers.mount_paths import resolve_mount_path
 from bioflow_ai.schemas.passthrough import ToolWorkspace, find_binding, inherited_log_path
 from bioflow_ai.schemas.tool_config import FileMount, ImageConfig, ParamDefine, ToolType
@@ -509,8 +515,13 @@ def prepare_docker_tool_execution(
 def execute_docker_tool(
     execution: DockerToolExecution,
     monitor: Callable[[dict[str, Any] | None], None] | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> ToolOutput:
     """Execute a prepared Docker tool and verify its required outputs."""
+    if cancel_event is not None and cancel_event.is_set():
+        msg = 'Tool execution cancelled'
+        raise ContainerCancelledError(msg)
     required_output_names = execution.required_output_names
     has_required_outputs = bool(
         execution.expected_output.all_files() if required_output_names is None else required_output_names
@@ -527,6 +538,7 @@ def execute_docker_tool(
         execution.command,
         execution.volume_binds,
         working_dir='/data/output',
+        cancel_event=cancel_event,
     ):
         if monitor is not None:
             monitor(stats)

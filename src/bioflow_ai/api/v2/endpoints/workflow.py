@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 from starlette.status import (
+    HTTP_202_ACCEPTED,
     HTTP_204_NO_CONTENT,
     HTTP_400_BAD_REQUEST,
     HTTP_403_FORBIDDEN,
@@ -34,7 +35,7 @@ from bioflow_ai.infrastructure.database import SessionDep
 from bioflow_ai.infrastructure.redis.client import monitor_redis_client
 from bioflow_ai.models.project import Project
 from bioflow_ai.models.workflow import NodeRun, Workflow, WorkflowRun
-from bioflow_ai.schemas.project_workflow import WorkflowRunResult
+from bioflow_ai.schemas.project_workflow import WorkflowRunCancelResult, WorkflowRunResult
 from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.schemas.user import CurrentUser
 from bioflow_ai.schemas.user_config import UserRole
@@ -221,6 +222,22 @@ def reset_project_workflow_runs(
     return Response(status_code=HTTP_204_NO_CONTENT)
 
 
+@project_router.post('/{project_id}/workflows/{workflow_uid}/cancel', status_code=HTTP_202_ACCEPTED)
+def cancel_project_workflow_runs(
+    project_id: int,
+    workflow_uid: uuid.UUID,
+    session: SessionDep,
+    current_user: MemberDep,
+) -> WorkflowRunCancelResult:
+    """Cancel all unsettled top-level runs for an imported workflow in an owned project."""
+    _owned_project(session, project_id, current_user)
+    _project_workflow(session, project_id, workflow_uid)
+    try:
+        return runs.cancel_project_workflow_runs(session, project_id, workflow_uid)
+    except runs.WorkflowRunNotFoundError as error:
+        raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
+
+
 @project_router.get('/{project_id}/workflows/{workflow_uid}/package')
 def package_project_workflow_runs(
     project_id: int,
@@ -355,6 +372,21 @@ def list_foreach_items(
 def get_run(uid: uuid.UUID, session: SessionDep, current_user: MemberDep) -> WorkflowRunPublic:
     """Get the current generation and its injected graph state."""
     return runs.to_public(session, _owned_run(session, uid, current_user))
+
+
+@run_router.post('/{uid}/cancel', status_code=HTTP_202_ACCEPTED)
+def cancel_run(uid: uuid.UUID, session: SessionDep, current_user: MemberDep) -> WorkflowRunPublic:
+    """Cancel an unsettled top-level workflow run."""
+    _owned_run(session, uid, current_user)
+    try:
+        run = runs.cancel_workflow_run(session, uid)
+    except runs.WorkflowRunNotFoundError as error:
+        raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
+    except runs.WorkflowRunCancelNotAllowedError as error:
+        raise HTTPException(HTTP_400_BAD_REQUEST, str(error)) from error
+    except runs.WorkflowRunConflictError as error:
+        raise HTTPException(HTTP_409_CONFLICT, str(error)) from error
+    return runs.to_public(session, run)
 
 
 _SSE_KEEPALIVE_INTERVAL_TICKS = 15

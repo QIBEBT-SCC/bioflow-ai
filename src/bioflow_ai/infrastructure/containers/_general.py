@@ -31,6 +31,10 @@ class ContainerCommandTimeoutError(TimeoutError):
         self.output = output
 
 
+class ContainerCancelledError(RuntimeError):
+    """Raised when a running container is stopped due to caller cancellation."""
+
+
 def _strip_ansi_escape_sequences(text: str) -> str:
     """Remove ANSI escape sequences from text.
 

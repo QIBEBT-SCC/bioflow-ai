@@ -28,7 +28,12 @@ from bioflow_ai.services.workflow.collection import freeze_file_collection, read
 from bioflow_ai.services.workflow.compiler import compile_run
 from bioflow_ai.services.workflow.execution_context import get_node_output
 from bioflow_ai.services.workflow.ports import assign_output_folders, output_folder_segment
-from bioflow_ai.services.workflow.runtime import mark_node_failed, mark_node_succeeded
+from bioflow_ai.services.workflow.runtime import (
+    mark_node_cancelled,
+    mark_node_failed,
+    mark_node_succeeded,
+    settle_run_if_complete,
+)
 from bioflow_ai.services.workflow.subgraphs import definition_id
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 from bioflow_ai.utils.system import random_uid, utc_now
@@ -225,6 +230,16 @@ def _initialize_ready_foreach(node_uid: uuid.UUID) -> None:
         parent = run_crud.get(session, node.run_uid)
         if parent is None:
             raise ValueError
+        if parent.cancel_requested:
+            with session.begin():
+                locked_parent = run_crud.get(session, parent.uid, lock=True)
+                locked_node = node_run_crud.get(session, node_uid, lock=True)
+                if locked_parent is not None and locked_node is not None and locked_node.status == NodeRunStatus.READY:
+                    locked_node.status = NodeRunStatus.CANCELLED
+                    locked_node.error_message = 'Cancelled by user'
+                    locked_node.end_time = utc_now()
+                    settle_run_if_complete(session, locked_parent)
+            return
         plan: dict[str, Any] = dict(node.prepared_data)
         parent_run_uid = parent.uid
         parent_sample_uid = parent.sample_uid
@@ -258,6 +273,12 @@ def _initialize_ready_foreach(node_uid: uuid.UUID) -> None:
             raise ValueError
         node = node_run_crud.get(session, node_uid, lock=True)
         if node is None or node.status != NodeRunStatus.READY:
+            return
+        if parent.cancel_requested:
+            node.status = NodeRunStatus.CANCELLED
+            node.error_message = 'Cancelled by user'
+            node.end_time = utc_now()
+            settle_run_if_complete(session, parent)
             return
         node.prepared_data = {
             **plan,
@@ -342,9 +363,25 @@ def _publish_results(snapshot: _PublishSnapshot) -> ToolOutput:
 def _start_waiting_children(node_uid: uuid.UUID) -> bool:
     """Start waiting items up to concurrency capacity without locking started children."""
     with Session(engine) as session, session.begin():
+        run_uid = node_run_crud.get_run_uid(session, node_uid)
+        if run_uid is None:
+            return False
+        parent = run_crud.get(session, run_uid, lock=True)
         node = node_run_crud.get(session, node_uid, lock=True, skip_locked=True)
         if node is None or node.status != NodeRunStatus.RUNNING:
             return False
+        if parent is not None and parent.cancel_requested:
+            run_crud.update_unstarted_children(
+                session,
+                node.uid,
+                {
+                    'status': RunStatus.CANCELLED,
+                    'cancel_requested': True,
+                    'settled': True,
+                    'end_time': utc_now(),
+                },
+            )
+            return run_crud.count_unsettled_children_for_node(session, node.uid) == 0
         active = run_crud.count_active_children(session, node.uid)
         capacity = get_settings().worker.execution.MAX_PARALLEL_ITEMS - active
         if capacity > 0:
@@ -369,15 +406,18 @@ def _start_waiting_children(node_uid: uuid.UUID) -> bool:
         return run_crud.count_unsettled_children_for_node(session, node.uid) == 0
 
 
-def _finalize_settled_foreach(node_uid: uuid.UUID) -> tuple[ToolOutput | None, str | None]:
+def _finalize_settled_foreach(node_uid: uuid.UUID) -> tuple[ToolOutput | None, str | None, bool]:
     """Snapshot settled child outputs, close DB session, then publish results on disk."""
     with Session(engine) as session:
         node = node_run_crud.get(session, node_uid)
         if node is None or node.status != NodeRunStatus.RUNNING:
-            return None, None
+            return None, None, False
+        parent = run_crud.get(session, node.run_uid)
         children = run_crud.list_children(session, node.uid)
         if any(not child.settled for child in children):
-            return None, None
+            return None, None, False
+        if parent is not None and parent.cancel_requested:
+            return None, None, True
         nodes_by_run: dict[uuid.UUID, dict[str, tuple[dict[str, str], str | None]]] = {
             child.uid: {} for child in children
         }
@@ -410,8 +450,8 @@ def _finalize_settled_foreach(node_uid: uuid.UUID) -> tuple[ToolOutput | None, s
 
     output = _publish_results(snapshot)
     if any(child.status == RunStatus.FAILED for child in snapshot.children):
-        return output, 'One or more ForEach items failed'
-    return output, None
+        return output, 'One or more ForEach items failed', False
+    return output, None, False
 
 
 def advance_foreach() -> int:
@@ -425,7 +465,7 @@ def advance_foreach() -> int:
             _initialize_ready_foreach(uid)
             if not _start_waiting_children(uid):
                 continue
-            output, error = _finalize_settled_foreach(uid)
+            output, error, cancelled = _finalize_settled_foreach(uid)
         except OperationalError:
             logger.exception(f'Transient ForEach database failure for {uid}; recovery will retry')
             continue
@@ -433,7 +473,9 @@ def advance_foreach() -> int:
             logger.exception(f'ForEach coordination failed for {uid}')
             mark_node_failed(uid, exc)
         else:
-            if error:
+            if cancelled:
+                mark_node_cancelled(uid, 'Cancelled by user')
+            elif error:
                 mark_node_failed(uid, error, output=output)
             elif output is not None:
                 mark_node_succeeded(uid, output)

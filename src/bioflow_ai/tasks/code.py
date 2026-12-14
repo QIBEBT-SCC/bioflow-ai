@@ -4,7 +4,7 @@ from pathlib import Path
 import orjson
 from loguru import logger
 
-from bioflow_ai.infrastructure.containers import ContainerMount, run_command
+from bioflow_ai.infrastructure.containers import ContainerCancelledError, ContainerMount, run_command
 from bioflow_ai.schemas.code import CodeNodeType
 from bioflow_ai.schemas.react_flow import TaskInput
 from bioflow_ai.schemas.workflow_config import ToolOutput
@@ -15,7 +15,7 @@ from bioflow_ai.services.code.workspace import (
     initialize_code_workspace,
     reset_code_workspace,
 )
-from bioflow_ai.services.workflow.execution_context import get_node_output, get_prefix
+from bioflow_ai.services.workflow.execution_context import current_cancel_event, get_node_output, get_prefix
 
 PYTHON_CODE_MAX_DEPENDENCIES = 32
 PYTHON_CODE_MAX_DEPENDENCY_LENGTH = 200
@@ -126,16 +126,21 @@ def execute_bash(
     mounts = initialize_code_workspace(workspace, CodeNodeType.BASH, source=code, extra_mounts=input_mounts)
     command = shlex.join(['bash', '/workspace/script.sh', *arguments])
     logger.debug(f'bash executor: {command}')
+    cancel_event = current_cancel_event()
     status, console_output = run_command(
         BASH_CODE_IMAGE,
         mounts,
         command,
         workdir='/workspace',
         ensure_ascii=False,
+        cancel_event=cancel_event,
     )
     log_path = workspace / '11_run.log'
     log_path.write_text(console_output, encoding='utf-8')
 
+    if cancel_event is not None and cancel_event.is_set():
+        err_msg = 'Bash script execution cancelled'
+        raise ContainerCancelledError(err_msg)
     if status != 0:
         err_msg = f'Bash script failed (exit {status}):\n{console_output}'
         raise RuntimeError(err_msg)
@@ -174,16 +179,21 @@ def execute_python(
         raise
     command = shlex.join(['uv', 'run', '--no-sync', '/workspace/main.py', *arguments])
     logger.debug(f'python executor: {command}')
+    cancel_event = current_cancel_event()
     status, console_output = run_command(
         PYTHON_CODE_IMAGE,
         mounts,
         command,
         workdir='/workspace',
         ensure_ascii=False,
+        cancel_event=cancel_event,
     )
     log_path = workspace / '11_run.log'
     log_path.write_text(console_output, encoding='utf-8')
 
+    if cancel_event is not None and cancel_event.is_set():
+        err_msg = 'Python script execution cancelled'
+        raise ContainerCancelledError(err_msg)
     if status != 0:
         err_msg = f'Python script failed (exit {status}):\n{console_output}'
         raise RuntimeError(err_msg)
@@ -214,16 +224,21 @@ def execute_r(
     )
     command = shlex.join(['Rscript', '--vanilla', '/workspace/script.R', *arguments])
     logger.debug(f'r executor: {command}')
+    cancel_event = current_cancel_event()
     status, console_output = run_command(
         R_CODE_IMAGE,
         mounts,
         command,
         workdir='/workspace',
         ensure_ascii=False,
+        cancel_event=cancel_event,
     )
 
     log_path = workspace / '11_run.log'
     log_path.write_text(console_output, encoding='utf-8')
+    if cancel_event is not None and cancel_event.is_set():
+        err_msg = 'R script execution cancelled'
+        raise ContainerCancelledError(err_msg)
     if status != 0:
         err_msg = f'R script failed (exit {status}):\n{console_output}'
         raise RuntimeError(err_msg)

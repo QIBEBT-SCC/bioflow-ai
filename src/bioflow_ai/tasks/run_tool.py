@@ -15,6 +15,7 @@ from bioflow_ai.services.tools.execution import (
     prepare_docker_tool_execution,
 )
 from bioflow_ai.services.workflow.execution_context import (
+    current_cancel_event,
     current_node_uid,
     current_run_provenance,
     get_node_output,
@@ -108,6 +109,6 @@ def execute_tool(
     def save_monitor(stats: dict[str, Any] | None) -> None:
         sync_monitor_redis_client.rpush(redis_key, orjson.dumps(stats))
 
-    result = execute_docker_tool(execution, monitor=save_monitor)
+    result = execute_docker_tool(execution, monitor=save_monitor, cancel_event=current_cancel_event())
     sync_monitor_redis_client.expire(redis_key, 60 * 60 * 24)
     return result
