@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import orjson
 from anyio import Path as AsyncPath
@@ -61,6 +61,7 @@ from bioflow_ai.schemas.workflow_run import (
     PaginatedWorkflowRuns,
     ProjectWorkflowRunRequest,
     RunStatus,
+    WorkflowRunPatch,
     WorkflowRunPublic,
     WorkflowRunStatistics,
 )
@@ -409,6 +410,14 @@ def _read_run_snapshot(uid: uuid.UUID, owner_id: int, *, is_admin: bool) -> Work
         return runs.to_public(poll_session, run)
 
 
+def _read_run_patch(uid: uuid.UUID, owner_id: int, *, is_admin: bool) -> WorkflowRunPatch | None:
+    with Session(engine) as poll_session:
+        run = run_crud.get(poll_session, uid)
+        if run is None or (run.owner_id != owner_id and not is_admin):
+            return None
+        return runs.to_patch_state(poll_session, run)
+
+
 async def _stream_run_updates(
     uid: uuid.UUID,
     owner_id: int,
@@ -437,20 +446,87 @@ async def _stream_run_updates(
         await asyncio.sleep(2)
 
 
+async def _stream_run_deltas(
+    uid: uuid.UUID,
+    owner_id: int,
+    *,
+    is_admin: bool,
+    request: Request,
+) -> AsyncGenerator[str]:
+    last_generation: int | None = None
+    last_summary: tuple[Any, ...] | None = None
+    last_node_runs: dict[str, dict[str, Any]] = {}
+    last_preview_data: dict[str, dict[str, str | int]] = {}
+    idle_ticks = 0
+
+    while not await request.is_disconnected():
+        patch = await run_in_threadpool(_read_run_patch, uid, owner_id, is_admin=is_admin)
+        if patch is None:
+            return
+
+        if last_generation is not None and patch.generation != last_generation:
+            yield f'event: generation_changed\ndata: {orjson.dumps({"generation": patch.generation}).decode()}\n\n'
+            return
+
+        summary = (
+            patch.status,
+            patch.settled,
+            patch.cancel_requested,
+            patch.start_time,
+            patch.end_time,
+            patch.node_statistics,
+            patch.reused_duration_seconds,
+        )
+        if last_generation is None:
+            changed_nodes = patch.node_runs
+            changed_previews = patch.preview_data
+        else:
+            changed_nodes = {k: v for k, v in patch.node_runs.items() if last_node_runs.get(k) != v}
+            changed_previews = {k: v for k, v in patch.preview_data.items() if last_preview_data.get(k) != v}
+
+        if last_generation is None or summary != last_summary or changed_nodes or changed_previews:
+            delta = (
+                patch
+                if last_generation is None
+                else patch.model_copy(update={'node_runs': changed_nodes, 'preview_data': changed_previews})
+            )
+            last_generation = patch.generation
+            last_summary = summary
+            last_node_runs = patch.node_runs
+            last_preview_data = patch.preview_data
+            idle_ticks = 0
+            yield f'event: run_patch\ndata: {delta.model_dump_json()}\n\n'
+        else:
+            idle_ticks += 1
+            if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:
+                idle_ticks = 0
+                yield ': keepalive\n\n'
+
+        if patch.settled:
+            return
+        await asyncio.sleep(2)
+
+
 @run_router.get('/{uid}/stream')
 def stream_run(
     uid: uuid.UUID,
     request: Request,
     session: SessionDep,
     current_user: MemberDep,
+    mode: Annotated[Literal['delta', 'full'], Query()] = 'full',
 ) -> StreamingResponse:
     """Stream run updates until all branches converge and settled=true."""
     _owned_run(session, uid, current_user)
     owner_id = current_user.id
     is_admin = _is_admin(current_user)
     session.close()
+    stream = (
+        _stream_run_deltas(uid, owner_id, is_admin=is_admin, request=request)
+        if mode == 'delta'
+        else _stream_run_updates(uid, owner_id, is_admin=is_admin, request=request)
+    )
     return StreamingResponse(
-        _stream_run_updates(uid, owner_id, is_admin=is_admin, request=request),
+        stream,
         media_type='text/event-stream',
         headers=_SSE_STREAM_HEADERS,
     )

@@ -119,6 +119,22 @@ class WorkflowRunPublic(WorkflowRunSummary):
     interface: WorkflowInterface | None = None
 
 
+class WorkflowRunPatch(BaseModel):
+    """Incremental runtime patch emitted over SSE without static graph topology."""
+
+    uid: uuid.UUID
+    generation: int
+    status: RunStatus
+    settled: bool
+    cancel_requested: bool = False
+    start_time: datetime | None = None
+    end_time: datetime | None = None
+    node_statistics: NodeRunStatistics = Field(default_factory=NodeRunStatistics)
+    reused_duration_seconds: float = 0.0
+    node_runs: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    preview_data: dict[str, dict[str, str | int]] = Field(default_factory=dict)
+
+
 class NodeRunRecord(BaseModel):
     """Task-center projection for one current-generation node execution."""
 

@@ -36,6 +36,7 @@ from bioflow_ai.schemas.workflow_run import (
     PaginatedNodeRuns,
     PaginatedWorkflowRuns,
     RunStatus,
+    WorkflowRunPatch,
     WorkflowRunPublic,
     WorkflowRunRecord,
     WorkflowRunStatistics,
@@ -563,11 +564,7 @@ def to_public(session: Session, run: WorkflowRun) -> WorkflowRunPublic:
     return _public_runs(session, [run])[0]
 
 
-def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunPublic]:
-    nodes_by_run: dict[uuid.UUID, list[NodeRun]] = {run.uid: [] for run in runs}
-    nodes = node_run_crud.list_for_runs(session, list(nodes_by_run))
-    for node in nodes:
-        nodes_by_run[node.run_uid].append(node)
+def _load_item_statistics(session: Session, nodes: Sequence[NodeRun]) -> dict[str, dict[str, int]]:
     item_statistics: dict[str, dict[str, int]] = {}
     child_rows = run_crud.count_children_by_state(session, [node.uid for node in nodes if node.node_type == 'foreach'])
     for parent_uid, status, has_started, settled, count in child_rows:
@@ -577,6 +574,35 @@ def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunP
         counts['total'] += count
         state = status.value if settled else ('running' if has_started else 'pending')
         counts[state] += count
+    return item_statistics
+
+
+def _build_node_run_data_map(
+    run_uid: uuid.UUID,
+    nodes: Sequence[NodeRun],
+    item_statistics: dict[str, dict[str, int]],
+) -> dict[str, dict[str, Any]]:
+    return {
+        node.definition_node_id: NodeRunData(
+            uid=node.uid,
+            run_uid=run_uid,
+            status=node.status,
+            reused=_is_reused(node),
+            create_time=node.create_time,
+            start_time=node.start_time,
+            end_time=node.end_time,
+            item_statistics=item_statistics.get(str(node.uid)),
+        ).model_dump(mode='json')
+        for node in nodes
+    }
+
+
+def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunPublic]:
+    nodes_by_run: dict[uuid.UUID, list[NodeRun]] = {run.uid: [] for run in runs}
+    nodes = node_run_crud.list_for_runs(session, list(nodes_by_run))
+    for node in nodes:
+        nodes_by_run[node.run_uid].append(node)
+    item_statistics = _load_item_statistics(session, nodes)
     parents = run_crud.get_parent_details(
         session, [run.parent_node_uid for run in runs if run.parent_node_uid is not None]
     )
@@ -601,19 +627,7 @@ def _to_public(
 ) -> WorkflowRunPublic:
     graph_nodes = inject_run_data(
         run.workflow,
-        {
-            node.definition_node_id: NodeRunData(
-                uid=node.uid,
-                run_uid=run.uid,
-                status=node.status,
-                reused=_is_reused(node),
-                create_time=node.create_time,
-                start_time=node.start_time,
-                end_time=node.end_time,
-                item_statistics=item_statistics.get(str(node.uid)),
-            ).model_dump(mode='json')
-            for node in nodes
-        },
+        _build_node_run_data_map(run.uid, nodes, item_statistics),
         build_preview_data(run, nodes),
     )
     record = _build_run_record(run, parent_details)
@@ -624,6 +638,25 @@ def _to_public(
         interface=run.workflow.interface,
         node_statistics=_node_statistics(nodes),
         reused_duration_seconds=_reused_duration_seconds(nodes),
+    )
+
+
+def to_patch_state(session: Session, run: WorkflowRun) -> WorkflowRunPatch:
+    """Build lightweight runtime state for delta SSE updates without copying graph topology."""
+    nodes = node_run_crud.list_for_runs(session, [run.uid])
+    item_statistics = _load_item_statistics(session, nodes)
+    return WorkflowRunPatch(
+        uid=run.uid,
+        generation=run.generation,
+        status=run.status,
+        settled=run.settled,
+        cancel_requested=run.cancel_requested,
+        start_time=run.start_time,
+        end_time=run.end_time,
+        node_statistics=_node_statistics(nodes),
+        reused_duration_seconds=_reused_duration_seconds(nodes),
+        node_runs=_build_node_run_data_map(run.uid, nodes, item_statistics),
+        preview_data=build_preview_data(run, nodes),
     )
 
 
