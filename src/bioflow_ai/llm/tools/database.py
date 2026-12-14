@@ -8,8 +8,6 @@ import bioflow_ai.crud.resource.bio_db as db_crud
 import bioflow_ai.crud.tools.image as image_crud
 import bioflow_ai.crud.tools.tool as tool_crud
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.models.resource import BioDb
-from bioflow_ai.services.resource import bio_db as db_service
 from bioflow_ai.services.tools import catalog as tool_catalog
 from bioflow_ai.utils.llm.artifacts import END_LOOP_ARTIFACT_KEY
 
@@ -168,38 +166,3 @@ def search_biodb(query: str) -> tuple[str, dict[str, int]]:
         'Consider using new search keywords or add a note node at the corresponding location, explaining that a database is needed here and how to download it.',
         {'result_count': 0},
     )
-
-
-@tool(parse_docstring=True, response_format='content_and_artifact')
-def create_biodb(
-    name: str,
-    description: str,
-    download_command: str,
-    download_image: str,
-) -> tuple[str, dict[str, Any]]:
-    """Add a new downloadable biological database to the system.
-
-    Args:
-        name: Unique database name shown to workflow builders.
-        description: Functional database description, including source/version/use case when known.
-        download_command: Non-interactive shell command that downloads and prepares files under `/data/db`.
-        download_image: Container image used to run the command. Use an empty string for the default download image.
-    """
-    with Session(engine) as session:
-        new_db = BioDb(
-            name=name, description=description, download_command=download_command, download_image=download_image
-        )
-        new_db = db_service.create_bio_db(session, new_db)
-        artifact: dict[str, Any] = {END_LOOP_ARTIFACT_KEY: True}
-        if new_db.id is not None:
-            artifact['db_id'] = new_db.id
-        content = (
-            f'Based on your request, a biological database has been added:\n'
-            f'<db id="{new_db.id}">\n'
-            f'  <name>{new_db.name}</name>\n'
-            f'  <description>{new_db.description}</description>\n'
-            f'  <download_command>{new_db.download_command}</download_command>\n'
-            f'  <download_image>{new_db.download_image}</download_image>\n'
-            f'</db>'
-        )
-        return content, artifact

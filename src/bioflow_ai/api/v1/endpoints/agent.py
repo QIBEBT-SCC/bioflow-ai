@@ -64,7 +64,7 @@ CANCEL_STATUS_ERROR = 'A terminal run cannot be cancelled.'
 def _interrupt_requires_feedback(payload: dict[str, object] | None) -> bool:
     if not isinstance(payload, dict):
         return False
-    if payload.get('kind') == 'questions':
+    if payload.get('kind') in {'questions', 'biodb_acquisition_choice'}:
         return True
     question = payload.get('question')
     return isinstance(question, str) and bool(question.strip())

@@ -20,12 +20,10 @@ class GenomeIndexStatus(BaseModel):
 
 
 class BioDbCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1)
     description: str | None = None
-    path: str | None = None
+    path: str = Field(min_length=1)
     last_update: str | None = None
-    download_command: str | None = None
-    download_image: str | None = None
 
 
 class BioDbUpdate(BaseModel):
@@ -35,8 +33,6 @@ class BioDbUpdate(BaseModel):
     description: str | None = None
     path: str | None = None
     last_update: str | None = None
-    download_command: str | None = None
-    download_image: str | None = None
 
 
 class BioDbSimple(BaseModel):
@@ -44,7 +40,7 @@ class BioDbSimple(BaseModel):
 
     id: int
     name: str
-    path: str | None = None
+    path: str
     size: str | None = None
 
 
@@ -54,27 +50,9 @@ class BioDbPublic(BaseModel):
     id: int
     name: str
     description: str | None = None
-    path: str | None = None
+    path: str
     size: str | None = None
     last_update: str | None = None
-    download_command: str | None = None
-    download_image: str | None = None
-
-
-class BioDbDownloadResponse(BaseModel):
-    task_id: str
-    message: str
-
-
-class BioDbDownloadStatus(StrEnum):
-    not_downloaded = 'not_downloaded'
-    downloading = 'downloading'
-    ready = 'ready'
-
-
-class BioDbDownloadStatusResponse(BaseModel):
-    status: BioDbDownloadStatus
-    message: str | None = None
 
 
 class GenomeUpdate(BaseModel):

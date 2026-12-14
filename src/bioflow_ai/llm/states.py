@@ -1,6 +1,6 @@
 import operator
 import uuid
-from typing import Annotated, Any, Literal, NotRequired, Optional
+from typing import Annotated, Any, Literal, NotRequired, Optional, TypedDict
 
 from langchain.agents import AgentState
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -177,3 +177,24 @@ class WorkflowFixState(BuildState, total=False):
     workflow_changed: bool
     update_path: str | None
     updated: bool
+
+
+# =====================bio db creator state==========================
+class BioDbShellSession(TypedDict):
+    """Metadata for a detached container shell session that yielded due to a stall."""
+
+    container_id: str
+    command: str
+    image: str
+    started_at: float
+
+
+class BioDbAgentState(AgentState, total=False):
+    """Agent state tracking read-only local mount, approval, and active container shells."""
+
+    local_mount_path: str
+    download_approved: bool
+    planned_description: str
+    default_image: str
+    shell_sessions: dict[str, BioDbShellSession]
+    web_refs: Annotated[dict[str, dict], operator.or_]

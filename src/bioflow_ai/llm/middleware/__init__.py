@@ -7,6 +7,7 @@ from bioflow_ai.llm.middleware.context_compaction import ContextCompactionMiddle
 from bioflow_ai.llm.middleware.end_loop import EndLoopMiddleware
 from bioflow_ai.llm.middleware.final_check import CheckStateExistMiddleware, RequireToolCallMiddleware
 from bioflow_ai.llm.middleware.frontend_progress import (
+    BioDbProgressMiddleware,
     CodingProgressMiddleware,
     DownstreamBuilderProgressMiddleware,
     ProjectPlannerProgressMiddleware,
@@ -27,6 +28,7 @@ from bioflow_ai.llm.middleware.todo import TodoMiddleware
 from bioflow_ai.llm.middleware.workflow_fix import WorkflowFixScopeMiddleware
 
 __all__ = [
+    'BioDbProgressMiddleware',
     'ChatAttachmentMiddleware',
     'CheckStateExistMiddleware',
     'ClearContainerMiddleware',

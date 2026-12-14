@@ -52,11 +52,9 @@ class BioDb(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(unique=True)
     description: Mapped[str | None] = mapped_column(default=None)
-    path: Mapped[str | None] = mapped_column(default=None)
+    path: Mapped[str]
     size: Mapped[str | None] = mapped_column(default=None)
     last_update: Mapped[str | None] = mapped_column(default=None)
-    download_command: Mapped[str | None] = mapped_column(default=None)
-    download_image: Mapped[str | None] = mapped_column(default=None)
 
 
 class ReferenceGenomes(Base):

@@ -1,4 +1,5 @@
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -11,6 +12,14 @@ class ContainerMount(BaseModel):
     target: str = Field(description='Target path in the container')
     source: str = Field(description='Source path on the host')
     read_only: bool
+
+
+class ContainerRunSnapshot(BaseModel):
+    """Point-in-time status and log snapshot for a detached command container."""
+
+    status: Literal['running', 'exited', 'missing']
+    exit_code: int | None = None
+    log_tail: str = ''
 
 
 class ContainerCommandTimeoutError(TimeoutError):
