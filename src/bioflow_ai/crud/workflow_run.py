@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.orm import Session, defer
 
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
@@ -112,11 +112,71 @@ def list_for_workflow(
     return list(session.scalars(select(WorkflowRun).where(*filters).order_by(WorkflowRun.sample_uid)))
 
 
+def count_active_by_workflow(
+    session: Session,
+    project_id: int,
+    workflow_uids: Sequence[uuid.UUID],
+) -> dict[uuid.UUID, tuple[int, int]]:
+    """Count unsettled top-level runs and cancel-requested runs per project workflow."""
+    if not workflow_uids:
+        return {}
+    rows = session.execute(
+        select(
+            WorkflowRun.workflow_uid,
+            func.count(WorkflowRun.uid),
+            func.coalesce(func.sum(case((WorkflowRun.cancel_requested.is_(True), 1), else_=0)), 0),
+        )
+        .where(
+            WorkflowRun.project_id == project_id,
+            WorkflowRun.workflow_uid.in_(workflow_uids),
+            WorkflowRun.parent_node_uid.is_(None),
+            WorkflowRun.settled.is_(False),
+        )
+        .group_by(WorkflowRun.workflow_uid)
+    )
+    return {wf_uid: (int(active), int(cancelling)) for wf_uid, active, cancelling in rows if wf_uid is not None}
+
+
+def list_unsettled_for_workflow(
+    session: Session,
+    *,
+    project_id: int,
+    workflow_uid: uuid.UUID,
+) -> list[WorkflowRun]:
+    """Load unsettled top-level runs for a project workflow in deterministic lock order."""
+    statement = (
+        select(WorkflowRun)
+        .where(
+            WorkflowRun.project_id == project_id,
+            WorkflowRun.workflow_uid == workflow_uid,
+            WorkflowRun.parent_node_uid.is_(None),
+            WorkflowRun.settled.is_(False),
+        )
+        .order_by(WorkflowRun.uid)
+    )
+    return list(session.scalars(statement))
+
+
 def list_children(session: Session, parent_node_uid: uuid.UUID) -> list[WorkflowRun]:
     """Load child runs in item order without locking them."""
     statement = (
         select(WorkflowRun).where(WorkflowRun.parent_node_uid == parent_node_uid).order_by(WorkflowRun.item_index)
     )
+    return list(session.scalars(statement))
+
+
+def list_children_for_nodes(
+    session: Session,
+    parent_node_uids: Sequence[uuid.UUID],
+    *,
+    lock: bool = False,
+) -> list[WorkflowRun]:
+    """Load child runs across parent ForEach nodes in deterministic UID lock order."""
+    if not parent_node_uids:
+        return []
+    statement = select(WorkflowRun).where(WorkflowRun.parent_node_uid.in_(parent_node_uids)).order_by(WorkflowRun.uid)
+    if lock:
+        statement = statement.with_for_update(key_share=True)
     return list(session.scalars(statement))
 
 

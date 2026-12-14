@@ -62,6 +62,17 @@ def list_project_workflows(
     offset: int = 0,
 ) -> list[ProjectWorkflowPublic]:
     """Return workflow templates imported into a project."""
+    rows = project_workflow_crud.list_with_workflows(
+        session,
+        project_id,
+        limit,
+        offset,
+    )
+    active_counts = run_crud.count_active_by_workflow(
+        session,
+        project_id,
+        [association.workflow_uid for association, _ in rows],
+    )
     return [
         ProjectWorkflowPublic(
             workflow_uid=association.workflow_uid,
@@ -69,13 +80,10 @@ def list_project_workflows(
             execution_scope=workflow.execution_scope,
             import_time=association.import_time,
             enabled=association.enabled,
+            active_run_count=active_counts.get(association.workflow_uid, (0, 0))[0],
+            cancelling_run_count=active_counts.get(association.workflow_uid, (0, 0))[1],
         )
-        for association, workflow in project_workflow_crud.list_with_workflows(
-            session,
-            project_id,
-            limit,
-            offset,
-        )
+        for association, workflow in rows
     ]
 
 

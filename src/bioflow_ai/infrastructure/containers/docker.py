@@ -15,6 +15,7 @@ from loguru import logger
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.infrastructure.containers._general import (
     CONTAINER_ROOT_USER,
+    ContainerCancelledError,
     ContainerCommandTimeoutError,
     ContainerRunSnapshot,
     _strip_ansi_escape_sequences,
@@ -275,6 +276,7 @@ def run_docker_background(
     interval: float = 1.0,
     *,
     user: str | None = CONTAINER_ROOT_USER,
+    cancel_event: threading.Event | None = None,
     **kwargs: Any,
 ) -> Generator[dict[str, Any] | None]:
     """后台运行docker容器, 并实时返回容器资源占用信息.
@@ -288,18 +290,24 @@ def run_docker_background(
         mounts: 文件挂载列表
         working_dir: 工作目录
         interval: 资源采样间隔 (秒), 默认1.0秒
+        cancel_event: 可选取消事件; 置位后会立即终止并清理容器
         **kwargs: 其他容器参数
 
     Yields:
         dict[str, Any]: 当前时刻容器的资源占用信息 (如CPU、内存等)
 
     Raises:
+        ContainerCancelledError: 收到取消信号终止容器时抛出
         RuntimeError: 容器命令以非零退出码结束时抛出
         docker.errors.ImageNotFound: 镜像不存在且拉取失败时抛出
     """
     _check_runtime_mode()
     _check_image(image_cfg)
+    if cancel_event is not None and cancel_event.is_set():
+        msg = 'Container execution cancelled'
+        raise ContainerCancelledError(msg)
     container = None
+    cancelled = False
 
     # 处理 GPU 配置
     device_requests = None
@@ -325,12 +333,21 @@ def run_docker_background(
         )
 
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                with suppress(APIError, NotFound):
+                    container.kill()
+                msg = 'Container execution cancelled'
+                raise ContainerCancelledError(msg)
             container.reload()
             if container.status == 'exited':
                 break
             stats = container.stats(stream=False)
             yield calculate_docker_stats(stats)  # ty: ignore[invalid-argument-type]
-            time.sleep(interval)
+            if cancel_event is not None:
+                cancel_event.wait(interval)
+            else:
+                time.sleep(interval)
 
         exit_code = container.wait()['StatusCode']
         if exit_code != 0:
@@ -338,17 +355,19 @@ def run_docker_background(
             raise RuntimeError(err_msg)
 
     finally:
-        timestamp = datetime.datetime.now(datetime.UTC)
-        yield {
-            'cpu_usage': 0.0,
-            'mem_usage': 0.0,
-            'mem_used': 0.0,
-            'io_in': 0.0,
-            'io_out': 0.0,
-            'time': timestamp.strftime('%Y-%m-%dT%H:%M:%S.%f') + '000Z',
-        }
+        if not cancelled:
+            timestamp = datetime.datetime.now(datetime.UTC)
+            yield {
+                'cpu_usage': 0.0,
+                'mem_usage': 0.0,
+                'mem_used': 0.0,
+                'io_in': 0.0,
+                'io_out': 0.0,
+                'time': timestamp.strftime('%Y-%m-%dT%H:%M:%S.%f') + '000Z',
+            }
         if container:
-            container.remove(force=True)
+            with suppress(APIError, NotFound):
+                container.remove(force=True)
 
 
 def create_container(image_cfg: ImageConfig, mounts: list[Mount | dict], **kwargs: int) -> str:

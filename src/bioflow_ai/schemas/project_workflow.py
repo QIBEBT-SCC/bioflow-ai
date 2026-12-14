@@ -16,8 +16,15 @@ class ProjectWorkflowPublic(BaseModel):
     execution_scope: ExecutionScope
     import_time: datetime
     enabled: bool
+    active_run_count: int = 0
+    cancelling_run_count: int = 0
 
 
 class WorkflowRunResult(BaseModel):
+    run_uids: list[uuid.UUID]
+    count: int
+
+
+class WorkflowRunCancelResult(BaseModel):
     run_uids: list[uuid.UUID]
     count: int

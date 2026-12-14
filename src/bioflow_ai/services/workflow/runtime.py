@@ -4,12 +4,14 @@ import platform
 import socket
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -18,13 +20,27 @@ from bioflow_ai.crud import node_dependency as dependency_crud
 from bioflow_ai.crud import node_run as node_run_crud
 from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.infrastructure.database import engine
+from bioflow_ai.infrastructure.redis.client import sync_monitor_redis_client
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.passthrough import inherited_log_path
 from bioflow_ai.schemas.workflow_config import ToolOutput
-from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, NodeRunStatus, RunStatus
+from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, TERMINAL_NODE_STATUSES, NodeRunStatus, RunStatus
 from bioflow_ai.utils.system import utc_now
 
 _DB_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2, 0.4)
+_CANCEL_REDIS_TTL_SECONDS = 3600
+
+
+def node_cancel_redis_key(node_uid: uuid.UUID) -> str:
+    """Return the transient Redis key signaling cancellation for a running node."""
+    return f'workflow-cancel-node-{node_uid}'
+
+
+def signal_nodes_cancelled(node_uids: Sequence[uuid.UUID]) -> None:
+    """Emit best-effort Redis cancellation flags so running workers abort promptly."""
+    for node_uid in node_uids:
+        with suppress(Exception):
+            sync_monitor_redis_client.setex(node_cancel_redis_key(node_uid), _CANCEL_REDIS_TTL_SECONDS, '1')
 
 
 def _is_transient_db_error(error: BaseException) -> bool:
@@ -92,6 +108,8 @@ def claim_node(node_run_uid: uuid.UUID, worker_id: str | None) -> dict[str, Any]
             run = run_crud.get(session, run_uid, lock=True)
             if run is None:
                 raise ValueError
+            if run.cancel_requested or run.settled:
+                return None
             claimed = node_run_crud.update_if_status(
                 session,
                 [node_run_uid],
@@ -129,9 +147,27 @@ def heartbeat_node(node_run_uid: uuid.UUID) -> bool:
         )
 
 
-def _settle_run_if_complete(session: Session, run: WorkflowRun) -> bool:
+def is_node_cancel_requested(node_run_uid: uuid.UUID) -> bool:
+    """Return whether cancellation was requested for the node's owning run."""
+    with suppress(Exception):
+        if sync_monitor_redis_client.get(node_cancel_redis_key(node_run_uid)):
+            return True
+    with Session(engine) as session:
+        row = session.execute(
+            select(WorkflowRun.cancel_requested, NodeRun.status)
+            .join(WorkflowRun, WorkflowRun.uid == NodeRun.run_uid)
+            .where(NodeRun.uid == node_run_uid)
+        ).first()
+    if row is None:
+        return True
+    cancel_requested, status = row
+    return bool(cancel_requested) or status != NodeRunStatus.RUNNING
+
+
+def settle_run_if_complete(session: Session, run: WorkflowRun) -> bool:
+    """Settle a run once all child runs and active nodes reach terminal states."""
     # Waiting ForEach items are persisted before the coordinator compiles their nodes.
-    if run.parent_node_uid is not None and run.start_time is None:
+    if run.parent_node_uid is not None and run.start_time is None and not run.cancel_requested:
         return False
     if run_crud.count_unsettled_children(session, run.uid):
         return False
@@ -139,10 +175,13 @@ def _settle_run_if_complete(session: Session, run: WorkflowRun) -> bool:
         return False
     run.settled = True
     run.end_time = utc_now()
-    has_failed = run.status == RunStatus.FAILED or bool(
-        node_run_crud.count_by_status(session, run.uid, [NodeRunStatus.FAILED])
-    )
-    run.status = RunStatus.FAILED if has_failed else RunStatus.SUCCEEDED
+    if run.cancel_requested:
+        run.status = RunStatus.CANCELLED
+    else:
+        has_failed = run.status == RunStatus.FAILED or bool(
+            node_run_crud.count_by_status(session, run.uid, [NodeRunStatus.FAILED])
+        )
+        run.status = RunStatus.FAILED if has_failed else RunStatus.SUCCEEDED
     return True
 
 
@@ -169,13 +208,20 @@ def mark_node_succeeded(node_run_uid: uuid.UUID, output: ToolOutput) -> bool:
             session.flush()
 
             successor_ids = dependency_crud.list_successor_uids(session, [node.uid])
-            if successor_ids:
+            if run.cancel_requested:
+                node_run_crud.update_for_runs_if_status(
+                    session,
+                    [run.uid],
+                    [NodeRunStatus.PENDING, NodeRunStatus.READY, NodeRunStatus.QUEUED],
+                    {'status': NodeRunStatus.CANCELLED, 'end_time': now},
+                )
+            elif successor_ids:
                 for successor in node_run_crud.get_all_by_uid(session, successor_ids, lock=True):
                     if successor.status != NodeRunStatus.PENDING:
                         continue
                     if not dependency_crud.count_incomplete_predecessors(session, successor.uid):
                         successor.status = NodeRunStatus.READY
-            _settle_run_if_complete(session, run)
+            settle_run_if_complete(session, run)
         return True
 
     return _run_with_db_retry(_mark)
@@ -238,10 +284,112 @@ def mark_node_failed(
                 node_run_crud.update_if_status(
                     session, descendants, [NodeRunStatus.PENDING], {'status': NodeRunStatus.BLOCKED, 'end_time': now}
                 )
-            _settle_run_if_complete(session, run)
+            settle_run_if_complete(session, run)
         return True
 
     return _run_with_db_retry(_mark)
+
+
+def mark_node_cancelled(
+    node_run_uid: uuid.UUID,
+    reason: str = 'Cancelled by user',
+) -> bool:
+    """Mark a running or active node as cancelled and settle its run if complete."""
+
+    def _mark() -> bool:
+        now = utc_now()
+        with Session(engine) as session, session.begin():
+            run_uid = node_run_crud.get_run_uid(session, node_run_uid)
+            if run_uid is None:
+                return False
+            # Always lock WorkflowRun before any NodeRun inside the run.
+            run = run_crud.get(session, run_uid, lock=True)
+            if run is None:
+                raise ValueError
+            node = node_run_crud.get(session, node_run_uid, lock=True)
+            if node is None or node.status in TERMINAL_NODE_STATUSES:
+                return False
+
+            node.status = NodeRunStatus.CANCELLED
+            node.error_message = reason[:4000]
+            node.heartbeat_at = now
+            node.end_time = now
+            session.flush()
+
+            if run.cancel_requested:
+                node_run_crud.update_for_runs_if_status(
+                    session,
+                    [run.uid],
+                    [NodeRunStatus.PENDING, NodeRunStatus.READY, NodeRunStatus.QUEUED],
+                    {'status': NodeRunStatus.CANCELLED, 'end_time': now},
+                )
+            settle_run_if_complete(session, run)
+        return True
+
+    return _run_with_db_retry(_mark)
+
+
+def cancel_run_in_session(session: Session, run: WorkflowRun) -> list[uuid.UUID]:
+    """Cancel queued/pending work for an already-locked top-level run and return running node UIDs."""
+    now = utc_now()
+    run.cancel_requested = True
+
+    node_run_crud.update_for_runs_if_status(
+        session,
+        [run.uid],
+        [NodeRunStatus.PENDING, NodeRunStatus.READY, NodeRunStatus.QUEUED],
+        {'status': NodeRunStatus.CANCELLED, 'end_time': now},
+    )
+
+    running_foreach_uids = list(
+        session.scalars(
+            select(NodeRun.uid)
+            .where(
+                NodeRun.run_uid == run.uid,
+                NodeRun.node_type == 'foreach',
+                NodeRun.status == NodeRunStatus.RUNNING,
+            )
+            .order_by(NodeRun.uid)
+        )
+    )
+
+    started_unsettled_child_uids: list[uuid.UUID] = []
+    if running_foreach_uids:
+        children = run_crud.list_children_for_nodes(session, running_foreach_uids, lock=True)
+        started_children: list[WorkflowRun] = []
+        for child in children:
+            if child.settled:
+                continue
+            child.cancel_requested = True
+            if child.start_time is None:
+                child.status = RunStatus.CANCELLED
+                child.settled = True
+                child.end_time = now
+            else:
+                started_children.append(child)
+                started_unsettled_child_uids.append(child.uid)
+
+        if started_unsettled_child_uids:
+            node_run_crud.update_for_runs_if_status(
+                session,
+                started_unsettled_child_uids,
+                [NodeRunStatus.PENDING, NodeRunStatus.READY, NodeRunStatus.QUEUED],
+                {'status': NodeRunStatus.CANCELLED, 'end_time': now},
+            )
+            for child in started_children:
+                settle_run_if_complete(session, child)
+
+        for foreach_node in node_run_crud.get_all_by_uid(session, running_foreach_uids, lock=True):
+            if (
+                foreach_node.status == NodeRunStatus.RUNNING
+                and run_crud.count_unsettled_children_for_node(session, foreach_node.uid) == 0
+            ):
+                foreach_node.status = NodeRunStatus.CANCELLED
+                foreach_node.error_message = 'Cancelled by user'
+                foreach_node.end_time = now
+
+    settle_run_if_complete(session, run)
+    return node_run_crud.list_running_uids_for_runs(session, [run.uid, *started_unsettled_child_uids])
 
 
 def _reconcile_unsettled_run(run_uid: uuid.UUID) -> bool:
@@ -250,10 +398,11 @@ def _reconcile_unsettled_run(run_uid: uuid.UUID) -> bool:
             run = run_crud.get(session, run_uid, lock=True)
             if run is None or run.settled:
                 return False
-            if _settle_run_if_complete(session, run):
+            if settle_run_if_complete(session, run):
                 return True
             if (
-                run.status == RunStatus.FAILED
+                not run.cancel_requested
+                and run.status == RunStatus.FAILED
                 and node_run_crud.count_by_status(session, run.uid, [NodeRunStatus.FAILED]) > 0
             ):
                 run.status = RunStatus.RUNNING if run.start_time is not None else RunStatus.PENDING
@@ -276,7 +425,10 @@ def recover_runtime() -> None:
         stale_nodes = node_run_crud.list_stale_uids(session, cutoff)
 
     for node_uid in stale_nodes:
-        if mark_node_failed(node_uid, f'Worker heartbeat timed out after {stale_after}'):
+        if is_node_cancel_requested(node_uid):
+            if mark_node_cancelled(node_uid, f'Cancelled after worker heartbeat timed out ({stale_after})'):
+                stale += 1
+        elif mark_node_failed(node_uid, f'Worker heartbeat timed out after {stale_after}'):
             stale += 1
 
     with Session(engine) as session:

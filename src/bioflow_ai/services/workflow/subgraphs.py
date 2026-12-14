@@ -45,7 +45,11 @@ def aggregate_status(statuses: list[str]) -> str:
             return status
     if not statuses or all(status == 'succeeded' for status in statuses):
         return 'succeeded'
-    if 'running' in statuses or 'succeeded' in statuses:
+    if 'running' in statuses:
+        return 'running'
+    if 'cancelled' in statuses and all(status in {'succeeded', 'cancelled'} for status in statuses):
+        return 'cancelled'
+    if 'succeeded' in statuses:
         return 'running'
     return next((status for status in ('queued', 'ready', 'pending') if status in statuses), 'pending')
 

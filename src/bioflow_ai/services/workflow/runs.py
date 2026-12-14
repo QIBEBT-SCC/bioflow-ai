@@ -24,7 +24,7 @@ from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.crud.tools import tool as tool_crud
 from bioflow_ai.models.resource import Sample
 from bioflow_ai.models.workflow import NodeRun, Workflow, WorkflowRun
-from bioflow_ai.schemas.project_workflow import WorkflowRunResult
+from bioflow_ai.schemas.project_workflow import WorkflowRunCancelResult, WorkflowRunResult
 from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.schemas.user import CurrentUser
 from bioflow_ai.schemas.workflow_run import (
@@ -45,6 +45,7 @@ from bioflow_ai.services._transaction import committing
 from bioflow_ai.services.resource.collections import remove_sample_collection_entries
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
 from bioflow_ai.services.workflow.compiler import compile_run
+from bioflow_ai.services.workflow.runtime import cancel_run_in_session, signal_nodes_cancelled
 from bioflow_ai.services.workflow.subgraphs import SubgraphError, flatten_workflow, inject_run_data
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 from bioflow_ai.utils.system import random_uid, utc_now
@@ -59,6 +60,10 @@ class WorkflowRunConflictError(RuntimeError):
 
 class WorkflowRunNotFoundError(RuntimeError):
     """The requested workflow run or project workflow does not exist."""
+
+
+class WorkflowRunCancelNotAllowedError(RuntimeError):
+    """Child runs cannot be cancelled independently of their parent run."""
 
 
 def _project_runs_root(project_id: int) -> Path:
@@ -154,6 +159,7 @@ def _create_or_rerun_project_run(
         existing.workflow = workflow.workflow.model_copy(deep=True)
         existing.status = RunStatus.PENDING
         existing.settled = False
+        existing.cancel_requested = False
         existing.start_time = None
         existing.end_time = None
         compile_result = compile_run(
@@ -283,6 +289,53 @@ def reset_project_workflow_runs(session: Session, project_id: int, workflow_uid:
         run_crud.delete_for_workflow(session, project_id, workflow_uid)
         # Keep the records available for retry if output cleanup fails.
         _delete_project_workflow_outputs(project_id, workflow_uid)
+
+
+def cancel_workflow_run(session: Session, run_uid: uuid.UUID) -> WorkflowRun:
+    """Cancel one unsettled top-level workflow run and signal running workers."""
+    running_node_uids: list[uuid.UUID] = []
+    with committing(session):
+        run = run_crud.get(session, run_uid, lock=True)
+        if run is None:
+            raise WorkflowRunNotFoundError(_NO_RUN)
+        if run.parent_node_uid is not None:
+            message = 'ForEach item runs cannot be cancelled individually; cancel the parent run instead'
+            raise WorkflowRunCancelNotAllowedError(message)
+        if run.settled:
+            message = 'Workflow run has already finished'
+            raise WorkflowRunConflictError(message)
+        running_node_uids = cancel_run_in_session(session, run)
+    if running_node_uids:
+        signal_nodes_cancelled(running_node_uids)
+    return run
+
+
+def cancel_project_workflow_runs(
+    session: Session,
+    project_id: int,
+    workflow_uid: uuid.UUID,
+) -> WorkflowRunCancelResult:
+    """Cancel all unsettled top-level runs for a project workflow."""
+    cancelled_run_uids: list[uuid.UUID] = []
+    running_node_uids: list[uuid.UUID] = []
+    with committing(session):
+        if project_workflow_crud.get(session, project_id, workflow_uid, lock=True) is None:
+            message = 'Workflow not found in this project'
+            raise WorkflowRunNotFoundError(message)
+        unsettled_runs = run_crud.list_unsettled_for_workflow(
+            session,
+            project_id=project_id,
+            workflow_uid=workflow_uid,
+        )
+        for candidate in unsettled_runs:
+            locked = run_crud.get(session, candidate.uid, lock=True)
+            if locked is None or locked.settled:
+                continue
+            cancelled_run_uids.append(locked.uid)
+            running_node_uids.extend(cancel_run_in_session(session, locked))
+    if running_node_uids:
+        signal_nodes_cancelled(running_node_uids)
+    return WorkflowRunCancelResult(run_uids=cancelled_run_uids, count=len(cancelled_run_uids))
 
 
 def file_still_written(nodes: Sequence[NodeRun]) -> bool:
@@ -444,6 +497,7 @@ def _node_statistics(nodes: list[NodeRun]) -> NodeRunStatistics:
         succeeded=counts[NodeRunStatus.SUCCEEDED],
         failed=counts[NodeRunStatus.FAILED],
         blocked=counts[NodeRunStatus.BLOCKED],
+        cancelled=counts[NodeRunStatus.CANCELLED],
         reused=reused_count,
     )
 
@@ -467,6 +521,7 @@ def build_preview_data(run: WorkflowRun, nodes: list[NodeRun]) -> dict[str, dict
             NodeRunStatus.SUCCEEDED,
             NodeRunStatus.FAILED,
             NodeRunStatus.BLOCKED,
+            NodeRunStatus.CANCELLED,
         }:
             continue
         preview: dict[str, str | int] = {'run_uid': str(run.uid), 'generation': run.generation}
@@ -517,7 +572,7 @@ def _public_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunP
     child_rows = run_crud.count_children_by_state(session, [node.uid for node in nodes if node.node_type == 'foreach'])
     for parent_uid, status, has_started, settled, count in child_rows:
         counts = item_statistics.setdefault(
-            str(parent_uid), {'total': 0, 'pending': 0, 'running': 0, 'succeeded': 0, 'failed': 0}
+            str(parent_uid), {'total': 0, 'pending': 0, 'running': 0, 'succeeded': 0, 'failed': 0, 'cancelled': 0}
         )
         counts['total'] += count
         state = status.value if settled else ('running' if has_started else 'pending')
@@ -631,6 +686,7 @@ def run_statistics(session: Session, *, owner_id: int | None, project_id: int | 
         running=counts.get(RunStatus.RUNNING, 0),
         succeeded=counts.get(RunStatus.SUCCEEDED, 0),
         failed=counts.get(RunStatus.FAILED, 0),
+        cancelled=counts.get(RunStatus.CANCELLED, 0),
     )
 
 

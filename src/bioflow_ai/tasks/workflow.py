@@ -1,26 +1,43 @@
 """Single generic Celery task for workflow-node execution."""
 
 import threading
+import time
 import uuid
 
 from celery import Task
 from loguru import logger
 
+from bioflow_ai.infrastructure.containers import ContainerCancelledError
 from bioflow_ai.runtime.celery_app import celery_app
 from bioflow_ai.services.workflow import runtime
 from bioflow_ai.services.workflow.execution_context import node_execution_context
 from bioflow_ai.services.workflow.executors import execute_prepared_node
 
 HEARTBEAT_INTERVAL_SECONDS = 30.0
+CANCEL_POLL_INTERVAL_SECONDS = 2.0
 
 
-def _heartbeat_until_stopped(node_uid: uuid.UUID, stop: threading.Event) -> None:
-    while not stop.wait(HEARTBEAT_INTERVAL_SECONDS):
+def _heartbeat_and_watch_cancel(
+    node_uid: uuid.UUID,
+    stop: threading.Event,
+    cancel_event: threading.Event,
+) -> None:
+    last_heartbeat = time.monotonic()
+    while not stop.wait(CANCEL_POLL_INTERVAL_SECONDS):
         try:
-            if not runtime.heartbeat_node(node_uid):
+            if runtime.is_node_cancel_requested(node_uid):
+                cancel_event.set()
                 return
         except Exception:
-            logger.exception(f'Failed to heartbeat node {node_uid}')
+            logger.exception(f'Failed to check cancel state for node {node_uid}')
+        now = time.monotonic()
+        if now - last_heartbeat >= HEARTBEAT_INTERVAL_SECONDS:
+            last_heartbeat = now
+            try:
+                if not runtime.heartbeat_node(node_uid):
+                    return
+            except Exception:
+                logger.exception(f'Failed to heartbeat node {node_uid}')
 
 
 @celery_app.task(
@@ -41,24 +58,33 @@ def execute_node(self: Task, node_run_id: str) -> None:
         logger.info(f'Ignoring duplicate or stale message for node {node_uid}')
         return
 
-    stop_heartbeat = threading.Event()
-    heartbeat = threading.Thread(
-        target=_heartbeat_until_stopped,
-        args=(node_uid, stop_heartbeat),
+    cancel_event = threading.Event()
+    stop_monitor = threading.Event()
+    monitor = threading.Thread(
+        target=_heartbeat_and_watch_cancel,
+        args=(node_uid, stop_monitor, cancel_event),
         name=f'workflow-heartbeat-{node_uid}',
         daemon=True,
     )
-    heartbeat.start()
+    monitor.start()
     try:
         try:
-            with node_execution_context(node_uid):
+            with node_execution_context(node_uid, cancel_event):
                 output = execute_prepared_node(prepared_data)
+        except ContainerCancelledError:
+            runtime.mark_node_cancelled(node_uid)
+            logger.info(f'Node {node_uid} cancelled')
+            return
         except Exception as error:
+            if cancel_event.is_set() or runtime.is_node_cancel_requested(node_uid):
+                runtime.mark_node_cancelled(node_uid)
+                logger.info(f'Node {node_uid} cancelled during execution')
+                return
             runtime.persist_failure_log(node_uid, error)
             runtime.mark_node_failed(node_uid, error)
             logger.exception(f'Node {node_uid} failed')
             raise
         runtime.mark_node_succeeded(node_uid, output)
     finally:
-        stop_heartbeat.set()
-        heartbeat.join(timeout=1)
+        stop_monitor.set()
+        monitor.join(timeout=1)

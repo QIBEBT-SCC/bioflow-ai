@@ -100,6 +100,7 @@ class WorkflowRun(Base):
         nullable=False,
     )
     settled: Mapped[bool] = mapped_column(default=False, server_default=false(), nullable=False)
+    cancel_requested: Mapped[bool] = mapped_column(default=False, server_default=false(), nullable=False)
     create_time: Mapped[datetime] = mapped_column(default=utc_now)
     start_time: Mapped[datetime | None] = mapped_column(default=None)
     end_time: Mapped[datetime | None] = mapped_column(default=None)

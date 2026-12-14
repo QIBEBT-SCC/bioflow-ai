@@ -6,6 +6,7 @@ from docker.types import Mount
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.infrastructure.containers._general import (
     CONTAINER_ROOT_USER,
+    ContainerCancelledError,
     ContainerCommandTimeoutError,
     ContainerMount,
     ContainerRunSnapshot,
@@ -230,6 +231,7 @@ def run_command_background(  # noqa: ANN201
     interval: float = 1.0,
     *,
     user: str | None = CONTAINER_ROOT_USER,
+    cancel_event: threading.Event | None = None,
 ):
     """后台运行容器命令, 实时 yield 资源占用统计, 自动分发到 podman 或 docker."""
     if get_settings().container.ENGINE == 'podman':
@@ -242,6 +244,7 @@ def run_command_background(  # noqa: ANN201
             interval=interval,
             workdir=working_dir,
             user=user,
+            cancel_event=cancel_event,
         )
     else:
         from bioflow_ai.infrastructure.containers.docker import run_docker_background
@@ -253,6 +256,7 @@ def run_command_background(  # noqa: ANN201
             working_dir,
             interval=interval,
             user=user,
+            cancel_event=cancel_event,
         )
 
 
@@ -284,6 +288,7 @@ def remove_container(container_id: str) -> None:
 
 __all__ = [
     'CONTAINER_ROOT_USER',
+    'ContainerCancelledError',
     'ContainerCommandTimeoutError',
     'ContainerMount',
     'ContainerRunSnapshot',
