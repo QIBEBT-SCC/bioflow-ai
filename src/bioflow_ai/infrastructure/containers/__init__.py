@@ -8,6 +8,7 @@ from bioflow_ai.infrastructure.containers._general import (
     CONTAINER_ROOT_USER,
     ContainerCommandTimeoutError,
     ContainerMount,
+    ContainerRunSnapshot,
 )
 from bioflow_ai.schemas.tool_config import ImageConfig
 
@@ -92,6 +93,85 @@ def run_command(
         )
 
     return status, output
+
+
+def start_command_container(
+    image_cfg: ImageConfig,
+    mounts: list[ContainerMount],
+    command: str,
+    workdir: str | None = None,
+    *,
+    user: str | None = CONTAINER_ROOT_USER,
+    labels: dict[str, str] | None = None,
+) -> str:
+    """Start a detached command container and return its container ID."""
+    if get_settings().container.ENGINE == 'podman':
+        from bioflow_ai.infrastructure.containers.podman import start_podman_command_container
+
+        return start_podman_command_container(
+            image_cfg,
+            command,
+            _convert_to_podman_mount(mounts),
+            workdir,
+            user=user,
+            labels=labels,
+        )
+
+    from bioflow_ai.infrastructure.containers.docker import start_docker_command_container
+
+    return start_docker_command_container(
+        image_cfg,
+        command,
+        _convert_to_docker_mount(mounts),
+        workdir,
+        user=user,
+        labels=labels,
+    )
+
+
+def inspect_command_container(
+    container_id: str,
+    *,
+    tail: int = 40,
+    ensure_ascii: bool = True,
+) -> ContainerRunSnapshot:
+    """Inspect a detached command container and return its current status and logs."""
+    if get_settings().container.ENGINE == 'podman':
+        from bioflow_ai.infrastructure.containers.podman import inspect_podman_command_container
+
+        return inspect_podman_command_container(container_id, tail=tail, ensure_ascii=ensure_ascii)
+
+    from bioflow_ai.infrastructure.containers.docker import inspect_docker_command_container
+
+    return inspect_docker_command_container(container_id, tail=tail, ensure_ascii=ensure_ascii)
+
+
+def stop_command_container(
+    container_id: str,
+    *,
+    ensure_ascii: bool = True,
+) -> str:
+    """Kill and remove a detached command container, returning its captured logs."""
+    if get_settings().container.ENGINE == 'podman':
+        from bioflow_ai.infrastructure.containers.podman import stop_podman_command_container
+
+        return stop_podman_command_container(container_id, ensure_ascii=ensure_ascii)
+
+    from bioflow_ai.infrastructure.containers.docker import stop_docker_command_container
+
+    return stop_docker_command_container(container_id, ensure_ascii=ensure_ascii)
+
+
+def remove_containers_by_label(label_key: str, label_value: str) -> int:
+    """Force-remove all containers matching ``label_key=label_value``."""
+    if get_settings().container.ENGINE == 'podman':
+        from bioflow_ai.infrastructure.containers.podman import remove_podman_containers_by_label
+
+        return remove_podman_containers_by_label(label_key, label_value)
+
+    from bioflow_ai.infrastructure.containers.docker import remove_docker_containers_by_label
+
+    return remove_docker_containers_by_label(label_key, label_value)
 
 
 async def run_command_async(
@@ -206,10 +286,15 @@ __all__ = [
     'CONTAINER_ROOT_USER',
     'ContainerCommandTimeoutError',
     'ContainerMount',
+    'ContainerRunSnapshot',
     'create_container',
+    'inspect_command_container',
     'remove_container',
+    'remove_containers_by_label',
     'run_command',
     'run_command_async',
     'run_command_background',
     'run_command_in_container',
+    'start_command_container',
+    'stop_command_container',
 ]

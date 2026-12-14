@@ -64,6 +64,29 @@ def interrupt_text(value: object) -> str:
         return '\n'.join(lines)
     if value.get('kind') == 'plan_approval':
         return 'Please review the analysis plan in PLAN.md and approve it or tell me what to change.'
+    if value.get('kind') == 'biodb_acquisition_choice':
+        db_name = str(value.get('name') or 'database')
+        desc = str(value.get('description') or '').strip()
+        query = str(value.get('query') or '').strip()
+        lines = [query] if query else [f'The workflow needs biological database "{db_name}".']
+        lines.append(f'- Name: {db_name}')
+        if desc:
+            lines.append(f'- Description: {desc}')
+        return '\n'.join(lines)
+    if value.get('kind') == 'biodb_download_approval':
+        db_name = str(value.get('name') or 'database')
+        if value.get('path'):
+            path = str(value.get('path') or '')
+            size = str(value.get('size') or 'unknown')
+            return f'Please review and approve registering local BioDB "{db_name}" (path: {path}, size: {size}).'
+        dl_size = str(value.get('estimated_download_size') or 'unknown')
+        disk_free = str(value.get('disk_free') or 'unknown')
+        urls = ', '.join(map(str, value.get('source_urls') or []))
+        return (
+            f'Please review and approve downloading BioDB "{db_name}" '
+            f'(estimated download: {dl_size}, available disk: {disk_free}'
+            f'{f", sources: {urls}" if urls else ""}).'
+        )
     if 'max_token' in value:
         return f'The conversation has reached {value["max_token"]} tokens. Should I continue?'
     return orjson.dumps(value, option=orjson.OPT_NON_STR_KEYS).decode()

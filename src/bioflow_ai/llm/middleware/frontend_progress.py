@@ -480,6 +480,88 @@ class DownstreamBuilderProgressMiddleware(ToolProgressMiddleware):
         return coding_progress(request, status)
 
 
+def bio_db_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
+    """Translate one BioDB acquisition sub-agent tool call into an ``agent_tool`` frontend activity."""
+    name = request.tool_call.get('name')
+    if not isinstance(name, str):
+        return None
+    args = _args(request)
+    if name == 'web_run':
+        query = _web_query(args)
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': 'biodb_web_search',
+                **({'subject': query} if query else {}),
+            }
+        }
+    if name == 'search_local_image':
+        subject = _text_arg(args, 'query')
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': 'search_local_image',
+                **({'subject': subject} if subject else {}),
+            }
+        }
+    if name == 'shell':
+        approved = isinstance(request.state, Mapping) and bool(request.state.get('download_approved'))
+        tool = 'biodb_download_command' if approved else 'container_command'
+        details = {'subject': _text_arg(args, 'image_ref'), 'command': _text_arg(args, 'command')}
+        cleaned = {key: value for key, value in details.items() if value is not None}
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': tool,
+                **cleaned,
+            }
+        }
+    if name in {'wait_shell', 'stop_shell'}:
+        session_id = _text_arg(args, 'session_id')
+        tool_name = 'biodb_wait_shell' if name == 'wait_shell' else 'biodb_stop_shell'
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': tool_name,
+                **({'subject': session_id} if session_id is not None else {}),
+            }
+        }
+    if name == 'mount_local_path':
+        host_path = _text_arg(args, 'host_path')
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': 'biodb_inspect_local',
+                **({'subject': host_path} if host_path is not None else {}),
+            }
+        }
+    if name in {'request_download', 'save_biodb'}:
+        tool_name = 'request_biodb_download' if name == 'request_download' else 'save_biodb'
+        subject = _text_arg(args, 'name')
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': tool_name,
+                **({'subject': subject} if subject else {}),
+            }
+        }
+    return None
+
+
+class BioDbProgressMiddleware(ToolProgressMiddleware):
+    """Publish frontend activities for BioDB exploration, verification, and download agents."""
+
+    @staticmethod
+    def translate(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:  # noqa: D102
+        return bio_db_progress(request, status)
+
+
 class WorkflowBuilderProgressMiddleware(ToolProgressMiddleware):
     """Publish frontend activities for workflow manager actions and the other workflow agent tools."""
 

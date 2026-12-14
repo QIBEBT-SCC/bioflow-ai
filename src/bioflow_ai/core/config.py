@@ -192,6 +192,8 @@ class AgentShellConfig(BaseSectionConfig):
     CODING_MAX_TIMEOUT: int = Field(default=600, ge=1)
     TRIAL_DEFAULT_TIMEOUT: int = Field(default=60, ge=1)
     TRIAL_MAX_TIMEOUT: int = Field(default=1800, ge=1)
+    DOWNLOAD_STALL_TIMEOUT: int = Field(default=90, ge=10)
+    DOWNLOAD_NO_WRITE_TIMEOUT: int = Field(default=600, ge=30)
 
     @model_validator(mode='after')
     def validate_timeout_bounds(self) -> 'AgentShellConfig':
@@ -208,6 +210,12 @@ class AgentShellConfig(BaseSectionConfig):
             if maximum < default:
                 msg = f'{name}_max_timeout ({maximum}) must be >= {name}_default_timeout ({default})'
                 raise ValueError(msg)
+        if self.DOWNLOAD_NO_WRITE_TIMEOUT < self.DOWNLOAD_STALL_TIMEOUT:
+            msg = (
+                f'download_no_write_timeout ({self.DOWNLOAD_NO_WRITE_TIMEOUT}) '
+                f'must be >= download_stall_timeout ({self.DOWNLOAD_STALL_TIMEOUT})'
+            )
+            raise ValueError(msg)
         return self
 
 

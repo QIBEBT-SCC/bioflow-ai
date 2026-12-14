@@ -10,12 +10,13 @@ import psutil
 from loguru import logger
 from podman import PodmanClient
 from podman.domain.containers import Container
-from podman.errors import APIError, ImageNotFound
+from podman.errors import APIError, ImageNotFound, NotFound
 
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.infrastructure.containers._general import (
     CONTAINER_ROOT_USER,
     ContainerCommandTimeoutError,
+    ContainerRunSnapshot,
     _strip_ansi_escape_sequences,
 )
 from bioflow_ai.schemas.tool_config import ImageConfig
@@ -65,10 +66,22 @@ def _get_gpu_devices() -> list[str]:
     return [f'nvidia.com/gpu={gpu_id}' for gpu_id in settings.GPU_DEVICES.split(',')]
 
 
-def _read_container_logs(container: Container) -> str:
+def _read_container_logs(container: Container, *, ensure_ascii: bool = False) -> str:
     raw_logs = container.logs()
     log = raw_logs if isinstance(raw_logs, bytes) else b''.join(raw_logs)
-    return log.decode('utf-8', errors='replace').rstrip()
+    text = log.decode('utf-8', errors='replace').rstrip()
+    return _strip_ansi_escape_sequences(text) if ensure_ascii else text
+
+
+def _read_container_log_tail(container: Container, *, tail: int = 40, ensure_ascii: bool = True) -> str:
+    try:
+        raw_logs = container.logs(tail=tail)
+        log = raw_logs if isinstance(raw_logs, bytes) else b''.join(raw_logs)
+        text = log.decode('utf-8', errors='replace').rstrip()
+    except TypeError:
+        lines = _read_container_logs(container).splitlines()
+        text = '\n'.join(lines[-tail:])
+    return _strip_ansi_escape_sequences(text) if ensure_ascii else text
 
 
 def run_podman(
@@ -165,6 +178,114 @@ def run_podman(
             if container:
                 with suppress(APIError):
                     container.remove(force=True)
+
+
+def start_podman_command_container(
+    image_cfg: ImageConfig,
+    command: str,
+    mounts: list[dict],
+    workdir: Optional[str] = None,
+    *,
+    user: str | None = CONTAINER_ROOT_USER,
+    labels: dict[str, str] | None = None,
+    **kwargs: Any,
+) -> str:
+    """Start a detached Podman command container without waiting for completion and return its ID."""
+    with PodmanClient() as client:
+        if not client.ping():
+            raise RuntimeError
+
+        _check_runtime_mode()
+        _check_image(client, image_cfg)
+        if user is not None:
+            kwargs['user'] = user
+        if labels is not None:
+            kwargs['labels'] = labels
+
+        run_result = client.containers.run(
+            image_cfg.get_image(),
+            command,
+            mounts=mounts,
+            entrypoint=['/bin/sh', '-c'],
+            remove=False,
+            detach=True,
+            workdir=workdir,
+            devices=_get_gpu_devices(),
+            **kwargs,
+        )
+        if not isinstance(run_result, Container):
+            raise TypeError
+        return str(run_result.id)
+
+
+def inspect_podman_command_container(
+    container_id: str,
+    *,
+    tail: int = 40,
+    ensure_ascii: bool = True,
+) -> ContainerRunSnapshot:
+    """Inspect a detached Podman command container and return its status and logs."""
+    with PodmanClient() as client:
+        if not client.ping():
+            raise RuntimeError
+        try:
+            container = client.containers.get(container_id)
+            container.reload()
+        except NotFound:
+            return ContainerRunSnapshot(status='missing')
+
+        if container.status in {'exited', 'stopped', 'dead'}:
+            try:
+                status_code = container.wait()
+                logs = _read_container_logs(container, ensure_ascii=ensure_ascii)
+            except NotFound:
+                return ContainerRunSnapshot(status='missing')
+            return ContainerRunSnapshot(status='exited', exit_code=status_code, log_tail=logs)
+
+        try:
+            log_tail = _read_container_log_tail(container, tail=tail, ensure_ascii=ensure_ascii)
+        except NotFound:
+            return ContainerRunSnapshot(status='missing')
+        return ContainerRunSnapshot(status='running', log_tail=log_tail)
+
+
+def stop_podman_command_container(
+    container_id: str,
+    *,
+    ensure_ascii: bool = True,
+) -> str:
+    """Kill and remove a detached Podman command container, returning its captured logs."""
+    with PodmanClient() as client:
+        if not client.ping():
+            raise RuntimeError
+        try:
+            container = client.containers.get(container_id)
+        except NotFound:
+            return ''
+
+        with suppress(NotFound, APIError):
+            container.reload()
+            if container.status not in {'exited', 'stopped', 'dead'}:
+                container.kill()
+        logs = ''
+        with suppress(NotFound, APIError):
+            logs = _read_container_logs(container, ensure_ascii=ensure_ascii)
+        with suppress(NotFound, APIError):
+            container.remove(force=True)
+        return logs
+
+
+def remove_podman_containers_by_label(label_key: str, label_value: str) -> int:
+    """Force-remove all Podman containers matching ``label_key=label_value``."""
+    with PodmanClient() as client:
+        if not client.ping():
+            raise RuntimeError
+        removed = 0
+        for container in client.containers.list(all=True, filters={'label': f'{label_key}={label_value}'}):
+            with suppress(NotFound, APIError):
+                container.remove(force=True)
+                removed += 1
+        return removed
 
 
 def run_podman_background(

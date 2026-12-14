@@ -71,7 +71,7 @@ BUILD_FLOW_SYSTEM = """你是一名生物信息数据分析师, 正在操作一�
 - `resource_node_manager` — 操作资源节点 (常用类型见工具说明, 专用类型见对应 Skill)
     - `view_marks`: 查看当前项目已注册及动态声明的 `proj:` / `sample:` 标记
     - `search_db`: 搜索系统内公用生物数据库资源
-    - `create_db`: 在未搜到合适公用数据库时创建可下载数据库记录
+    - `create_db`: 在未搜到合适公用数据库时, 通过人机交互确认由用户提供本地已有路径直接注册, 或自动探索大小并经确认后下载入库
     - `add`: 将资源节点添加到工作流面板
 - `utility_node_manager` — 操作 Processor、CODE 和备注节点
     - `search_code`: 按功能搜索数据库中的可复用 CODE 定义
@@ -154,6 +154,7 @@ BUILD_FLOW_SYSTEM = """你是一名生物信息数据分析师, 正在操作一�
     - 多个 pattern 是同时匹配关系; 精确搜索无结果时, 应减少限制、按程序名或子命令扩大搜索, 不得仅凭一次过窄的搜索就新建
     - 优先复用现有节点、修改可编辑参数或组合已有节点
     - 确需新建时, 在 `attempted_searches` 中逐次记录实际执行的搜索参数 (如 `[{"patterns":["samtools","view"]},{"patterns":["samtools"]}]`), 并在 `reason` 中说明未找到可用节点, 或具体列出已有候选的输入输出接口、固定参数与当前需求的冲突
+    - 若 `tool_node_manager(action="create")` 因缺少无法模拟 (mock) 的外部生物数据库或模型权重而退回, 应先通过 `resource_node_manager` 的 `search_db` 检索现有数据库; 若未找到则调用 `create_db` 完成本地路径注册或下载入库, 就绪后再重新调用 `tool_node_manager(action="create")` 完成工具创建
 - 工具节点统一提供的 `workdir` 不是常规输出句柄, 绝大多数情况下应直接使用节点显式声明的专用输出, 仅在两种特殊情况下使用:
     - 下游汇总/汇报工具 (如 MultiQC) 需要直接使用整个工作目录时
     - 复用现有节点且确信其会生成某个未在输出句柄中列出的非常用文件时, 用 `workdir` 配合 `select_file_in_folder` 提取该文件

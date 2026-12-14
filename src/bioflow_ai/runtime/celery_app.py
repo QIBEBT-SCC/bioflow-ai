@@ -22,7 +22,6 @@ celery_app.conf.update(
     task_routes={
         'bioflow_ai.tasks.agent_run.execute_agent_run': {'queue': 'agent'},
         'bioflow_ai.tasks.code_editing.execute_code_turn': {'queue': 'agent'},
-        'bioflow_ai.tasks.load_tasks.load_bio_db.download_bio_db_task': {'queue': 'resource'},
         'bioflow_ai.tasks.load_tasks.load_genome.download_genome_admin_task': {'queue': 'resource'},
         'bioflow_ai.tasks.load_tasks.load_genome.build_genome_index_admin_task': {'queue': 'resource'},
         'bioflow_ai.tasks.workflow.execute_node': {'queue': 'workflow-v2'},
@@ -33,7 +32,6 @@ celery_app.conf.update(
 )
 celery_app.autodiscover_tasks(
     [
-        'bioflow_ai.tasks.load_tasks.load_bio_db',
         'bioflow_ai.tasks.load_tasks.load_genome',
         'bioflow_ai.tasks.agent_run',
         'bioflow_ai.tasks.code_editing',

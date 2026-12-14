@@ -80,3 +80,11 @@ class DownstreamBuilderContext(ProjectContext):
     downstream_workflow_uid: str
     workspace_path: Path
     downstream_run_uid: str
+
+
+class BioDbCreatorContext(BaseContext):
+    """Runtime context for the interactive BioDb acquisition agent."""
+
+    auto_approve: bool = False
+    staging_dir: str = ''
+    session_label: str = ''
