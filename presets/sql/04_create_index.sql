@@ -50,3 +50,10 @@ CREATE INDEX IF NOT EXISTS ix_agent_events_run_uid ON agent_events (run_uid);
 CREATE INDEX IF NOT EXISTS ix_agent_events_event_type ON agent_events (event_type);
 CREATE INDEX IF NOT EXISTS ix_agent_events_create_time ON agent_events (create_time);
 CREATE INDEX IF NOT EXISTS ix_agent_run_targets_source_run_uid ON agent_run_targets (source_run_uid);
+CREATE INDEX IF NOT EXISTS ix_agent_run_downstream_targets_downstream_workflow_uid
+    ON agent_run_downstream_targets (downstream_workflow_uid);
+
+-- 下游分析工作流与执行历史
+CREATE INDEX IF NOT EXISTS ix_downstream_workflows_project ON downstream_workflows (project_id, update_time);
+CREATE INDEX IF NOT EXISTS ix_downstream_runs_workflow_created ON downstream_runs (workflow_uid, create_time);
+CREATE INDEX IF NOT EXISTS ix_downstream_node_runs_run ON downstream_node_runs (run_uid);
