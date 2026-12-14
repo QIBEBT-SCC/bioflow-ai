@@ -194,11 +194,9 @@ CREATE TABLE IF NOT EXISTS bio_dbs
     id          SERIAL,
     name        VARCHAR NOT NULL,
     description VARCHAR,
-    path        VARCHAR,
+    path        VARCHAR NOT NULL,
     size        VARCHAR,
     last_update VARCHAR,
-    download_command VARCHAR,
-    download_image VARCHAR,
     PRIMARY KEY (id),
     UNIQUE (name)
 );
@@ -412,13 +410,14 @@ CREATE TABLE IF NOT EXISTS workflow_runs
     item_key        VARCHAR,
     item_index      INTEGER,
     item_name       VARCHAR,
-    base_dir        VARCHAR     NOT NULL,
-    workflow     jsonb       NOT NULL,
-    status       VARCHAR(16) NOT NULL,
-    settled      BOOLEAN     NOT NULL DEFAULT FALSE,
-    create_time  TIMESTAMP   NOT NULL,
-    start_time   TIMESTAMP,
-    end_time     TIMESTAMP,
+    base_dir         VARCHAR     NOT NULL,
+    workflow         jsonb       NOT NULL,
+    status           VARCHAR(16) NOT NULL,
+    settled          BOOLEAN     NOT NULL DEFAULT FALSE,
+    cancel_requested BOOLEAN     NOT NULL DEFAULT FALSE,
+    create_time      TIMESTAMP   NOT NULL,
+    start_time       TIMESTAMP,
+    end_time         TIMESTAMP,
     PRIMARY KEY (uid),
     FOREIGN KEY (owner_id) REFERENCES users,
     FOREIGN KEY (project_id) REFERENCES projects ON DELETE CASCADE,
@@ -484,6 +483,74 @@ CREATE TABLE IF NOT EXISTS agent_run_targets
     PRIMARY KEY (agent_run_uid),
     FOREIGN KEY (agent_run_uid) REFERENCES agent_runs ON DELETE CASCADE,
     FOREIGN KEY (source_run_uid) REFERENCES workflow_runs ON DELETE CASCADE
+);
+
+-- 下游分析工作流与执行历史
+CREATE TABLE IF NOT EXISTS downstream_workflows
+(
+    uid            uuid         NOT NULL,
+    project_id     INTEGER      NOT NULL,
+    owner_id       INTEGER      NOT NULL,
+    name           VARCHAR(200) NOT NULL,
+    description    TEXT         NOT NULL DEFAULT '',
+    workspace_dir  VARCHAR(500) NOT NULL,
+    ui_layout      json         NOT NULL DEFAULT '{}'::json,
+    latest_run_uid uuid,
+    create_time    TIMESTAMP    NOT NULL,
+    update_time    TIMESTAMP    NOT NULL,
+    PRIMARY KEY (uid),
+    FOREIGN KEY (project_id) REFERENCES projects ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users
+);
+
+CREATE TABLE IF NOT EXISTS downstream_runs
+(
+    uid            uuid        NOT NULL,
+    workflow_uid   uuid        NOT NULL,
+    project_id     INTEGER     NOT NULL,
+    owner_id       INTEGER     NOT NULL,
+    trigger_mode   VARCHAR(24) NOT NULL,
+    target_node_id VARCHAR(128),
+    status         VARCHAR(16) NOT NULL,
+    celery_task_id VARCHAR(128),
+    env_hash       VARCHAR(64),
+    error_message  TEXT,
+    start_time     TIMESTAMP,
+    end_time       TIMESTAMP,
+    create_time    TIMESTAMP   NOT NULL,
+    PRIMARY KEY (uid),
+    FOREIGN KEY (workflow_uid) REFERENCES downstream_workflows ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES projects ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users
+);
+
+CREATE TABLE IF NOT EXISTS downstream_node_runs
+(
+    uid           uuid         NOT NULL,
+    run_uid       uuid         NOT NULL,
+    node_id       VARCHAR(128) NOT NULL,
+    node_type     VARCHAR(64)  NOT NULL,
+    status        VARCHAR(16)  NOT NULL,
+    fingerprint   VARCHAR(64),
+    output_kind   VARCHAR(16)  NOT NULL DEFAULT 'none',
+    output_path   VARCHAR(500),
+    extra_outputs json         NOT NULL DEFAULT '{}'::json,
+    log_path      VARCHAR(500),
+    error_message TEXT,
+    duration_ms   INTEGER      NOT NULL DEFAULT 0,
+    update_time   TIMESTAMP    NOT NULL,
+    PRIMARY KEY (uid),
+    CONSTRAINT uq_downstream_node_run UNIQUE (run_uid, node_id),
+    FOREIGN KEY (run_uid) REFERENCES downstream_runs ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS agent_run_downstream_targets
+(
+    agent_run_uid           uuid NOT NULL,
+    downstream_workflow_uid uuid NOT NULL,
+    PRIMARY KEY (agent_run_uid),
+    FOREIGN KEY (agent_run_uid) REFERENCES agent_runs ON DELETE CASCADE,
+    FOREIGN KEY (downstream_workflow_uid) REFERENCES downstream_workflows ON DELETE CASCADE
 );
 
 -- 文档相关
