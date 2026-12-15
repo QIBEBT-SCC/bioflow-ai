@@ -168,6 +168,7 @@ class _ContentBlockView:
 class _MessageView:
     role: str
     role_label: str
+    role_kind: str
     name: str | None
     message_id: str | None
     blocks: list[_ContentBlockView]
@@ -1011,6 +1012,18 @@ def _role_label(role: str) -> str:
     return labels.get(role.lower(), role.capitalize() if role else 'Message')
 
 
+def _role_kind(role: str) -> str:
+    kinds = {
+        'human': 'human',
+        'user': 'human',
+        'ai': 'ai',
+        'assistant': 'ai',
+        'tool': 'tool',
+        'system': 'system',
+    }
+    return kinds.get(role.lower(), 'other')
+
+
 def _parse_message_view(
     raw_msg: Any,
     *,
@@ -1021,6 +1034,7 @@ def _parse_message_view(
         return _MessageView(
             role='unknown',
             role_label='Message',
+            role_kind='other',
             name=None,
             message_id=None,
             blocks=[_ContentBlockView(kind='text', text_raw=text, text_html=_render_markdown(text))],
@@ -1085,6 +1099,7 @@ def _parse_message_view(
     return _MessageView(
         role=msg_type,
         role_label=_role_label(msg_type),
+        role_kind=_role_kind(msg_type),
         name=str(data['name']) if data.get('name') else None,
         message_id=str(data['id']) if data.get('id') else None,
         blocks=blocks,

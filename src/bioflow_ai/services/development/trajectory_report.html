@@ -18,12 +18,28 @@
       --text-subtle: #64748b;
       --accent: #0f766e;
       --accent-soft: #ccfbf1;
+      --human-accent: #16a34a;
+      --human-bg: #eafaf0;
+      --human-surface: #fcfffd;
+      --human-fg: #166534;
+      --human-border: #86efac;
+      --human-badge-bg: #dcfce7;
+      --model-accent: #4f46e5;
       --model-bg: #eef2ff;
+      --model-surface: #fbfcff;
       --model-fg: #3730a3;
       --model-border: #c7d2fe;
-      --tool-bg: #ecfeff;
+      --model-badge-bg: #e0e7ff;
+      --tool-accent: #0891b2;
+      --tool-bg: #e6f9fc;
+      --tool-surface: #fafeff;
       --tool-fg: #155e75;
       --tool-border: #a5f3fc;
+      --tool-badge-bg: #cffafe;
+      --system-accent: #64748b;
+      --system-bg: #f1f5f9;
+      --system-fg: #334155;
+      --system-border: #cbd5e1;
       --life-bg: #f1f5f9;
       --life-fg: #334155;
       --life-border: #cbd5e1;
@@ -31,7 +47,9 @@
       --ok-fg: #166534;
       --warn-bg: #fef3c7;
       --warn-fg: #92400e;
+      --err-accent: #dc2626;
       --err-bg: #fee2e2;
+      --err-header-bg: #fef2f2;
       --err-fg: #991b1b;
       --err-border: #fca5a5;
       --reason-bg: #f5f3ff;
@@ -104,7 +122,11 @@
       color: var(--text);
       font-size: 12px;
       border: 1px solid transparent;
+      border-left: 3px solid transparent;
     }
+    .outline-item.outline-model { border-left-color: var(--model-accent); }
+    .outline-item.outline-tool { border-left-color: var(--tool-accent); }
+    .outline-item.outline-life { border-left-color: var(--life-border); }
     .outline-item:hover {
       background: var(--surface-muted);
     }
@@ -113,6 +135,7 @@
     }
     .outline-item.has-error {
       border-color: var(--err-border);
+      border-left-color: var(--err-accent);
       background: #fff5f5;
     }
     .outline-num {
@@ -368,9 +391,7 @@
       margin-bottom: 12px;
       box-shadow: var(--shadow);
       scroll-margin-top: 68px;
-    }
-    .step-card.has-error {
-      border-color: var(--err-border);
+      overflow: hidden;
     }
     .step-card.is-hidden {
       display: none;
@@ -386,6 +407,38 @@
       background: #fafbfc;
       border-radius: 10px 10px 0 0;
       cursor: pointer;
+    }
+    .step-card.step-model {
+      border-color: var(--model-border);
+      border-left: 4px solid var(--model-accent);
+    }
+    .step-card.step-model .step-header {
+      background: var(--model-bg);
+      border-bottom-color: var(--model-border);
+    }
+    .step-card.step-tool {
+      border-color: var(--tool-border);
+      border-left: 4px solid var(--tool-accent);
+    }
+    .step-card.step-tool .step-header {
+      background: var(--tool-bg);
+      border-bottom-color: var(--tool-border);
+    }
+    .step-card.step-life {
+      border-color: var(--life-border);
+      border-left: 4px solid var(--system-accent);
+    }
+    .step-card.step-life .step-header {
+      background: var(--life-bg);
+      border-bottom-color: var(--life-border);
+    }
+    .step-card.has-error {
+      border-color: var(--err-border);
+      border-left: 4px solid var(--err-accent);
+    }
+    .step-card.has-error .step-header {
+      background: var(--err-header-bg);
+      border-bottom-color: var(--err-border);
     }
     .step-card.collapsed .step-header {
       border-bottom: none;
@@ -423,6 +476,11 @@
     .badge-life { background: var(--life-bg); color: var(--life-fg); border-color: var(--life-border); }
     .badge-err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-border); }
     .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .badge-role-human { background: var(--human-badge-bg); color: var(--human-fg); border-color: var(--human-border); }
+    .badge-role-ai { background: var(--model-badge-bg); color: var(--model-fg); border-color: var(--model-border); }
+    .badge-role-tool { background: var(--tool-badge-bg); color: var(--tool-fg); border-color: var(--tool-border); }
+    .badge-role-system { background: var(--system-bg); color: var(--system-fg); border-color: var(--system-border); }
+    .badge-role-other { background: var(--surface); color: var(--text-muted); border-color: var(--border-strong); }
 
     .subagent-group {
       display: flex;
@@ -562,6 +620,55 @@
       font-size: 12px;
       font-weight: 600;
     }
+    .msg-card.msg-human {
+      border-color: var(--human-border);
+      border-left: 4px solid var(--human-accent);
+      background: var(--human-surface);
+    }
+    .msg-card.msg-human > .block-header {
+      background: var(--human-bg);
+      border-bottom-color: var(--human-border);
+    }
+    .msg-card.msg-ai {
+      border-color: var(--model-border);
+      border-left: 4px solid var(--model-accent);
+      background: var(--model-surface);
+    }
+    .msg-card.msg-ai > .block-header {
+      background: var(--model-bg);
+      border-bottom-color: var(--model-border);
+    }
+    .msg-card.msg-tool {
+      border-color: var(--tool-border);
+      border-left: 4px solid var(--tool-accent);
+      background: var(--tool-surface);
+    }
+    .msg-card.msg-tool > .block-header {
+      background: var(--tool-bg);
+      border-bottom-color: var(--tool-border);
+    }
+    .msg-card.msg-system {
+      border-color: var(--system-border);
+      border-left: 4px solid var(--system-accent);
+    }
+    .msg-card.msg-system > .block-header {
+      background: var(--system-bg);
+      border-bottom-color: var(--system-border);
+    }
+    .msg-card.msg-error {
+      border-color: var(--err-border);
+      border-left: 4px solid var(--err-accent);
+    }
+    .msg-card.msg-error > .block-header {
+      background: var(--err-header-bg);
+      border-bottom-color: var(--err-border);
+    }
+    .msg-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
     .block-actions {
       display: flex;
       align-items: center;
@@ -697,7 +804,7 @@
       justify-content: space-between;
       gap: 8px;
       padding: 8px 12px;
-      background: #f0fdfa;
+      background: var(--tool-bg);
       border-bottom: 1px solid var(--tool-border);
       font-size: 12px;
     }
@@ -734,10 +841,10 @@
 </head>
 <body>
 {% macro render_message(msg) %}
-  <div class="block-box">
+  <div class="block-box msg-card msg-{{ msg.role_kind }}">
     <div class="block-header">
-      <div>
-        <span>{{ msg.role_label }}</span>
+      <div class="msg-title-row">
+        <span class="badge badge-role-{{ msg.role_kind }}">{{ msg.role_label }}</span>
         {% if msg.name %}<code>{{ msg.name }}</code>{% endif %}
         {% if msg.message_id %}<span class="step-subtitle">{{ msg.message_id }}</span>{% endif %}
       </div>
@@ -856,10 +963,10 @@
 {% endmacro %}
 
 {% macro render_tool_response(resp) %}
-  <div class="block-box">
+  <div class="block-box msg-card {% if resp.status == 'error' %}msg-error{% else %}msg-tool{% endif %}">
     <div class="block-header">
-      <div>
-        <span>{{ resp.kind_label }}</span>
+      <div class="msg-title-row">
+        <span class="badge badge-role-tool">{{ resp.kind_label }}</span>
         {% if resp.tool_name %}<code>{{ resp.tool_name }}</code>{% endif %}
         {% if resp.status == 'error' %}<span class="badge badge-err">error</span>{% endif %}
         <span class="step-subtitle">{{ resp.line_count }} lines · {{ "{:,}".format(resp.char_count) }} chars</span>
@@ -933,7 +1040,7 @@
 
 {% macro render_step(step, is_root=False) %}
   <article
-    class="step-card {% if step.has_error %}has-error{% endif %}"
+    class="step-card {% if step.event_type == 'model_call' %}step-model{% elif step.event_type == 'tool_call' %}step-tool{% else %}step-life{% endif %} {% if step.has_error %}has-error{% endif %}"
     id="step-{{ step.index }}"
     data-step-index="{{ step.index }}"
     data-root-step="{{ '1' if is_root else '0' }}"
@@ -1208,7 +1315,7 @@
 
 {% macro render_outline_step(step, indent=0) %}
   <a
-    class="outline-item {% if step.has_error %}has-error{% endif %}"
+    class="outline-item {% if step.event_type == 'model_call' %}outline-model{% elif step.event_type == 'tool_call' %}outline-tool{% else %}outline-life{% endif %} {% if step.has_error %}has-error{% endif %}"
     style="{% if indent %}padding-left:{{ 8 + indent * 12 }}px;{% endif %}"
     href="#step-{{ step.index }}"
     data-step-target="{{ step.index }}"
