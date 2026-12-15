@@ -14,7 +14,7 @@ TRAJECTORY_INSERT_BATCH_SIZE = 500
 
 
 def default_trajectory_dataset_path() -> str:
-    """Return the configured persistent destination for compacted trajectories."""
+    """Return the configured persistent destination for exported trajectory datasets."""
     from bioflow_ai.core.config import get_settings
 
     storage_root = FilePath(get_settings().persistent.storage.STORAGE_PATH).expanduser().resolve()
@@ -60,7 +60,7 @@ def _trajectory_event_row(
     )
 
 
-def compact_trajectories(
+def export_trajectories(
     input_dir: str,
     output_dir: str,
     agents: tuple[str, ...],
@@ -68,7 +68,7 @@ def compact_trajectories(
     skip_invalid: bool,
     overwrite: bool,
 ) -> None:
-    """Validate v2 JSONL trajectory events and compact them into Parquet datasets."""
+    """Validate v2 JSONL trajectory events and export them into Parquet datasets."""
     import duckdb
 
     source_root = FilePath(input_dir).resolve()
@@ -89,7 +89,7 @@ def compact_trajectories(
     temp_output = destination.with_name(f'.{destination.name}.{uuid.uuid4().hex}.tmp')
     temp_output.mkdir()
     con = duckdb.connect()
-    invalid_files: list[dict[str, str]] = []
+    invalid_lines: list[dict[str, str]] = []
     selected_count = 0
 
     try:
@@ -131,7 +131,7 @@ def compact_trajectories(
                             con.executemany(insert_sql, batch)
                             batch.clear()
                     except Exception as error:
-                        invalid_files.append({'file': f'{trajectory_file}:{line_number}', 'error': str(error)})
+                        invalid_lines.append({'location': f'{trajectory_file}:{line_number}', 'error': str(error)})
                         if not skip_invalid:
                             msg = f'Invalid trajectory line {trajectory_file}:{line_number}: {error}'
                             raise ValueError(msg) from error
@@ -208,8 +208,8 @@ def compact_trajectories(
             'span_count': span_count,
             'run_count': span_count,
             'run_count_by_agent': agent_counts,
-            'invalid_file_count': len(invalid_files),
-            'invalid_files': invalid_files,
+            'invalid_line_count': len(invalid_lines),
+            'invalid_lines': invalid_lines,
         }
         (temp_output / 'metadata.json').write_bytes(
             orjson.dumps(metadata, option=orjson.OPT_INDENT_2 | orjson.OPT_APPEND_NEWLINE)
@@ -234,8 +234,8 @@ def compact_trajectories(
             shutil.rmtree(backup)
 
     logger.success(
-        f'Trajectory compaction complete: {selected_count} events, {trace_count} traces, '
-        f'{span_count} spans, {len(invalid_files)} invalid lines; output directory: {destination}'
+        f'Trajectory export complete: {selected_count} events, {trace_count} traces, '
+        f'{span_count} spans, {len(invalid_lines)} invalid lines; output directory: {destination}'
     )
 
 

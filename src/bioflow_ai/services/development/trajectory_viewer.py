@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeGuard
 
@@ -20,7 +20,11 @@ from markupsafe import Markup
 from pydantic import BaseModel, ConfigDict
 
 from bioflow_ai.core.config import get_settings
-from bioflow_ai.utils.observability.trajectories import read_trajectory_file, trajectory_file_path
+from bioflow_ai.utils.observability.trajectories import (
+    read_trajectory_file,
+    safe_path_segment,
+    trajectory_file_path,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -40,15 +44,15 @@ _MIN_UUID_TAIL_LENGTH = 8
 _MS_PER_SECOND = 1000
 _SECONDS_PER_MINUTE = 60
 
-_DB_TO_ARCHIVE_AGENTS: dict[str, tuple[str, ...]] = {
-    'project-planner': ('project_planner',),
-    'workflow-builder': ('workflow_builder',),
-    'workflow-assistant': ('workflow_assistant',),
-    'workflow-fixer': ('workflow_fixer',),
-    'downstream-builder': ('downstream_builder',),
-    'tool-generator': ('tool_generator',),
+_DB_TO_TRAJECTORY_AGENT: dict[str, str] = {
+    'project-planner': 'project_planner',
+    'workflow-builder': 'workflow_builder',
+    'workflow-assistant': 'workflow_assistant',
+    'workflow-fixer': 'workflow_fixer',
+    'downstream-builder': 'downstream_builder',
+    'tool-generator': 'tool_generator',
 }
-TRACKED_DB_AGENTS: tuple[str, ...] = tuple(_DB_TO_ARCHIVE_AGENTS.keys())
+TRACKED_DB_AGENTS: tuple[str, ...] = tuple(_DB_TO_TRAJECTORY_AGENT.keys())
 _AGENT_FILTER_ALIASES: dict[str, tuple[str | None, str | None]] = {
     'project-planner': ('project-planner', 'project_planner'),
     'project_planner': ('project-planner', 'project_planner'),
@@ -74,11 +78,11 @@ _MARKDOWN = MarkdownIt('commonmark', {'html': False, 'breaks': True}).enable(['t
 
 
 class TrajectoryNotFoundError(FileNotFoundError):
-    """Raised when no matching run record or saved trajectory archive exists."""
+    """Raised when no matching run record or saved trajectory file exists."""
 
 
 class RecentAgentRun(BaseModel):
-    """Database summary and O(1) archive availability for one recent agent run."""
+    """Summary and O(1) local trace file status for one recent agent run."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -88,7 +92,8 @@ class RecentAgentRun(BaseModel):
     status: str
     project_id: int | None
     updated_at: str | None
-    available_archives: tuple[str, ...]
+    trace_file: Path | None = None
+    file_size_bytes: int | None = None
 
 
 class TrajectoryRunSummary(BaseModel):
@@ -421,34 +426,53 @@ def _normalize_agent_filter(agent_name: str | None) -> tuple[str | None, str | N
     return cleaned, cleaned.replace('-', '_')
 
 
-def _trajectory_run_file(trajectory_root: Path, archive_agent: str, identity: str) -> Path:
-    return trajectory_file_path(archive_agent, identity, trajectory_root)
+def _trace_agent_for_db_agent(db_agent_name: str, trace_agent_filter: str | None = None) -> str:
+    if trace_agent_filter is not None:
+        return trace_agent_filter
+    return _DB_TO_TRAJECTORY_AGENT.get(db_agent_name, db_agent_name.replace('-', '_'))
 
 
-def _has_trajectory_events(path: Path) -> bool:
-    return path.is_file() and path.stat().st_size > 0
-
-
-def _candidate_archive_agents(db_agent_name: str, archive_agent_filter: str | None) -> tuple[str, ...]:
-    if archive_agent_filter is not None:
-        return (archive_agent_filter,)
-    return _DB_TO_ARCHIVE_AGENTS.get(db_agent_name, (db_agent_name.replace('-', '_'),))
-
-
-def _available_archives_for_run(
-    trajectory_root: Path,
-    db_agent_name: str,
-    thread_id: str,
-    *,
-    archive_agent_filter: str | None = None,
-) -> tuple[str, ...]:
+def _inspect_trace_file(trajectory_root: Path, trace_agent: str, identity: str) -> tuple[Path | None, int | None]:
     if not trajectory_root.is_dir():
-        return ()
-    return tuple(
-        archive_agent
-        for archive_agent in _candidate_archive_agents(db_agent_name, archive_agent_filter)
-        if _has_trajectory_events(_trajectory_run_file(trajectory_root, archive_agent, thread_id))
-    )
+        return None, None
+    path = trajectory_file_path(trace_agent, identity, trajectory_root)
+    if path.is_file() and (size := path.stat().st_size) > 0:
+        return path, size
+    return None, None
+
+
+def _list_local_agent_runs(
+    trajectory_root: Path,
+    trace_agent: str,
+    *,
+    limit: int,
+) -> list[RecentAgentRun]:
+    agent_dir = trajectory_root / safe_path_segment(trace_agent)
+    if not agent_dir.is_dir():
+        return []
+
+    files_with_stat: list[tuple[float, int, Path]] = []
+    for path in agent_dir.glob('*.jsonl'):
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        if stat.st_size > 0:
+            files_with_stat.append((stat.st_mtime, stat.st_size, path))
+
+    files_with_stat.sort(key=lambda item: item[0], reverse=True)
+    return [
+        RecentAgentRun(
+            agent_name=trace_agent,
+            short_id=short_run_id(path.stem),
+            checkpoint_thread_id=path.stem,
+            status='local',
+            project_id=None,
+            updated_at=datetime.fromtimestamp(mtime, tz=UTC).isoformat(),
+            trace_file=path,
+            file_size_bytes=size,
+        )
+        for mtime, size, path in files_with_stat[:limit]
+    ]
 
 
 def list_recent_agent_runs(
@@ -458,27 +482,33 @@ def list_recent_agent_runs(
     limit_per_agent: int = 3,
     session: 'Session | None' = None,
 ) -> list[RecentAgentRun]:
-    """Return the most recent database runs per tracked agent without scanning disk directories."""
+    """Return recent database and explicitly requested local agent runs with trace file status."""
     if limit_per_agent < 1:
         msg = 'limit_per_agent must be at least 1.'
         raise ValueError(msg)
 
     root = trajectory_root.expanduser().resolve()
-    targets: list[tuple[str, str | None]] = []
-    seen_targets: set[tuple[str, str | None]] = set()
+    db_targets: list[tuple[str, str | None]] = []
+    local_targets: list[str] = []
+    seen_db_targets: set[tuple[str, str | None]] = set()
+    seen_local_targets: set[str] = set()
+
     if not agents:
-        targets = [(name, None) for name in TRACKED_DB_AGENTS]
+        db_targets = [(name, None) for name in TRACKED_DB_AGENTS]
     else:
         for raw_agent in agents:
-            db_name, archive_filter = _normalize_agent_filter(raw_agent)
-            if db_name is None:
-                continue
-            target = (db_name, archive_filter)
-            if target not in seen_targets:
-                seen_targets.add(target)
-                targets.append(target)
-        if not targets:
-            targets = [(name, None) for name in TRACKED_DB_AGENTS]
+            db_name, trace_filter = _normalize_agent_filter(raw_agent)
+            if db_name is not None:
+                target = (db_name, trace_filter)
+                if target not in seen_db_targets:
+                    seen_db_targets.add(target)
+                    db_targets.append(target)
+            elif trace_filter is not None and trace_filter not in seen_local_targets:
+                seen_local_targets.add(trace_filter)
+                local_targets.append(trace_filter)
+
+        if not db_targets and not local_targets:
+            db_targets = [(name, None) for name in TRACKED_DB_AGENTS]
 
     def _collect(db_session: 'Session') -> list[RecentAgentRun]:
         from sqlalchemy import select
@@ -486,15 +516,17 @@ def list_recent_agent_runs(
         from bioflow_ai.models.agent import AgentRun
 
         results: list[RecentAgentRun] = []
-        for db_agent_name, archive_filter in targets:
+        for db_agent_name, trace_filter in db_targets:
             rows = db_session.scalars(
                 select(AgentRun)
                 .where(AgentRun.agent_name == db_agent_name)
                 .order_by(AgentRun.update_time.desc(), AgentRun.create_time.desc(), AgentRun.uid.desc())
                 .limit(limit_per_agent)
             ).all()
+            trace_agent = _trace_agent_for_db_agent(db_agent_name, trace_filter)
             for row in rows:
                 updated = row.update_time or row.end_time or row.start_time or row.create_time
+                trace_file, file_size_bytes = _inspect_trace_file(root, trace_agent, row.checkpoint_thread_id)
                 results.append(
                     RecentAgentRun(
                         agent_name=row.agent_name,
@@ -503,53 +535,44 @@ def list_recent_agent_runs(
                         status=row.status,
                         project_id=row.project_id,
                         updated_at=updated.isoformat() if updated is not None else None,
-                        available_archives=_available_archives_for_run(
-                            root,
-                            row.agent_name,
-                            row.checkpoint_thread_id,
-                            archive_agent_filter=archive_filter,
-                        ),
+                        trace_file=trace_file,
+                        file_size_bytes=file_size_bytes,
                     )
                 )
         return results
 
-    if session is not None:
-        return _collect(session)
+    results: list[RecentAgentRun] = []
+    if db_targets:
+        if session is not None:
+            results.extend(_collect(session))
+        else:
+            from sqlalchemy.orm import Session as SqlAlchemySession
 
-    from sqlalchemy.orm import Session as SqlAlchemySession
+            from bioflow_ai.infrastructure.database import engine
 
-    from bioflow_ai.infrastructure.database import engine
+            with SqlAlchemySession(engine) as db_session:
+                results.extend(_collect(db_session))
 
-    with SqlAlchemySession(engine) as db_session:
-        return _collect(db_session)
+    for trace_agent in local_targets:
+        results.extend(_list_local_agent_runs(root, trace_agent, limit=limit_per_agent))
+
+    return results
 
 
-def _resolve_from_archive_candidates(
+def _resolve_trace_file(
     trajectory_root: Path,
-    archive_agents: tuple[str, ...],
+    trace_agent: str,
     identity: str,
     *,
     label: str,
 ) -> TrajectoryRunSummary:
-    candidates: list[tuple[str, Path, TrajectoryRunSummary]] = []
-    expected_paths: list[Path] = []
-    for archive_agent in archive_agents:
-        run_file = _trajectory_run_file(trajectory_root, archive_agent, identity)
-        expected_paths.append(run_file)
-        if run_file.is_file():
-            summary = _summarize_run_file(run_file)
-            if summary is not None:
-                candidates.append((archive_agent, run_file, summary))
+    run_file = trajectory_file_path(trace_agent, identity, trajectory_root)
+    if run_file.is_file():
+        summary = _summarize_run_file(run_file)
+        if summary is not None:
+            return summary
 
-    if len(candidates) == 1:
-        return candidates[0][2]
-    if len(candidates) > 1:
-        matched_agents = ', '.join(item[0] for item in candidates)
-        msg = f'Multiple trajectory archives exist for {label} ({matched_agents}). Specify --agent to select one.'
-        raise ValueError(msg)
-
-    paths_text = ', '.join(str(path) for path in expected_paths)
-    msg = f'No saved trajectory events found for {label} at expected path(s): {paths_text}'
+    msg = f'No saved trajectory events found for {label} at expected path: {run_file}'
     raise TrajectoryNotFoundError(msg)
 
 
@@ -631,7 +654,7 @@ def resolve_trajectory_run(
         msg = f'Agent trajectory directory does not exist: {root}'
         raise TrajectoryNotFoundError(msg)
 
-    db_agent_name, archive_agent_filter = _normalize_agent_filter(agent_name)
+    db_agent_name, trace_agent_filter = _normalize_agent_filter(agent_name)
 
     cleaned_ref = run_ref.strip()
     if not cleaned_ref:
@@ -644,39 +667,35 @@ def resolve_trajectory_run(
         if summary is None:
             msg = f'No trajectory events found in file {candidate_path}.'
             raise TrajectoryNotFoundError(msg)
-        if archive_agent_filter and summary.agent != archive_agent_filter:
-            msg = f'File {candidate_path} belongs to agent "{summary.agent}", not "{archive_agent_filter}".'
+        if trace_agent_filter and summary.agent != trace_agent_filter:
+            msg = f'File {candidate_path} belongs to agent "{summary.agent}", not "{trace_agent_filter}".'
             raise ValueError(msg)
         return summary
 
     if ':' in cleaned_ref:
         prefix_agent, identity = cleaned_ref.split(':', 1)
-        prefix_db, prefix_archive = _normalize_agent_filter(prefix_agent)
-        if archive_agent_filter and prefix_archive != archive_agent_filter:
+        prefix_db, prefix_trace_agent = _normalize_agent_filter(prefix_agent)
+        if trace_agent_filter and prefix_trace_agent != trace_agent_filter:
             msg = f'Run reference "{cleaned_ref}" does not match --agent "{agent_name}".'
             raise ValueError(msg)
         if db_agent_name and prefix_db != db_agent_name:
             msg = f'Run reference "{cleaned_ref}" does not match --agent "{agent_name}".'
             raise ValueError(msg)
-        candidates = (
-            (prefix_archive,)
-            if prefix_archive is not None
-            else _DB_TO_ARCHIVE_AGENTS.get(prefix_db or prefix_agent, (prefix_agent.replace('-', '_'),))
-        )
-        return _resolve_from_archive_candidates(root, candidates, identity, label=cleaned_ref)
+        trace_agent = prefix_trace_agent or _trace_agent_for_db_agent(prefix_db or prefix_agent)
+        return _resolve_trace_file(root, trace_agent, identity, label=cleaned_ref)
 
-    if archive_agent_filter is not None:
-        direct_file = _trajectory_run_file(root, archive_agent_filter, cleaned_ref)
+    if trace_agent_filter is not None:
+        direct_file = trajectory_file_path(trace_agent_filter, cleaned_ref, root)
         if direct_file.is_file():
             summary = _summarize_run_file(direct_file)
             if summary is not None:
                 return summary
 
     db_run = _lookup_agent_run_in_db(cleaned_ref, db_agent_name=db_agent_name, session=session)
-    candidates = _candidate_archive_agents(db_run.agent_name, archive_agent_filter)
-    return _resolve_from_archive_candidates(
+    trace_agent = _trace_agent_for_db_agent(db_run.agent_name, trace_agent_filter)
+    return _resolve_trace_file(
         root,
-        candidates,
+        trace_agent,
         db_run.checkpoint_thread_id,
         label=f'{db_run.agent_name}:{db_run.checkpoint_thread_id}',
     )

@@ -202,7 +202,12 @@ def hydrate_trajectory_events(events: Sequence[Mapping[str, Any]]) -> list[dict[
 
     for raw_event in events:
         event = dict(raw_event)
-        if event.get('event_type') != 'model_call':
+        event_type = event.get('event_type')
+        if event_type == 'agent_start':
+            span_states[str(event.get('span_id') or 'root')] = _SpanHydrationState()
+            hydrated.append(event)
+            continue
+        if event_type != 'model_call':
             hydrated.append(event)
             continue
 

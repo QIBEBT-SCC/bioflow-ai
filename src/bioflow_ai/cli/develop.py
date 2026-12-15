@@ -6,7 +6,6 @@ import click
 from loguru import logger
 
 from bioflow_ai.cli.development_render import (
-    render_recent_agent_runs,
     render_statistics,
     render_tools,
     render_updated_requirement,
@@ -15,7 +14,6 @@ from bioflow_ai.cli.errors import handle_service_errors
 from bioflow_ai.cli.render import create_iterator_renderer, create_progress_renderer
 from bioflow_ai.services.development.database import DB_PATH
 from bioflow_ai.services.development.records import search_tools, statistic, update_tool_requirement
-from bioflow_ai.services.export.trajectories import compact_trajectories, default_trajectory_dataset_path
 from bioflow_ai.utils.observability.execution_logging import agent_logging_to_console
 
 
@@ -297,139 +295,6 @@ def export_test_run_reports_cmd(db_path: FilePath, input_dir: FilePath | None, o
         'Resolved {} no-test-run references; skipped {} tool records without a recorded source report.',
         result.resolved_reference_count,
         result.missing_lookup_count,
-    )
-
-
-@cli.command(name='compact-trajectories')
-@click.option(
-    '--input-dir',
-    type=click.Path(exists=True, file_okay=False, path_type=str),
-    default=None,
-    help='Immutable JSON trajectory root (default: persistent.storage.storage_path/agent_trajectories).',
-)
-@click.option(
-    '--output-dir',
-    type=click.Path(file_okay=False, path_type=str),
-    default=None,
-    help='Parquet output directory (default: persistent.storage.storage_path/agent_datasets/trajectories).',
-)
-@click.option('--agent', 'agents', multiple=True, help='Include only the specified agent; may be repeated.')
-@click.option('--skip-invalid', is_flag=True, help='Skip invalid JSON files and record them in metadata.json.')
-@click.option('--overwrite', is_flag=True, help='Atomically replace an existing output directory.')
-@handle_service_errors
-def compact_trajectories_cmd(
-    input_dir: str | None,
-    output_dir: str | None,
-    agents: tuple[str, ...],
-    *,
-    skip_invalid: bool,
-    overwrite: bool,
-) -> None:
-    """Compact raw agent JSON events into events/runs Parquet datasets."""
-    from bioflow_ai.utils.observability.trajectories import get_trajectory_root
-
-    resolved_input = input_dir or str(get_trajectory_root())
-    resolved_output = output_dir or default_trajectory_dataset_path()
-    compact_trajectories(resolved_input, resolved_output, agents, skip_invalid=skip_invalid, overwrite=overwrite)
-
-
-@cli.command(name='list-trajectories')
-@click.option(
-    '--agent',
-    '-a',
-    'agents',
-    multiple=True,
-    help='Filter by agent name (repeatable; defaults to all tracked agents).',
-)
-@click.option(
-    '--limit',
-    '-n',
-    type=click.IntRange(min=1),
-    default=3,
-    show_default=True,
-    help='Number of recent runs to show per agent.',
-)
-@click.option(
-    '--input-dir',
-    type=click.Path(file_okay=False, path_type=FilePath),
-    default=None,
-    help='Saved agent trajectories (default: persistent.storage.storage_path/agent_trajectories).',
-)
-def list_trajectories_cmd(agents: tuple[str, ...], limit: int, input_dir: FilePath | None) -> None:
-    """Show recent per-agent database runs and short IDs for render-trajectory."""
-    from sqlalchemy.exc import SQLAlchemyError
-
-    from bioflow_ai.services.development.trajectory_viewer import list_recent_agent_runs
-    from bioflow_ai.utils.observability.trajectories import get_trajectory_root
-
-    trajectory_root = input_dir or get_trajectory_root()
-    try:
-        runs = list_recent_agent_runs(trajectory_root, agents=agents, limit_per_agent=limit)
-    except (FileNotFoundError, OSError, SQLAlchemyError, ValueError) as error:
-        logger.error('{}', error)
-        raise click.exceptions.Exit(1) from error
-
-    render_recent_agent_runs(runs)
-
-
-@cli.command(name='render-trajectory')
-@click.argument('run_ref', type=str)
-@click.option('--agent', '-a', 'agent_name', type=str, default=None, help='Filter or disambiguate by agent name.')
-@click.option(
-    '--input-dir',
-    type=click.Path(file_okay=False, path_type=FilePath),
-    default=None,
-    help='Saved agent trajectories (default: persistent.storage.storage_path/agent_trajectories).',
-)
-@click.option(
-    '--output',
-    '-o',
-    type=click.Path(path_type=FilePath),
-    default=None,
-    help='Destination HTML file or directory (default: persistent.storage.storage_path/agent_trajectory_reports/<run>.html).',
-)
-@click.option(
-    '--include-raw-events',
-    is_flag=True,
-    default=False,
-    help='Include full un-deduplicated raw JSON payloads inside each event drawer.',
-)
-def render_trajectory_cmd(
-    run_ref: str,
-    agent_name: str | None,
-    input_dir: FilePath | None,
-    output: FilePath | None,
-    *,
-    include_raw_events: bool,
-) -> None:
-    """Render one saved agent trajectory run to an inspectable HTML report."""
-    from sqlalchemy.exc import SQLAlchemyError
-
-    from bioflow_ai.services.development.trajectory_viewer import (
-        TrajectoryNotFoundError,
-        render_trajectory_html,
-        resolve_trajectory_run,
-    )
-    from bioflow_ai.utils.observability.trajectories import get_trajectory_root
-
-    trajectory_root = input_dir or get_trajectory_root()
-    try:
-        run = resolve_trajectory_run(run_ref, trajectory_root=trajectory_root, agent_name=agent_name)
-        result = render_trajectory_html(run, output, include_raw_events=include_raw_events)
-    except (TrajectoryNotFoundError, FileNotFoundError, OSError, SQLAlchemyError, TypeError, ValueError) as error:
-        logger.error('{}', error)
-        raise click.exceptions.Exit(1) from error
-
-    tokens_info = f', {result.total_tokens:,} tokens' if result.total_tokens is not None else ''
-    logger.success(
-        'Rendered {} ({} events: {} model calls, {} tool calls, {} errors{}) to {}',
-        result.run.run_id,
-        result.event_count,
-        result.model_call_count,
-        result.tool_call_count,
-        result.error_count,
-        tokens_info,
-        result.output,
     )
 
 
