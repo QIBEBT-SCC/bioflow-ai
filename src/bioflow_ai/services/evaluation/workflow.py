@@ -18,7 +18,6 @@ from bioflow_ai.services.agents.workflow_builder import plan_handoff_messages
 from bioflow_ai.services.progress import ProgressCallback, emit_progress
 from bioflow_ai.utils.identifiers import as_uuid
 from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
-from bioflow_ai.utils.observability.tracing import configure_langsmith_tracing
 
 if TYPE_CHECKING:
     from bioflow_ai.llm.states import BuildState
@@ -589,13 +588,10 @@ async def wf_eval(
     clean_all: bool = False,
     resume: str | None = None,
     db_index: int | None = None,
-    langsmith_tracing: bool = False,
     on_event: ProgressCallback | None = None,
 ) -> None:
     """运行bioflow ai 测试."""
     from bioflow_ai.llm.checkpoint import open_checkpointer
-
-    configure_langsmith_tracing('bioflow-ai-eval', enabled=langsmith_tracing)
 
     if db_index is not None:
         logger.warning('--db-index is ignored because evaluate records now use a single SQLite database.')

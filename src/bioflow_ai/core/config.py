@@ -58,6 +58,12 @@ class LogConfig(BaseSectionConfig):
     LOG_ROTATION: str = '10 MB'
 
 
+class TraceConfig(BaseSectionConfig):
+    """Local agent trajectory persistence settings."""
+
+    ENABLED: bool = False
+
+
 class NetworkConfig(BaseSectionConfig):
     HOST: str = '0.0.0.0'  # noqa: S104 - the containerized Web UI reaches the host API through host-gateway.
     PORT: int = 8000
@@ -275,6 +281,7 @@ class Settings(BaseSettings):
 
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     logger: LogConfig = LogConfig()
+    trace: TraceConfig = TraceConfig()
     network: NetworkConfig = NetworkConfig()
     persistent: PersistenceConfig = PersistenceConfig()
     container: ContainerConfig = ContainerConfig()

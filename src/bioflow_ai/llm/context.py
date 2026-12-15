@@ -12,6 +12,7 @@ class BaseContext(BaseModel):
     language: str | None = None
     verbose: bool = False
     delegate_human_requests: bool = False
+    save_message: bool = True
 
 
 class CreateToolContext(BaseContext):
@@ -21,14 +22,10 @@ class CreateToolContext(BaseContext):
     auto_save: bool = True
     skip_search: bool = False
 
-    save_message: bool = True
-
 
 class TestRunContext(BaseContext):
     test_run_id: str
     project_id: int | None = None
-
-    save_message: bool = True
 
 
 class ToolGeneratorContext(BaseContext):
@@ -36,14 +33,11 @@ class ToolGeneratorContext(BaseContext):
     validation_root: Path
     project_id: int | None = None
 
-    save_message: bool = True
-
 
 class ProjectContext(BaseContext):
     project_id: int
     workdir: str
     auto_approve: bool = False
-    save_message: bool = True
 
 
 class WorkflowAssistantContext(ProjectContext):

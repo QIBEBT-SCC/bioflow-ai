@@ -1,14 +1,15 @@
-"""Inspect and render saved agent trajectory runs into self-contained HTML reports."""
+"""Inspect and render saved v2 JSONL agent trajectory trees into self-contained HTML reports."""
 
 import hashlib
+import itertools
 import os
 import re
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeGuard
 
@@ -19,7 +20,11 @@ from markupsafe import Markup
 from pydantic import BaseModel, ConfigDict
 
 from bioflow_ai.core.config import get_settings
-from bioflow_ai.utils.observability.trajectories import _safe_component
+from bioflow_ai.utils.observability.trajectories import (
+    read_trajectory_file,
+    safe_path_segment,
+    trajectory_file_path,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -39,32 +44,45 @@ _MIN_UUID_TAIL_LENGTH = 8
 _MS_PER_SECOND = 1000
 _SECONDS_PER_MINUTE = 60
 
-_DB_TO_ARCHIVE_AGENTS: dict[str, tuple[str, ...]] = {
-    'workflow-builder': ('workflow_builder',),
-    'workflow-fixer': ('workflow_fixer',),
-    'tool-generator': ('tool_generator', 'test_run'),
+_DB_TO_TRAJECTORY_AGENT: dict[str, str] = {
+    'project-planner': 'project_planner',
+    'workflow-builder': 'workflow_builder',
+    'workflow-assistant': 'workflow_assistant',
+    'workflow-fixer': 'workflow_fixer',
+    'downstream-builder': 'downstream_builder',
+    'tool-generator': 'tool_generator',
 }
-TRACKED_DB_AGENTS: tuple[str, ...] = tuple(_DB_TO_ARCHIVE_AGENTS.keys())
+TRACKED_DB_AGENTS: tuple[str, ...] = tuple(_DB_TO_TRAJECTORY_AGENT.keys())
 _AGENT_FILTER_ALIASES: dict[str, tuple[str | None, str | None]] = {
+    'project-planner': ('project-planner', 'project_planner'),
+    'project_planner': ('project-planner', 'project_planner'),
     'workflow-builder': ('workflow-builder', 'workflow_builder'),
     'workflow_builder': ('workflow-builder', 'workflow_builder'),
+    'workflow-assistant': ('workflow-assistant', 'workflow_assistant'),
+    'workflow_assistant': ('workflow-assistant', 'workflow_assistant'),
     'workflow-fixer': ('workflow-fixer', 'workflow_fixer'),
     'workflow_fixer': ('workflow-fixer', 'workflow_fixer'),
-    'tool-generator': ('tool-generator', None),
+    'downstream-builder': ('downstream-builder', 'downstream_builder'),
+    'downstream_builder': ('downstream-builder', 'downstream_builder'),
+    'tool-generator': ('tool-generator', 'tool_generator'),
     'tool_generator': ('tool-generator', 'tool_generator'),
-    'test-run': ('tool-generator', 'test_run'),
-    'test_run': ('tool-generator', 'test_run'),
+    'simple-coding': (None, 'simple_coding'),
+    'simple_coding': (None, 'simple_coding'),
+    'subgraph-builder': (None, 'subgraph_builder'),
+    'subgraph_builder': (None, 'subgraph_builder'),
+    'bio-db-creator': (None, 'bio_db_creator'),
+    'bio_db_creator': (None, 'bio_db_creator'),
 }
 
 _MARKDOWN = MarkdownIt('commonmark', {'html': False, 'breaks': True}).enable(['table', 'strikethrough'])
 
 
 class TrajectoryNotFoundError(FileNotFoundError):
-    """Raised when no matching run record or saved trajectory archive exists."""
+    """Raised when no matching run record or saved trajectory file exists."""
 
 
 class RecentAgentRun(BaseModel):
-    """Database summary and O(1) archive availability for one recent agent run."""
+    """Summary and O(1) local trace file status for one recent agent run."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -74,11 +92,12 @@ class RecentAgentRun(BaseModel):
     status: str
     project_id: int | None
     updated_at: str | None
-    available_archives: tuple[str, ...]
+    trace_file: Path | None = None
+    file_size_bytes: int | None = None
 
 
 class TrajectoryRunSummary(BaseModel):
-    """Metadata summary for one locally recorded agent trajectory run."""
+    """Metadata summary for one locally recorded v2 agent trajectory file."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -87,11 +106,10 @@ class TrajectoryRunSummary(BaseModel):
     identity: str
     thread_id: str | None
     user_id: int | None
-    run_dir: Path
+    run_path: Path
     event_count: int
     started_at: str | None
     ended_at: str | None
-    last_recorded_at_ns: int
     status: str
 
 
@@ -150,13 +168,13 @@ class _ContentBlockView:
 class _MessageView:
     role: str
     role_label: str
+    role_kind: str
     name: str | None
     message_id: str | None
     blocks: list[_ContentBlockView]
     tool_calls: list[_ToolCallView]
     invalid_tool_calls: list[_ToolCallView]
     usage_summary: str | None = None
-    metadata_json: str | None = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +206,57 @@ class _ToolSchemaView:
     name: str
     description: str
     schema_json: str | None
+
+
+@dataclass(frozen=True)
+class _TokenTotalsView:
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    reasoning_tokens: int
+    total_tokens: int
+    max_input_tokens: int | None
+    metered_calls: int
+    unmetered_calls: int
+
+
+@dataclass(frozen=True)
+class _SpanView:
+    span_id: str
+    parent_span_id: str | None
+    agent: str
+    depth: int
+    status: str
+    started_at: str | None
+    ended_at: str | None
+    duration_display: str | None
+    models_used: list[str]
+    model_call_count: int
+    tool_call_count: int
+    subagent_count: int
+    error_count: int
+    event_count: int
+    usage: _TokenTotalsView
+    initial_system_prompt: str | None
+    initial_tools: list[_ToolSchemaView]
+    steps: list['_StepView']
+
+
+@dataclass(frozen=True)
+class _BreadcrumbItem:
+    view_id: str
+    label: str
+    step_index: int | None = None
+
+
+@dataclass(frozen=True)
+class _SpanPanelView:
+    dom_id: str
+    span: _SpanView
+    parent_view_id: str
+    parent_step_index: int | None
+    parent_step_label: str | None
+    breadcrumb: list[_BreadcrumbItem]
 
 
 @dataclass(frozen=True)
@@ -231,6 +300,8 @@ class _StepView:
     lifecycle_messages: list[_MessageView] = field(default_factory=list)
     state_json: str | None = None
     state_unchanged_since_step: int | None = None
+    child_spans: list[_SpanView] = field(default_factory=list)
+    span_depth: int = 0
     raw_event_json: str = ''
     raw_event_summarized: bool = False
 
@@ -240,18 +311,6 @@ class _ToolCountView:
     name: str
     count: int
     error_count: int
-
-
-@dataclass(frozen=True)
-class _TokenTotalsView:
-    input_tokens: int
-    output_tokens: int
-    cache_read_tokens: int
-    reasoning_tokens: int
-    total_tokens: int
-    max_input_tokens: int | None
-    metered_calls: int
-    unmetered_calls: int
 
 
 def default_trajectory_report_path(agent_name: str, run_id: str) -> Path:
@@ -299,82 +358,78 @@ def _parse_iso_datetime(value: str | None) -> datetime | None:
         return None
 
 
-def _identity_from_run_id(agent: str, run_id: str) -> str:
+def _event_ended_at(event: Mapping[str, Any]) -> str | None:
+    started_at = event.get('started_at')
+    if not isinstance(started_at, str) or not started_at:
+        return None
+    duration_ms = event.get('duration_ms')
+    if isinstance(duration_ms, (int, float)):
+        started_dt = _parse_iso_datetime(started_at)
+        if started_dt is not None:
+            return (started_dt + timedelta(milliseconds=float(duration_ms))).isoformat()
+    return started_at
+
+
+def _identity_from_trace_id(agent: str, trace_id: str) -> str:
     prefix = f'{agent}:'
-    if run_id.startswith(prefix):
-        return run_id[len(prefix) :]
-    return run_id
+    if trace_id.startswith(prefix):
+        return trace_id[len(prefix) :]
+    return trace_id
 
 
-def _load_event_file(path: Path) -> dict[str, Any]:
-    try:
-        data = orjson.loads(path.read_bytes())
-    except orjson.JSONDecodeError as error:
-        msg = f'Invalid JSON in trajectory event file {path}: {error}'
-        raise ValueError(msg) from error
-    if not isinstance(data, dict):
-        msg = f'Invalid trajectory event in {path}: top-level JSON value must be an object.'
-        raise TypeError(msg)
-    return data
-
-
-def _event_files_in_dir(run_dir: Path) -> list[Path]:
-    events_subdir = run_dir / 'events'
-    if events_subdir.is_dir():
-        return sorted(events_subdir.glob('*.json'))
-    return sorted(run_dir.glob('*.json'))
-
-
-def _summarize_run_dir(run_dir: Path) -> TrajectoryRunSummary | None:
-    event_files = _event_files_in_dir(run_dir)
-    if not event_files:
+def _summarize_run_file(path: Path) -> TrajectoryRunSummary | None:
+    events = read_trajectory_file(path, skip_invalid=True)
+    if not events:
         return None
 
-    first_event = _load_event_file(event_files[0])
-    last_event = first_event if len(event_files) == 1 else _load_event_file(event_files[-1])
+    first_event = events[0]
+    last_event = events[-1]
+    root_agent = path.parent.name
+    trace_id = str(first_event.get('trace_id') or last_event.get('trace_id') or f'{root_agent}:{path.stem}')
+    if ':' in trace_id:
+        root_agent = trace_id.split(':', 1)[0] or root_agent
 
-    agent = str(first_event.get('agent') or last_event.get('agent') or 'unknown')
-    run_id = str(first_event.get('run_id') or last_event.get('run_id') or run_dir.name)
-    thread_id_raw = first_event.get('thread_id') or last_event.get('thread_id')
-    thread_id = str(thread_id_raw) if thread_id_raw is not None else None
-    user_id_raw = first_event.get('user_id') if first_event.get('user_id') is not None else last_event.get('user_id')
-    user_id = int(user_id_raw) if isinstance(user_id_raw, int) and not isinstance(user_id_raw, bool) else None
+    thread_id = next(
+        (str(e['thread_id']) for e in events if e.get('thread_id') is not None),
+        None,
+    )
+    user_id = next(
+        (
+            int(e['user_id'])
+            for e in events
+            if isinstance(e.get('user_id'), int) and not isinstance(e.get('user_id'), bool)
+        ),
+        None,
+    )
 
-    started_at = first_event.get('started_at') or first_event.get('recorded_at')
-    ended_at = last_event.get('ended_at') or last_event.get('recorded_at')
-    last_ns = int(last_event.get('recorded_at_ns') or 0)
+    root_events = [e for e in events if str(e.get('span_id') or 'root') == 'root']
+    status = _compute_run_status(root_events or events)
 
-    if last_event.get('event_type') == 'agent_end':
-        status = 'completed'
-    elif last_event.get('error') is not None:
-        status = 'failed'
-    else:
-        status = 'incomplete'
+    started_at = first_event.get('started_at')
+    ended_at = _event_ended_at(last_event)
 
     return TrajectoryRunSummary(
-        agent=agent,
-        run_id=run_id,
-        identity=_identity_from_run_id(agent, run_id),
+        agent=root_agent,
+        run_id=trace_id,
+        identity=_identity_from_trace_id(root_agent, trace_id),
         thread_id=thread_id,
         user_id=user_id,
-        run_dir=run_dir.resolve(),
-        event_count=len(event_files),
+        run_path=path.resolve(),
+        event_count=len(events),
         started_at=str(started_at) if started_at is not None else None,
-        ended_at=str(ended_at) if ended_at is not None else None,
-        last_recorded_at_ns=last_ns,
+        ended_at=ended_at,
         status=status,
     )
 
 
 def short_run_id(thread_id: str) -> str:
-    """Return a copy-friendly short suffix (UUIDv7 random tail) for one checkpoint thread ID."""
-    if '-' in thread_id:
-        tail = thread_id.rsplit('-', 1)[-1]
+    """Return a concise lookup ID from the variable suffix of UUIDv7 thread IDs."""
+    cleaned = thread_id.strip()
+    if '-' in cleaned:
+        tail = cleaned.rsplit('-', 1)[-1]
         if len(tail) >= _MIN_UUID_TAIL_LENGTH:
-            return tail
-    if len(thread_id) > _SHORT_ID_LENGTH:
-        return thread_id[-_SHORT_ID_LENGTH:]
-    return thread_id
+            return tail[-_SHORT_ID_LENGTH:]
+    return cleaned[-_SHORT_ID_LENGTH:]
 
 
 def _normalize_agent_filter(agent_name: str | None) -> tuple[str | None, str | None]:
@@ -388,39 +443,77 @@ def _normalize_agent_filter(agent_name: str | None) -> tuple[str | None, str | N
     return cleaned, cleaned.replace('-', '_')
 
 
-def _trajectory_run_dir(trajectory_root: Path, archive_agent: str, identity: str) -> Path:
-    run_id = f'{archive_agent}:{identity}'
-    return trajectory_root / f'agent={_safe_component(archive_agent)}' / f'run={_safe_component(run_id)}'
+def _trace_agent_for_db_agent(db_agent_name: str, trace_agent_filter: str | None = None) -> str:
+    if trace_agent_filter is not None:
+        return trace_agent_filter
+    return _DB_TO_TRAJECTORY_AGENT.get(db_agent_name, db_agent_name.replace('-', '_'))
 
 
-def _has_trajectory_events(run_dir: Path) -> bool:
-    events_dir = run_dir / 'events'
-    target = events_dir if events_dir.is_dir() else run_dir
-    if not target.is_dir():
-        return False
-    with os.scandir(target) as entries:
-        return any(entry.name.endswith('.json') and entry.is_file() for entry in entries)
-
-
-def _candidate_archive_agents(db_agent_name: str, archive_agent_filter: str | None) -> tuple[str, ...]:
-    if archive_agent_filter is not None:
-        return (archive_agent_filter,)
-    return _DB_TO_ARCHIVE_AGENTS.get(db_agent_name, (db_agent_name.replace('-', '_'),))
-
-
-def _available_archives_for_run(
-    trajectory_root: Path,
-    db_agent_name: str,
-    thread_id: str,
-    *,
-    archive_agent_filter: str | None = None,
-) -> tuple[str, ...]:
+def _inspect_trace_file(trajectory_root: Path, trace_agent: str, identity: str) -> tuple[Path | None, int | None]:
     if not trajectory_root.is_dir():
-        return ()
-    return tuple(
-        archive_agent
-        for archive_agent in _candidate_archive_agents(db_agent_name, archive_agent_filter)
-        if _has_trajectory_events(_trajectory_run_dir(trajectory_root, archive_agent, thread_id))
+        return None, None
+    path = trajectory_file_path(trace_agent, identity, trajectory_root)
+    if path.is_file() and (size := path.stat().st_size) > 0:
+        return path, size
+    return None, None
+
+
+def _list_local_agent_runs(
+    trajectory_root: Path,
+    trace_agent: str,
+    *,
+    limit: int,
+) -> list[RecentAgentRun]:
+    agent_dir = trajectory_root / safe_path_segment(trace_agent)
+    if not agent_dir.is_dir():
+        return []
+
+    files_with_stat: list[tuple[float, int, Path]] = []
+    for path in agent_dir.glob('*.jsonl'):
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        if stat.st_size > 0:
+            files_with_stat.append((stat.st_mtime, stat.st_size, path))
+
+    files_with_stat.sort(key=lambda item: item[0], reverse=True)
+    return [
+        RecentAgentRun(
+            agent_name=trace_agent,
+            short_id=short_run_id(path.stem),
+            checkpoint_thread_id=path.stem,
+            status='local',
+            project_id=None,
+            updated_at=datetime.fromtimestamp(mtime, tz=UTC).isoformat(),
+            trace_file=path,
+            file_size_bytes=size,
+        )
+        for mtime, size, path in files_with_stat[:limit]
+    ]
+
+
+def _existing_trace_stems(trajectory_root: Path, trace_agent: str) -> set[str]:
+    agent_dir = trajectory_root / safe_path_segment(trace_agent)
+    if not agent_dir.is_dir():
+        return set()
+    return {entry.name[:-6] for entry in os.scandir(agent_dir) if entry.name.endswith('.jsonl') and entry.is_file()}
+
+
+def _db_row_to_recent_run(
+    row: 'AgentRun',
+    trace_file: Path | None,
+    file_size_bytes: int | None,
+) -> RecentAgentRun:
+    updated = row.update_time or row.end_time or row.start_time or row.create_time
+    return RecentAgentRun(
+        agent_name=row.agent_name,
+        short_id=short_run_id(row.checkpoint_thread_id),
+        checkpoint_thread_id=row.checkpoint_thread_id,
+        status=row.status,
+        project_id=row.project_id,
+        updated_at=updated.isoformat() if updated is not None else None,
+        trace_file=trace_file,
+        file_size_bytes=file_size_bytes,
     )
 
 
@@ -429,29 +522,36 @@ def list_recent_agent_runs(
     *,
     agents: Sequence[str] = (),
     limit_per_agent: int = 3,
+    existing_only: bool = False,
     session: 'Session | None' = None,
 ) -> list[RecentAgentRun]:
-    """Return the most recent database runs per tracked agent without scanning disk directories."""
+    """Return recent database and explicitly requested local agent runs with trace file status."""
     if limit_per_agent < 1:
         msg = 'limit_per_agent must be at least 1.'
         raise ValueError(msg)
 
     root = trajectory_root.expanduser().resolve()
-    targets: list[tuple[str, str | None]] = []
-    seen_targets: set[tuple[str, str | None]] = set()
+    db_targets: list[tuple[str, str | None]] = []
+    local_targets: list[str] = []
+    seen_db_targets: set[tuple[str, str | None]] = set()
+    seen_local_targets: set[str] = set()
+
     if not agents:
-        targets = [(name, None) for name in TRACKED_DB_AGENTS]
+        db_targets = [(name, None) for name in TRACKED_DB_AGENTS]
     else:
         for raw_agent in agents:
-            db_name, archive_filter = _normalize_agent_filter(raw_agent)
-            if db_name is None:
-                continue
-            target = (db_name, archive_filter)
-            if target not in seen_targets:
-                seen_targets.add(target)
-                targets.append(target)
-        if not targets:
-            targets = [(name, None) for name in TRACKED_DB_AGENTS]
+            db_name, trace_filter = _normalize_agent_filter(raw_agent)
+            if db_name is not None:
+                target = (db_name, trace_filter)
+                if target not in seen_db_targets:
+                    seen_db_targets.add(target)
+                    db_targets.append(target)
+            elif trace_filter is not None and trace_filter not in seen_local_targets:
+                seen_local_targets.add(trace_filter)
+                local_targets.append(trace_filter)
+
+        if not db_targets and not local_targets:
+            db_targets = [(name, None) for name in TRACKED_DB_AGENTS]
 
     def _collect(db_session: 'Session') -> list[RecentAgentRun]:
         from sqlalchemy import select
@@ -459,73 +559,77 @@ def list_recent_agent_runs(
         from bioflow_ai.models.agent import AgentRun
 
         results: list[RecentAgentRun] = []
-        for db_agent_name, archive_filter in targets:
-            rows = db_session.scalars(
+        for db_agent_name, trace_filter in db_targets:
+            trace_agent = _trace_agent_for_db_agent(db_agent_name, trace_filter)
+            base_stmt = (
                 select(AgentRun)
                 .where(AgentRun.agent_name == db_agent_name)
                 .order_by(AgentRun.update_time.desc(), AgentRun.create_time.desc(), AgentRun.uid.desc())
-                .limit(limit_per_agent)
-            ).all()
-            for row in rows:
-                updated = row.update_time or row.end_time or row.start_time or row.create_time
-                results.append(
-                    RecentAgentRun(
-                        agent_name=row.agent_name,
-                        short_id=short_run_id(row.checkpoint_thread_id),
-                        checkpoint_thread_id=row.checkpoint_thread_id,
-                        status=row.status,
-                        project_id=row.project_id,
-                        updated_at=updated.isoformat() if updated is not None else None,
-                        available_archives=_available_archives_for_run(
-                            root,
-                            row.agent_name,
-                            row.checkpoint_thread_id,
-                            archive_agent_filter=archive_filter,
-                        ),
-                    )
-                )
+            )
+            if not existing_only:
+                for row in db_session.scalars(base_stmt.limit(limit_per_agent)).all():
+                    trace_file, file_size_bytes = _inspect_trace_file(root, trace_agent, row.checkpoint_thread_id)
+                    results.append(_db_row_to_recent_run(row, trace_file, file_size_bytes))
+                continue
+
+            existing_stems = _existing_trace_stems(root, trace_agent)
+            if not existing_stems:
+                continue
+
+            matched = 0
+            offset = 0
+            batch_size = max(limit_per_agent * 20, 100)
+            while matched < limit_per_agent:
+                rows = db_session.scalars(base_stmt.limit(batch_size).offset(offset)).all()
+                if not rows:
+                    break
+                for row in rows:
+                    if safe_path_segment(row.checkpoint_thread_id) not in existing_stems:
+                        continue
+                    trace_file, file_size_bytes = _inspect_trace_file(root, trace_agent, row.checkpoint_thread_id)
+                    if trace_file is None:
+                        continue
+                    results.append(_db_row_to_recent_run(row, trace_file, file_size_bytes))
+                    matched += 1
+                    if matched >= limit_per_agent:
+                        break
+                if len(rows) < batch_size:
+                    break
+                offset += batch_size
         return results
 
-    if session is not None:
-        return _collect(session)
+    results: list[RecentAgentRun] = []
+    if db_targets:
+        if session is not None:
+            results.extend(_collect(session))
+        else:
+            from sqlalchemy.orm import Session as SqlAlchemySession
 
-    from sqlalchemy.orm import Session as SqlAlchemySession
+            from bioflow_ai.infrastructure.database import engine
 
-    from bioflow_ai.infrastructure.database import engine
+            with SqlAlchemySession(engine) as db_session:
+                results.extend(_collect(db_session))
 
-    with SqlAlchemySession(engine) as db_session:
-        return _collect(db_session)
+    for trace_agent in local_targets:
+        results.extend(_list_local_agent_runs(root, trace_agent, limit=limit_per_agent))
+
+    return results
 
 
-def _resolve_from_archive_candidates(
+def _resolve_trace_file(
     trajectory_root: Path,
-    archive_agents: tuple[str, ...],
+    trace_agent: str,
     identity: str,
     *,
     label: str,
 ) -> TrajectoryRunSummary:
-    candidates: list[tuple[str, Path, TrajectoryRunSummary]] = []
-    expected_paths: list[Path] = []
-    for archive_agent in archive_agents:
-        run_dir = _trajectory_run_dir(trajectory_root, archive_agent, identity)
-        expected_paths.append(run_dir)
-        if run_dir.is_dir():
-            summary = _summarize_run_dir(run_dir)
-            if summary is not None:
-                candidates.append((archive_agent, run_dir, summary))
+    run_file = trajectory_file_path(trace_agent, identity, trajectory_root)
+    if run_file.is_file():
+        summary = _summarize_run_file(run_file)
+        if summary is not None:
+            return summary
 
-    if len(candidates) == 1:
-        return candidates[0][2]
-    if len(candidates) > 1:
-        matched_agents = ', '.join(item[0] for item in candidates)
-        msg = (
-            f'Multiple trajectory archives exist for {label} ({matched_agents}). '
-            'Specify --agent to select one (for example --agent tool_generator or --agent test_run).'
-        )
-        raise ValueError(msg)
-
-    paths_text = ', '.join(str(path) for path in expected_paths)
-    msg = f'No saved trajectory events found for {label} at expected path(s): {paths_text}'
+    msg = f'No saved trajectory events found for {label} at expected path: {run_file}'
     raise TrajectoryNotFoundError(msg)
 
 
@@ -601,13 +705,13 @@ def resolve_trajectory_run(
     agent_name: str | None = None,
     session: 'Session | None' = None,
 ) -> TrajectoryRunSummary:
-    """Resolve one trajectory run via O(1) archive path derivation or the agent_runs database."""
+    """Resolve one v2 trajectory JSONL file via direct path, agent:identity, or agent_runs DB lookup."""
     root = trajectory_root.expanduser().resolve()
     if not root.is_dir():
         msg = f'Agent trajectory directory does not exist: {root}'
         raise TrajectoryNotFoundError(msg)
 
-    db_agent_name, archive_agent_filter = _normalize_agent_filter(agent_name)
+    db_agent_name, trace_agent_filter = _normalize_agent_filter(agent_name)
 
     cleaned_ref = run_ref.strip()
     if not cleaned_ref:
@@ -615,59 +719,55 @@ def resolve_trajectory_run(
         raise ValueError(msg)
 
     candidate_path = Path(cleaned_ref).expanduser()
-    if candidate_path.is_dir():
-        summary = _summarize_run_dir(candidate_path)
+    if candidate_path.is_file():
+        summary = _summarize_run_file(candidate_path)
         if summary is None:
-            msg = f'No trajectory events found in directory {candidate_path}.'
+            msg = f'No trajectory events found in file {candidate_path}.'
             raise TrajectoryNotFoundError(msg)
-        if archive_agent_filter and summary.agent != archive_agent_filter:
-            msg = f'Directory {candidate_path} belongs to agent "{summary.agent}", not "{archive_agent_filter}".'
+        if trace_agent_filter and summary.agent != trace_agent_filter:
+            msg = f'File {candidate_path} belongs to agent "{summary.agent}", not "{trace_agent_filter}".'
             raise ValueError(msg)
         return summary
 
     if ':' in cleaned_ref:
         prefix_agent, identity = cleaned_ref.split(':', 1)
-        prefix_db, prefix_archive = _normalize_agent_filter(prefix_agent)
-        if archive_agent_filter and prefix_archive != archive_agent_filter:
+        prefix_db, prefix_trace_agent = _normalize_agent_filter(prefix_agent)
+        if trace_agent_filter and prefix_trace_agent != trace_agent_filter:
             msg = f'Run reference "{cleaned_ref}" does not match --agent "{agent_name}".'
             raise ValueError(msg)
         if db_agent_name and prefix_db != db_agent_name:
             msg = f'Run reference "{cleaned_ref}" does not match --agent "{agent_name}".'
             raise ValueError(msg)
-        candidates = (
-            (prefix_archive,)
-            if prefix_archive is not None
-            else _DB_TO_ARCHIVE_AGENTS.get(prefix_db or prefix_agent, (prefix_agent.replace('-', '_'),))
-        )
-        return _resolve_from_archive_candidates(root, candidates, identity, label=cleaned_ref)
+        trace_agent = prefix_trace_agent or _trace_agent_for_db_agent(prefix_db or prefix_agent)
+        return _resolve_trace_file(root, trace_agent, identity, label=cleaned_ref)
 
-    if archive_agent_filter is not None:
-        direct_dir = _trajectory_run_dir(root, archive_agent_filter, cleaned_ref)
-        if direct_dir.is_dir():
-            summary = _summarize_run_dir(direct_dir)
+    if trace_agent_filter is not None:
+        direct_file = trajectory_file_path(trace_agent_filter, cleaned_ref, root)
+        if direct_file.is_file():
+            summary = _summarize_run_file(direct_file)
             if summary is not None:
                 return summary
 
     db_run = _lookup_agent_run_in_db(cleaned_ref, db_agent_name=db_agent_name, session=session)
-    candidates = _candidate_archive_agents(db_run.agent_name, archive_agent_filter)
-    return _resolve_from_archive_candidates(
+    trace_agent = _trace_agent_for_db_agent(db_run.agent_name, trace_agent_filter)
+    return _resolve_trace_file(
         root,
-        candidates,
+        trace_agent,
         db_run.checkpoint_thread_id,
         label=f'{db_run.agent_name}:{db_run.checkpoint_thread_id}',
     )
 
 
-def load_trajectory_events(run_dir: Path) -> list[dict[str, Any]]:
-    """Load and deterministically sort all immutable JSON events in one run directory."""
-    resolved = run_dir.expanduser().resolve()
-    event_files = _event_files_in_dir(resolved)
-    if not event_files:
+def load_trajectory_events(run_path: Path) -> list[dict[str, Any]]:
+    """Load all v2 JSONL events from one trajectory file."""
+    resolved = run_path.expanduser().resolve()
+    if not resolved.is_file():
+        msg = f'Trajectory file does not exist: {resolved}'
+        raise TrajectoryNotFoundError(msg)
+    events = read_trajectory_file(resolved)
+    if not events:
         msg = f'No trajectory events found in {resolved}.'
         raise ValueError(msg)
-
-    events = [_load_event_file(path) for path in event_files]
-    events.sort(key=lambda item: (int(item.get('recorded_at_ns') or 0), str(item.get('event_id') or '')))
     return events
 
 
@@ -709,7 +809,7 @@ def _compact_raw_event(event: Mapping[str, Any]) -> dict[str, Any]:
             compact_req: dict[str, Any] = {}
             for req_key, req_val in value.items():
                 if req_key == 'messages' and isinstance(req_val, list):
-                    compact_req[req_key] = f'<{len(req_val)} context messages>'
+                    compact_req[req_key] = f'<{len(req_val)} delta/snapshot messages>'
                 elif req_key == 'tools' and isinstance(req_val, list):
                     tool_names = [
                         str(tool.get('name')) if isinstance(tool, Mapping) and tool.get('name') else '?'
@@ -718,8 +818,6 @@ def _compact_raw_event(event: Mapping[str, Any]) -> dict[str, Any]:
                     compact_req[req_key] = f'<{len(req_val)} tool schemas: {", ".join(tool_names)}>'
                 elif req_key == 'system_message' and req_val is not None:
                     compact_req[req_key] = '<system_message omitted; see Run Configuration>'
-                elif req_key == 'state' and isinstance(req_val, Mapping):
-                    compact_req[req_key] = f'<state object with {len(req_val)} keys>'
                 else:
                     compact_req[req_key] = _summarize_large_opaque_fields(req_val)
             compact_payload[key] = compact_req
@@ -970,6 +1068,18 @@ def _role_label(role: str) -> str:
     return labels.get(role.lower(), role.capitalize() if role else 'Message')
 
 
+def _role_kind(role: str) -> str:
+    kinds = {
+        'human': 'human',
+        'user': 'human',
+        'ai': 'ai',
+        'assistant': 'ai',
+        'tool': 'tool',
+        'system': 'system',
+    }
+    return kinds.get(role.lower(), 'other')
+
+
 def _parse_message_view(
     raw_msg: Any,
     *,
@@ -980,6 +1090,7 @@ def _parse_message_view(
         return _MessageView(
             role='unknown',
             role_label='Message',
+            role_kind='other',
             name=None,
             message_id=None,
             blocks=[_ContentBlockView(kind='text', text_raw=text, text_html=_render_markdown(text))],
@@ -1033,24 +1144,16 @@ def _parse_message_view(
             ),
         )
 
-    metadata_payload: dict[str, Any] = {}
-    if data.get('response_metadata'):
-        metadata_payload['response_metadata'] = data['response_metadata']
-    if additional_kwargs:
-        metadata_payload['additional_kwargs'] = additional_kwargs
-    if data.get('usage_metadata'):
-        metadata_payload['usage_metadata'] = data['usage_metadata']
-
     return _MessageView(
         role=msg_type,
         role_label=_role_label(msg_type),
+        role_kind=_role_kind(msg_type),
         name=str(data['name']) if data.get('name') else None,
         message_id=str(data['id']) if data.get('id') else None,
         blocks=blocks,
         tool_calls=tool_calls,
         invalid_tool_calls=invalid_calls,
         usage_summary=_format_usage_summary(data.get('usage_metadata')),
-        metadata_json=_pretty_json(_summarize_large_opaque_fields(metadata_payload)) if metadata_payload else None,
     )
 
 
@@ -1161,7 +1264,7 @@ def _message_role(raw_msg: Any) -> str:
     return ''
 
 
-def _compute_run_status(events: list[dict[str, Any]]) -> str:
+def _compute_run_status(events: Sequence[Mapping[str, Any]]) -> str:
     if not events:
         return 'incomplete'
     if events[-1].get('event_type') == 'agent_end':
@@ -1172,13 +1275,14 @@ def _compute_run_status(events: list[dict[str, Any]]) -> str:
 
 
 def _build_cross_links(
-    events: list[dict[str, Any]],
+    events: Sequence[Mapping[str, Any]],
+    step_indices: Sequence[int],
 ) -> tuple[dict[str, tuple[int, str, str | None]], dict[str, int]]:
-    """Index tool_call_id <-> step index for bidirectional jumps between model calls and tool calls."""
+    """Index tool_call_id <-> step index within one span for bidirectional jumps."""
     tool_step_by_call_id: dict[str, tuple[int, str, str | None]] = {}
     model_step_by_call_id: dict[str, int] = {}
 
-    for step_idx, event in enumerate(events, start=1):
+    for step_idx, event in zip(step_indices, events, strict=True):
         event_type = event.get('event_type')
         payload = _as_mapping(event.get('payload'))
         if event_type == 'model_call':
@@ -1217,9 +1321,7 @@ def _build_cross_links(
     return tool_step_by_call_id, model_step_by_call_id
 
 
-def _accumulate_usage(
-    events: list[dict[str, Any]],
-) -> _TokenTotalsView:
+def _accumulate_usage(events: Sequence[Mapping[str, Any]]) -> _TokenTotalsView:
     input_total = 0
     output_total = 0
     cache_read_total = 0
@@ -1285,28 +1387,57 @@ def _accumulate_usage(
     )
 
 
+def _merge_token_totals(totals: Sequence[_TokenTotalsView]) -> _TokenTotalsView:
+    max_inputs = [item.max_input_tokens for item in totals if item.max_input_tokens is not None]
+    return _TokenTotalsView(
+        input_tokens=sum(item.input_tokens for item in totals),
+        output_tokens=sum(item.output_tokens for item in totals),
+        cache_read_tokens=sum(item.cache_read_tokens for item in totals),
+        reasoning_tokens=sum(item.reasoning_tokens for item in totals),
+        total_tokens=sum(item.total_tokens for item in totals),
+        max_input_tokens=max(max_inputs) if max_inputs else None,
+        metered_calls=sum(item.metered_calls for item in totals),
+        unmetered_calls=sum(item.unmetered_calls for item in totals),
+    )
+
+
 def _model_call_step(
     *,
     step_idx: int,
-    event: dict[str, Any],
+    event: Mapping[str, Any],
     payload: Mapping[str, Any],
     raw_event_json: str,
     include_raw_events: bool,
     tool_step_by_call_id: dict[str, tuple[int, str, str | None]],
     seen_message_ids: set[str],
+    reconstructed_messages: list[Any],
     previous_msg_count: int | None,
-    last_system_hash: str | None,
-    last_tools_hash: str | None,
-) -> tuple[_StepView, set[str], int | None, str | None, str | None]:
+    last_model_name: str | None,
+    last_system_text: str | None,
+    last_tools_raw: list[Any],
+    has_initial_system: bool,
+    has_initial_tools: bool,
+    span_depth: int,
+) -> tuple[_StepView, set[str], list[Any], int, str, str | None, list[Any]]:
     req = _as_mapping(payload.get('request'))
     resp = _as_mapping(payload.get('response'))
     error = _as_mapping(event.get('error')) or None
 
-    model_info = _as_mapping(req.get('model'))
-    model_name = str(model_info.get('name') or model_info.get('class') or 'unknown_model')
+    if 'model' in req:
+        model_info = _as_mapping(req.get('model'))
+        model_name = str(model_info.get('name') or model_info.get('class') or last_model_name or 'unknown_model')
+    else:
+        model_name = last_model_name or 'unknown_model'
 
-    req_messages = _as_list(req.get('messages'))
-    msg_count = len(req_messages)
+    raw_msgs = _as_list(req.get('messages'))
+    mode = req.get('messages_mode', 'snapshot')
+    if mode == 'delta':
+        base_count = int(req.get('messages_base_count') or 0)
+        req_messages = [*reconstructed_messages[:base_count], *raw_msgs]
+    else:
+        req_messages = list(raw_msgs)
+
+    msg_count = int(req.get('messages_count') or len(req_messages))
     compacted = previous_msg_count is not None and msg_count < previous_msg_count
 
     new_input_messages: list[_MessageView] = []
@@ -1318,16 +1449,26 @@ def _model_call_step(
                 new_input_messages.append(_parse_message_view(raw_msg, tool_step_index=tool_step_by_call_id))
         seen_message_ids.add(identity)
 
-    sys_text = _extract_text_from_system_message(req.get('system_message'))
-    sys_hash = _hash_value(sys_text) if sys_text is not None else None
-    system_prompt_changed = last_system_hash is not None and sys_hash is not None and sys_hash != last_system_hash
-    next_system_hash = sys_hash if sys_hash is not None else last_system_hash
+    system_prompt_changed = False
+    system_prompt_text: str | None = None
+    next_system_text = last_system_text
+    if 'system_message' in req:
+        sys_text = _extract_text_from_system_message(req.get('system_message'))
+        if has_initial_system and sys_text is not None and sys_text != last_system_text:
+            system_prompt_changed = True
+            system_prompt_text = sys_text
+        if sys_text is not None:
+            next_system_text = sys_text
 
-    tools_raw = _as_list(req.get('tools'))
-    tools_hash = _hash_value(tools_raw) if tools_raw else None
-    tools_changed = last_tools_hash is not None and tools_hash is not None and tools_hash != last_tools_hash
-    tools_changed_summary = f'{len(tools_raw)} tools configured' if tools_changed else None
-    next_tools_hash = tools_hash if tools_hash is not None else last_tools_hash
+    tools_changed = False
+    tools_changed_summary: str | None = None
+    next_tools_raw = last_tools_raw
+    if 'tools' in req:
+        tools_raw = _as_list(req.get('tools'))
+        if has_initial_tools and tools_raw != last_tools_raw:
+            tools_changed = True
+            tools_changed_summary = f'{len(tools_raw)} tools configured'
+        next_tools_raw = tools_raw
 
     resp_messages_raw = _as_list(resp.get('messages'))
     resp_messages = [_parse_message_view(msg, tool_step_index=tool_step_by_call_id) for msg in resp_messages_raw]
@@ -1359,17 +1500,16 @@ def _model_call_step(
         if req.get(key) is not None:
             settings_obj[key] = req.get(key)
 
-    state_val = req.get('state')
     duration_ms = float(event['duration_ms']) if isinstance(event.get('duration_ms'), (int, float)) else None
     step = _StepView(
         index=step_idx,
-        event_id=str(event.get('event_id') or step_idx),
+        event_id=str(step_idx),
         event_type='model_call',
         badge_label='MODEL',
         title=model_name,
         subtitle=' · '.join(subtitle_parts),
         started_at=str(event.get('started_at')) if event.get('started_at') else None,
-        ended_at=str(event.get('ended_at')) if event.get('ended_at') else None,
+        ended_at=_event_ended_at(event),
         duration_ms=duration_ms,
         duration_display=_format_duration(duration_ms),
         has_error=error is not None,
@@ -1382,7 +1522,7 @@ def _model_call_step(
         context_compacted=compacted,
         compacted_from_count=previous_msg_count if compacted else None,
         system_prompt_changed=system_prompt_changed,
-        system_prompt_text=sys_text if system_prompt_changed else None,
+        system_prompt_text=system_prompt_text,
         tools_changed=tools_changed,
         tools_changed_summary=tools_changed_summary,
         new_input_messages=new_input_messages,
@@ -1392,21 +1532,23 @@ def _model_call_step(
         else None,
         model_command=model_command,
         model_settings_json=_pretty_json(_summarize_large_opaque_fields(settings_obj)) if settings_obj else None,
-        state_json=_pretty_json(_summarize_large_opaque_fields(state_val)) if state_val else None,
+        span_depth=span_depth,
         raw_event_json=raw_event_json,
         raw_event_summarized=not include_raw_events,
     )
-    return step, seen_message_ids, msg_count, next_system_hash, next_tools_hash
+    return step, seen_message_ids, req_messages, msg_count, model_name, next_system_text, next_tools_raw
 
 
 def _tool_call_step(
     *,
     step_idx: int,
-    event: dict[str, Any],
+    event: Mapping[str, Any],
     payload: Mapping[str, Any],
     raw_event_json: str,
     include_raw_events: bool,
     model_step_by_call_id: dict[str, int],
+    child_spans: list[_SpanView],
+    span_depth: int,
 ) -> _StepView:
     req = _as_mapping(payload.get('request'))
     error = _as_mapping(event.get('error')) or None
@@ -1443,11 +1585,13 @@ def _tool_call_step(
 
     has_error = error is not None or resp_has_error
     duration_ms = float(event['duration_ms']) if isinstance(event.get('duration_ms'), (int, float)) else None
-    state_val = payload.get('state')
 
     subtitle_parts: list[str] = []
     if call_id:
         subtitle_parts.append(call_id)
+    if child_spans:
+        names = ', '.join(sub.agent for sub in child_spans)
+        subtitle_parts.append(f'{len(child_spans)} subagent{"s" if len(child_spans) != 1 else ""}: {names}')
     if tool_command_view is not None:
         subtitle_parts.append('Command')
     if has_error:
@@ -1455,13 +1599,13 @@ def _tool_call_step(
 
     return _StepView(
         index=step_idx,
-        event_id=str(event.get('event_id') or step_idx),
+        event_id=str(step_idx),
         event_type='tool_call',
         badge_label='TOOL',
         title=tool_name,
         subtitle=' · '.join(subtitle_parts) if subtitle_parts else None,
         started_at=str(event.get('started_at')) if event.get('started_at') else None,
-        ended_at=str(event.get('ended_at')) if event.get('ended_at') else None,
+        ended_at=_event_ended_at(event),
         duration_ms=duration_ms,
         duration_display=_format_duration(duration_ms),
         has_error=has_error,
@@ -1474,7 +1618,8 @@ def _tool_call_step(
         tool_response_view=tool_response_view,
         tool_command_view=tool_command_view,
         tool_raw_response_json=tool_raw_response_json,
-        state_json=_pretty_json(_summarize_large_opaque_fields(state_val)) if state_val else None,
+        child_spans=child_spans,
+        span_depth=span_depth,
         raw_event_json=raw_event_json,
         raw_event_summarized=not include_raw_events,
     )
@@ -1483,12 +1628,13 @@ def _tool_call_step(
 def _lifecycle_step(
     *,
     step_idx: int,
-    event: dict[str, Any],
+    event: Mapping[str, Any],
     payload: Mapping[str, Any],
     raw_event_json: str,
     include_raw_events: bool,
     tool_step_by_call_id: dict[str, tuple[int, str, str | None]],
     seen_message_ids: set[str],
+    span_depth: int,
 ) -> _StepView:
     event_type = str(event.get('event_type') or 'unknown')
     error = _as_mapping(event.get('error')) or None
@@ -1501,9 +1647,17 @@ def _lifecycle_step(
     state_val = payload.get('state')
     duration_ms = float(event['duration_ms']) if isinstance(event.get('duration_ms'), (int, float)) else None
 
+    subtitle = (
+        f'{len(messages)} message{"s" if len(messages) != 1 else ""} in state'
+        if event_type == 'agent_start'
+        else 'final state'
+        if event_type == 'agent_end'
+        else None
+    )
+
     return _StepView(
         index=step_idx,
-        event_id=str(event.get('event_id') or step_idx),
+        event_id=str(step_idx),
         event_type=event_type,
         badge_label='START'
         if event_type == 'agent_start'
@@ -1511,9 +1665,9 @@ def _lifecycle_step(
         if event_type == 'agent_end'
         else event_type.upper(),
         title=f'{event.get("agent", "agent")} ({event_type})',
-        subtitle=f'{len(messages)} message{"s" if len(messages) != 1 else ""} in state',
+        subtitle=subtitle,
         started_at=str(event.get('started_at')) if event.get('started_at') else None,
-        ended_at=str(event.get('ended_at')) if event.get('ended_at') else None,
+        ended_at=_event_ended_at(event),
         duration_ms=duration_ms,
         duration_display=_format_duration(duration_ms),
         has_error=error is not None,
@@ -1524,55 +1678,99 @@ def _lifecycle_step(
         else None,
         lifecycle_messages=messages,
         state_json=_pretty_json(_summarize_large_opaque_fields(state_val)) if state_val else None,
+        span_depth=span_depth,
         raw_event_json=raw_event_json,
         raw_event_summarized=not include_raw_events,
     )
 
 
-def _build_template_context(
-    run: TrajectoryRunSummary,
-    events: list[dict[str, Any]],
+def _assign_step_indices(
+    span_id: str,
+    events_by_span: Mapping[str, list[dict[str, Any]]],
+    children_by_parent: Mapping[str, list[str]],
+    counter: Iterator[int],
+    out_indices: dict[str, list[int]],
+    visited: set[str],
+) -> None:
+    if span_id in visited:
+        return
+    visited.add(span_id)
+    span_events = events_by_span.get(span_id, [])
+    indices: list[int] = []
+    for event in span_events:
+        indices.append(next(counter))
+        if event.get('event_type') == 'tool_call':
+            req = _as_mapping(_as_mapping(event.get('payload')).get('request'))
+            call_id = str(req.get('id') or '')
+            if call_id:
+                tool_anchor = f'{span_id}/{call_id}'
+                for child_sid in children_by_parent.get(tool_anchor, ()):
+                    _assign_step_indices(child_sid, events_by_span, children_by_parent, counter, out_indices, visited)
+    out_indices[span_id] = indices
+
+
+def _build_span_view(
+    span_id: str,
     *,
+    depth: int,
+    events_by_span: Mapping[str, list[dict[str, Any]]],
+    span_meta: Mapping[str, tuple[str | None, str]],
+    children_by_parent: Mapping[str, list[str]],
+    step_indices_by_span: Mapping[str, list[int]],
     include_raw_events: bool,
-) -> tuple[dict[str, Any], int, int, int, int | None]:
-    tool_step_by_call_id, model_step_by_call_id = _build_cross_links(events)
-    usage_totals = _accumulate_usage(events)
-    exact_status = _compute_run_status(events)
+    tool_counts_agg: Counter[str],
+    tool_errors_agg: Counter[str],
+) -> _SpanView:
+    span_events = events_by_span.get(span_id, [])
+    step_indices = step_indices_by_span.get(span_id, [])
+    parent_span_id, agent_name = span_meta.get(span_id, (None, 'unknown'))
+
+    tool_step_by_call_id, model_step_by_call_id = _build_cross_links(span_events, step_indices)
+    own_usage = _accumulate_usage(span_events)
+    span_status = _compute_run_status(span_events)
 
     initial_system_prompt: str | None = None
     initial_tools: list[_ToolSchemaView] = []
     seen_message_ids: set[str] = set()
+    reconstructed_messages: list[Any] = []
     previous_msg_count: int | None = None
-    last_system_hash: str | None = None
-    last_tools_hash: str | None = None
+    last_model_name: str | None = None
+    last_system_text: str | None = None
+    last_tools_raw: list[Any] = []
     last_state_json: str | None = None
     last_state_step: int | None = None
 
     steps: list[_StepView] = []
-    tool_counts: Counter[str] = Counter()
-    tool_errors: Counter[str] = Counter()
     models_used: list[str] = []
-    model_call_count = 0
-    tool_call_count = 0
-    error_count = 0
+    own_model_calls = 0
+    own_tool_calls = 0
+    own_errors = 0
+    child_usages: list[_TokenTotalsView] = [own_usage]
+    total_subagents = 0
 
-    for step_idx, event in enumerate(events, start=1):
+    for step_idx, event in zip(step_indices, span_events, strict=True):
         event_type = str(event.get('event_type') or 'unknown')
         payload = _as_mapping(event.get('payload'))
         raw_source = event if include_raw_events else _compact_raw_event(event)
         raw_event_json = _pretty_json(raw_source)
 
         if event_type == 'model_call':
-            model_call_count += 1
+            own_model_calls += 1
             req = _as_mapping(payload.get('request'))
-            if initial_system_prompt is None and req.get('system_message') is not None:
+            if initial_system_prompt is None and 'system_message' in req:
                 initial_system_prompt = _extract_text_from_system_message(req.get('system_message'))
-                last_system_hash = _hash_value(initial_system_prompt) if initial_system_prompt is not None else None
             if not initial_tools and isinstance(req.get('tools'), list) and req.get('tools'):
                 initial_tools = _extract_tool_schemas(req.get('tools'))
-                last_tools_hash = _hash_value(req.get('tools'))
 
-            step, seen_message_ids, previous_msg_count, last_system_hash, last_tools_hash = _model_call_step(
+            (
+                step,
+                seen_message_ids,
+                reconstructed_messages,
+                previous_msg_count,
+                last_model_name,
+                last_system_text,
+                last_tools_raw,
+            ) = _model_call_step(
                 step_idx=step_idx,
                 event=event,
                 payload=payload,
@@ -1580,14 +1778,46 @@ def _build_template_context(
                 include_raw_events=include_raw_events,
                 tool_step_by_call_id=tool_step_by_call_id,
                 seen_message_ids=seen_message_ids,
+                reconstructed_messages=reconstructed_messages,
                 previous_msg_count=previous_msg_count,
-                last_system_hash=last_system_hash,
-                last_tools_hash=last_tools_hash,
+                last_model_name=last_model_name,
+                last_system_text=last_system_text,
+                last_tools_raw=last_tools_raw,
+                has_initial_system=initial_system_prompt is not None,
+                has_initial_tools=bool(initial_tools),
+                span_depth=depth,
             )
             if step.model_name and step.model_name not in models_used:
                 models_used.append(step.model_name)
         elif event_type == 'tool_call':
-            tool_call_count += 1
+            own_tool_calls += 1
+            req = _as_mapping(payload.get('request'))
+            call_id = str(req.get('id') or '')
+            child_spans: list[_SpanView] = []
+            if call_id:
+                tool_anchor = f'{span_id}/{call_id}'
+                for child_sid in children_by_parent.get(tool_anchor, ()):
+                    child_view = _build_span_view(
+                        child_sid,
+                        depth=depth + 1,
+                        events_by_span=events_by_span,
+                        span_meta=span_meta,
+                        children_by_parent=children_by_parent,
+                        step_indices_by_span=step_indices_by_span,
+                        include_raw_events=include_raw_events,
+                        tool_counts_agg=tool_counts_agg,
+                        tool_errors_agg=tool_errors_agg,
+                    )
+                    child_spans.append(child_view)
+                    child_usages.append(child_view.usage)
+                    total_subagents += 1 + child_view.subagent_count
+                    own_model_calls += child_view.model_call_count
+                    own_tool_calls += child_view.tool_call_count
+                    own_errors += child_view.error_count
+                    for m in child_view.models_used:
+                        if m not in models_used:
+                            models_used.append(m)
+
             step = _tool_call_step(
                 step_idx=step_idx,
                 event=event,
@@ -1595,11 +1825,13 @@ def _build_template_context(
                 raw_event_json=raw_event_json,
                 include_raw_events=include_raw_events,
                 model_step_by_call_id=model_step_by_call_id,
+                child_spans=child_spans,
+                span_depth=depth,
             )
             if step.tool_name:
-                tool_counts[step.tool_name] += 1
+                tool_counts_agg[step.tool_name] += 1
                 if step.has_error:
-                    tool_errors[step.tool_name] += 1
+                    tool_errors_agg[step.tool_name] += 1
         else:
             step = _lifecycle_step(
                 step_idx=step_idx,
@@ -1609,6 +1841,7 @@ def _build_template_context(
                 include_raw_events=include_raw_events,
                 tool_step_by_call_id=tool_step_by_call_id,
                 seen_message_ids=seen_message_ids,
+                span_depth=depth,
             )
 
         if step.state_json is not None:
@@ -1619,37 +1852,265 @@ def _build_template_context(
                 last_state_step = step_idx
 
         if step.has_error:
-            error_count += 1
+            own_errors += 1
         steps.append(step)
 
-    started_dt = _parse_iso_datetime(events[0].get('started_at') or events[0].get('recorded_at'))
-    ended_dt = _parse_iso_datetime(events[-1].get('ended_at') or events[-1].get('recorded_at'))
+    started_at = str(span_events[0].get('started_at')) if span_events and span_events[0].get('started_at') else None
+    ended_at = _event_ended_at(span_events[-1]) if span_events else None
+    duration_display: str | None = None
+    started_dt = _parse_iso_datetime(started_at)
+    ended_dt = _parse_iso_datetime(ended_at)
+    if started_dt is not None and ended_dt is not None:
+        duration_display = _format_duration(max(0.0, (ended_dt - started_dt).total_seconds() * 1000.0))
+
+    total_event_count = len(span_events) + sum(sub.event_count for step in steps for sub in step.child_spans)
+
+    return _SpanView(
+        span_id=span_id,
+        parent_span_id=parent_span_id,
+        agent=agent_name,
+        depth=depth,
+        status=span_status,
+        started_at=started_at,
+        ended_at=ended_at,
+        duration_display=duration_display,
+        models_used=models_used,
+        model_call_count=own_model_calls,
+        tool_call_count=own_tool_calls,
+        subagent_count=total_subagents,
+        error_count=own_errors,
+        event_count=total_event_count,
+        usage=_merge_token_totals(child_usages),
+        initial_system_prompt=initial_system_prompt,
+        initial_tools=initial_tools,
+        steps=steps,
+    )
+
+
+def _build_template_context(
+    run: TrajectoryRunSummary,
+    events: list[dict[str, Any]],
+    *,
+    include_raw_events: bool,
+) -> tuple[dict[str, Any], int, int, int, int | None]:
+    events_by_span: dict[str, list[dict[str, Any]]] = {}
+    span_meta: dict[str, tuple[str | None, str]] = {}
+    children_by_parent: dict[str, list[str]] = {}
+
+    for event in events:
+        sid = str(event.get('span_id') or 'root')
+        parent_raw = event.get('parent_span_id')
+        parent_sid = str(parent_raw) if isinstance(parent_raw, str) and parent_raw else None
+        agent_name = str(event.get('agent') or run.agent)
+        events_by_span.setdefault(sid, []).append(event)
+        if sid not in span_meta:
+            span_meta[sid] = (parent_sid, agent_name)
+            if parent_sid is not None:
+                children_by_parent.setdefault(parent_sid, []).append(sid)
+
+    step_counter = itertools.count(1)
+    step_indices_by_span: dict[str, list[int]] = {}
+    visited_spans: set[str] = set()
+
+    if 'root' in events_by_span:
+        _assign_step_indices(
+            'root', events_by_span, children_by_parent, step_counter, step_indices_by_span, visited_spans
+        )
+    for child_sid in children_by_parent.get('root', ()):
+        _assign_step_indices(
+            child_sid, events_by_span, children_by_parent, step_counter, step_indices_by_span, visited_spans
+        )
+    for sid in events_by_span:
+        if sid not in visited_spans:
+            _assign_step_indices(
+                sid, events_by_span, children_by_parent, step_counter, step_indices_by_span, visited_spans
+            )
+
+    tool_counts_agg: Counter[str] = Counter()
+    tool_errors_agg: Counter[str] = Counter()
+
+    root_span: _SpanView | None = None
+    if 'root' in events_by_span:
+        root_span = _build_span_view(
+            'root',
+            depth=0,
+            events_by_span=events_by_span,
+            span_meta=span_meta,
+            children_by_parent=children_by_parent,
+            step_indices_by_span=step_indices_by_span,
+            include_raw_events=include_raw_events,
+            tool_counts_agg=tool_counts_agg,
+            tool_errors_agg=tool_errors_agg,
+        )
+
+    built_spans: set[str] = set()
+
+    def _mark_built(span: _SpanView) -> None:
+        built_spans.add(span.span_id)
+        for st in span.steps:
+            for sub in st.child_spans:
+                _mark_built(sub)
+
+    if root_span is not None:
+        _mark_built(root_span)
+
+    root_child_spans: list[_SpanView] = []
+    for child_sid in children_by_parent.get('root', ()):
+        if child_sid not in built_spans:
+            view = _build_span_view(
+                child_sid,
+                depth=0 if root_span is None else 1,
+                events_by_span=events_by_span,
+                span_meta=span_meta,
+                children_by_parent=children_by_parent,
+                step_indices_by_span=step_indices_by_span,
+                include_raw_events=include_raw_events,
+                tool_counts_agg=tool_counts_agg,
+                tool_errors_agg=tool_errors_agg,
+            )
+            root_child_spans.append(view)
+            _mark_built(view)
+
+    # Preserve any disconnected orphan spans rather than silently dropping recorded events.
+    for sid in events_by_span:
+        if sid not in built_spans:
+            view = _build_span_view(
+                sid,
+                depth=0 if root_span is None else 1,
+                events_by_span=events_by_span,
+                span_meta=span_meta,
+                children_by_parent=children_by_parent,
+                step_indices_by_span=step_indices_by_span,
+                include_raw_events=include_raw_events,
+                tool_counts_agg=tool_counts_agg,
+                tool_errors_agg=tool_errors_agg,
+            )
+            root_child_spans.append(view)
+            _mark_built(view)
+
+    if root_span is None and len(root_child_spans) == 1:
+        root_span = root_child_spans[0]
+        root_child_spans = []
+
+    steps = root_span.steps if root_span is not None else []
+    initial_system_prompt = root_span.initial_system_prompt if root_span is not None else None
+    initial_tools = root_span.initial_tools if root_span is not None else []
+    root_label = root_span.agent if root_span is not None else run.agent
+
+    span_dom_ids: dict[str, str] = {}
+    subagent_panels: list[_SpanPanelView] = []
+    panel_counter = itertools.count(1)
+    root_breadcrumb = [_BreadcrumbItem(view_id='root', label=root_label)]
+
+    def _collect_span_children(
+        span: _SpanView,
+        parent_view_id: str,
+        parent_breadcrumb: list[_BreadcrumbItem],
+    ) -> None:
+        for st in span.steps:
+            step_label = f'#{st.index} {st.title}'
+            for sub in st.child_spans:
+                dom_id = f'span-{next(panel_counter)}'
+                span_dom_ids[sub.span_id] = dom_id
+                sub_breadcrumb = [
+                    *parent_breadcrumb,
+                    _BreadcrumbItem(view_id=parent_view_id, label=step_label, step_index=st.index),
+                    _BreadcrumbItem(view_id=dom_id, label=sub.agent),
+                ]
+                subagent_panels.append(
+                    _SpanPanelView(
+                        dom_id=dom_id,
+                        span=sub,
+                        parent_view_id=parent_view_id,
+                        parent_step_index=st.index,
+                        parent_step_label=step_label,
+                        breadcrumb=sub_breadcrumb,
+                    )
+                )
+                _collect_span_children(sub, dom_id, sub_breadcrumb)
+
+    if root_span is not None:
+        span_dom_ids[root_span.span_id] = 'root'
+        _collect_span_children(root_span, 'root', root_breadcrumb)
+
+    for stage in root_child_spans:
+        dom_id = f'span-{next(panel_counter)}'
+        span_dom_ids[stage.span_id] = dom_id
+        stage_breadcrumb = [
+            *root_breadcrumb,
+            _BreadcrumbItem(view_id=dom_id, label=stage.agent),
+        ]
+        subagent_panels.append(
+            _SpanPanelView(
+                dom_id=dom_id,
+                span=stage,
+                parent_view_id='root',
+                parent_step_index=None,
+                parent_step_label=None,
+                breadcrumb=stage_breadcrumb,
+            )
+        )
+        _collect_span_children(stage, dom_id, stage_breadcrumb)
+
+    all_top_views = ([root_span] if root_span is not None else []) + root_child_spans
+    usage_totals = _merge_token_totals([v.usage for v in all_top_views])
+    models_used: list[str] = []
+    for view in all_top_views:
+        for model_name in view.models_used:
+            if model_name not in models_used:
+                models_used.append(model_name)
+
+    model_call_count = sum(v.model_call_count for v in all_top_views)
+    tool_call_count = sum(v.tool_call_count for v in all_top_views)
+    error_count = sum(v.error_count for v in all_top_views)
+    subagent_count = (root_span.subagent_count if root_span is not None else 0) + sum(
+        1 + v.subagent_count for v in root_child_spans
+    )
+
+    if root_span is not None:
+        exact_status = root_span.status
+    elif root_child_spans and all(v.status == 'completed' for v in root_child_spans):
+        exact_status = 'completed'
+    elif any(v.status == 'failed' for v in root_child_spans):
+        exact_status = 'failed'
+    else:
+        exact_status = _compute_run_status(events)
+
+    started_at = str(events[0].get('started_at')) if events[0].get('started_at') else None
+    ended_at = _event_ended_at(events[-1])
+    started_dt = _parse_iso_datetime(started_at)
+    ended_dt = _parse_iso_datetime(ended_at)
     total_duration: str | None = None
     if started_dt is not None and ended_dt is not None:
         total_duration = _format_duration(max(0.0, (ended_dt - started_dt).total_seconds() * 1000.0))
 
     tool_count_views = [
-        _ToolCountView(name=name, count=count, error_count=tool_errors.get(name, 0))
-        for name, count in sorted(tool_counts.items(), key=lambda item: (-item[1], item[0]))
+        _ToolCountView(name=name, count=count, error_count=tool_errors_agg.get(name, 0))
+        for name, count in sorted(tool_counts_agg.items(), key=lambda item: (-item[1], item[0]))
     ]
     total_tokens = usage_totals.total_tokens if usage_totals.metered_calls > 0 else None
 
     context = {
         'run': run,
         'exact_status': exact_status,
-        'started_at': events[0].get('started_at') or events[0].get('recorded_at'),
-        'ended_at': events[-1].get('ended_at') or events[-1].get('recorded_at'),
+        'started_at': started_at,
+        'ended_at': ended_at,
         'total_duration': total_duration,
         'models_used': models_used,
         'model_call_count': model_call_count,
         'tool_call_count': tool_call_count,
+        'subagent_count': subagent_count,
         'error_count': error_count,
         'event_count': len(events),
         'usage': usage_totals,
         'tool_counts': tool_count_views,
         'initial_system_prompt': initial_system_prompt,
         'initial_tools': initial_tools,
+        'root_label': root_label,
         'steps': steps,
+        'root_child_spans': root_child_spans,
+        'span_dom_ids': span_dom_ids,
+        'subagent_panels': subagent_panels,
     }
     return context, len(events), model_call_count, tool_call_count, total_tokens
 
@@ -1680,8 +2141,8 @@ def render_trajectory_html(
     *,
     include_raw_events: bool = False,
 ) -> TrajectoryRenderResult:
-    """Render one trajectory run's complete model and tool history to an HTML report."""
-    events = load_trajectory_events(run.run_dir)
+    """Render one trajectory run's complete model, tool, and SubAgent tree to an HTML report."""
+    events = load_trajectory_events(run.run_path)
     context, event_count, model_call_count, tool_call_count, total_tokens = _build_template_context(
         run,
         events,

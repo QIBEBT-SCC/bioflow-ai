@@ -270,6 +270,7 @@ async def _create_tool(params: CreateToolSchema, runtime: ToolRuntime[ProjectCon
             auto_save=True,
             skip_search=True,
             test_run_id=run_id,
+            save_message=runtime.context.save_message,
             delegate_human_requests=True,
         )
         try:

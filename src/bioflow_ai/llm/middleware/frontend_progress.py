@@ -1,6 +1,7 @@
 import functools
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from contextlib import nullcontext, suppress
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
@@ -13,6 +14,13 @@ from langgraph.config import get_config, get_stream_writer
 from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from loguru import logger
+
+from bioflow_ai.utils.observability.trajectories import (
+    TraceContext,
+    get_active_trace,
+    is_trajectory_enabled,
+    trace_scope,
+)
 
 ProgressStatus = Literal['running', 'completed', 'error']
 ProgressTranslator = Callable[[ToolCallRequest, ProgressStatus], dict[str, Any] | None]
@@ -570,6 +578,28 @@ class WorkflowBuilderProgressMiddleware(ToolProgressMiddleware):
         return workflow_builder_progress(request, status) or agent_tool_progress(request, status)
 
 
+def _root_tool_generator_trace_scope(args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Any:
+    if get_active_trace() is not None:
+        return nullcontext()
+    for value in (*args, *kwargs.values()):
+        ctx = getattr(value, 'context', None)
+        if ctx is not None and hasattr(ctx, 'test_run_id'):
+            thread_id = None
+            with suppress(RuntimeError):
+                thread_id = get_config().get('configurable', {}).get('thread_id')
+            identity = str(ctx.test_run_id or thread_id or f'user-{ctx.user_id}')
+            return trace_scope(
+                TraceContext(
+                    root_agent='tool_generator',
+                    root_identity=identity,
+                    trace_id=f'tool_generator:{identity}',
+                    parent_span_id='root',
+                    enabled=is_trajectory_enabled() and bool(getattr(ctx, 'save_message', True)),
+                )
+            )
+    return nullcontext()
+
+
 def tool_generator_step[**P, R](
     step: str,
 ) -> Callable[[Callable[P, Coroutine[Any, Any, R]]], Callable[P, Coroutine[Any, Any, R]]]:
@@ -593,7 +623,8 @@ def tool_generator_step[**P, R](
 
             emit('running')
             try:
-                result = await node(*args, **kwargs)
+                with _root_tool_generator_trace_scope(args, kwargs):
+                    result = await node(*args, **kwargs)
             except GraphBubbleUp:
                 raise
             except Exception:

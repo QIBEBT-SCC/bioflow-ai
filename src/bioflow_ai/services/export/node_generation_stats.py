@@ -75,13 +75,19 @@ def _model_call_usage(event: dict[str, Any]) -> tuple[int | None, int | None]:
     return (max(inputs) if inputs else None, sum(totals) if totals else None)
 
 
-def _agent_run_stats(trajectory_root: Path, agent_name: str, thread_id: str) -> _AgentRunStats:
-    run_id = f'{agent_name}:{thread_id}'
-    stats = _AgentRunStats()
-    for event in iter_trajectory_events(trajectory_root, agent_name=agent_name, run_id=run_id):
-        if not isinstance(event, dict) or event.get('agent') != agent_name or event.get('run_id') != run_id:
-            msg = f'Invalid {agent_name} trajectory event for {run_id}'
+def _tool_run_stats(trajectory_root: Path, thread_id: str) -> tuple[_AgentRunStats, _AgentRunStats]:
+    stats_by_agent = {
+        'test_run': _AgentRunStats(),
+        'tool_generator': _AgentRunStats(),
+    }
+    expected_trace_id = f'tool_generator:{thread_id}'
+    for event in iter_trajectory_events(trajectory_root, root_agent='tool_generator', identity=thread_id):
+        if not isinstance(event, dict) or event.get('trace_id') != expected_trace_id:
+            msg = f'Invalid tool_generator trajectory event for {expected_trace_id}'
             raise ValueError(msg)
+        stats = stats_by_agent.get(str(event.get('agent') or ''))
+        if stats is None:
+            continue
         stats.event_count += 1
         if event.get('event_type') != 'model_call':
             continue
@@ -93,7 +99,7 @@ def _agent_run_stats(trajectory_root: Path, agent_name: str, thread_id: str) -> 
             stats.unmetered_rounds += 1
         else:
             stats.total_tokens = (stats.total_tokens or 0) + total_tokens
-    return stats
+    return stats_by_agent['test_run'], stats_by_agent['tool_generator']
 
 
 def _load_records(db_path: Path) -> list[dict[str, Any]]:
@@ -128,8 +134,7 @@ def export_node_stats(
     rows: list[dict[str, Any]] = []
     for record in with_progress(records, progress):
         thread_id = str(record['thread_id'])
-        test_run = _agent_run_stats(trajectory_root, 'test_run', thread_id)
-        generator = _agent_run_stats(trajectory_root, 'tool_generator', thread_id)
+        test_run, generator = _tool_run_stats(trajectory_root, thread_id)
         measured = [value for value in (test_run.total_tokens, generator.total_tokens) if value is not None]
         max_inputs = [value for value in (test_run.max_input_tokens, generator.max_input_tokens) if value is not None]
         result = (

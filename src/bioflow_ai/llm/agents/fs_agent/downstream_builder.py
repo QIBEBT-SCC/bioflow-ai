@@ -13,6 +13,7 @@ from bioflow_ai.llm.middleware import (
     ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
     DownstreamBuilderProgressMiddleware,
+    SaveMessagesMiddleware,
     StatusBarMiddleware,
     TokenStatisticMiddleware,
 )
@@ -103,9 +104,10 @@ def build_downstream_builder(
         middleware=[
             DisableParallelToolCallsMiddleware(),
             DownstreamBuilderProgressMiddleware(),
-            ChatAttachmentMiddleware(),
             ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
+            SaveMessagesMiddleware('downstream_builder'),
+            ChatAttachmentMiddleware(),
             TokenStatisticMiddleware('downstream_builder', **metadata),
         ],
         context_schema=DownstreamBuilderContext,

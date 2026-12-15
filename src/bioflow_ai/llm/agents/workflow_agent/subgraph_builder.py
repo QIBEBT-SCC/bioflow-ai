@@ -9,6 +9,7 @@ from bioflow_ai.llm.context import ProjectContext
 from bioflow_ai.llm.middleware import (
     ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
+    SaveMessagesMiddleware,
     SkillMiddleware,
     StatusBarMiddleware,
     TodoMiddleware,
@@ -99,6 +100,7 @@ def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, An
             ),
             ContextCompactionMiddleware(metadata['context_window']),
             StatusBarMiddleware(),
+            SaveMessagesMiddleware('subgraph_builder'),
         ],
         state_schema=SubgraphBuildState,
         context_schema=ProjectContext,
