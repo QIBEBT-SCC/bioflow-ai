@@ -492,11 +492,37 @@ def _list_local_agent_runs(
     ]
 
 
+def _existing_trace_stems(trajectory_root: Path, trace_agent: str) -> set[str]:
+    agent_dir = trajectory_root / safe_path_segment(trace_agent)
+    if not agent_dir.is_dir():
+        return set()
+    return {entry.name[:-6] for entry in os.scandir(agent_dir) if entry.name.endswith('.jsonl') and entry.is_file()}
+
+
+def _db_row_to_recent_run(
+    row: 'AgentRun',
+    trace_file: Path | None,
+    file_size_bytes: int | None,
+) -> RecentAgentRun:
+    updated = row.update_time or row.end_time or row.start_time or row.create_time
+    return RecentAgentRun(
+        agent_name=row.agent_name,
+        short_id=short_run_id(row.checkpoint_thread_id),
+        checkpoint_thread_id=row.checkpoint_thread_id,
+        status=row.status,
+        project_id=row.project_id,
+        updated_at=updated.isoformat() if updated is not None else None,
+        trace_file=trace_file,
+        file_size_bytes=file_size_bytes,
+    )
+
+
 def list_recent_agent_runs(
     trajectory_root: Path,
     *,
     agents: Sequence[str] = (),
     limit_per_agent: int = 3,
+    existing_only: bool = False,
     session: 'Session | None' = None,
 ) -> list[RecentAgentRun]:
     """Return recent database and explicitly requested local agent runs with trace file status."""
@@ -534,28 +560,42 @@ def list_recent_agent_runs(
 
         results: list[RecentAgentRun] = []
         for db_agent_name, trace_filter in db_targets:
-            rows = db_session.scalars(
+            trace_agent = _trace_agent_for_db_agent(db_agent_name, trace_filter)
+            base_stmt = (
                 select(AgentRun)
                 .where(AgentRun.agent_name == db_agent_name)
                 .order_by(AgentRun.update_time.desc(), AgentRun.create_time.desc(), AgentRun.uid.desc())
-                .limit(limit_per_agent)
-            ).all()
-            trace_agent = _trace_agent_for_db_agent(db_agent_name, trace_filter)
-            for row in rows:
-                updated = row.update_time or row.end_time or row.start_time or row.create_time
-                trace_file, file_size_bytes = _inspect_trace_file(root, trace_agent, row.checkpoint_thread_id)
-                results.append(
-                    RecentAgentRun(
-                        agent_name=row.agent_name,
-                        short_id=short_run_id(row.checkpoint_thread_id),
-                        checkpoint_thread_id=row.checkpoint_thread_id,
-                        status=row.status,
-                        project_id=row.project_id,
-                        updated_at=updated.isoformat() if updated is not None else None,
-                        trace_file=trace_file,
-                        file_size_bytes=file_size_bytes,
-                    )
-                )
+            )
+            if not existing_only:
+                for row in db_session.scalars(base_stmt.limit(limit_per_agent)).all():
+                    trace_file, file_size_bytes = _inspect_trace_file(root, trace_agent, row.checkpoint_thread_id)
+                    results.append(_db_row_to_recent_run(row, trace_file, file_size_bytes))
+                continue
+
+            existing_stems = _existing_trace_stems(root, trace_agent)
+            if not existing_stems:
+                continue
+
+            matched = 0
+            offset = 0
+            batch_size = max(limit_per_agent * 20, 100)
+            while matched < limit_per_agent:
+                rows = db_session.scalars(base_stmt.limit(batch_size).offset(offset)).all()
+                if not rows:
+                    break
+                for row in rows:
+                    if safe_path_segment(row.checkpoint_thread_id) not in existing_stems:
+                        continue
+                    trace_file, file_size_bytes = _inspect_trace_file(root, trace_agent, row.checkpoint_thread_id)
+                    if trace_file is None:
+                        continue
+                    results.append(_db_row_to_recent_run(row, trace_file, file_size_bytes))
+                    matched += 1
+                    if matched >= limit_per_agent:
+                        break
+                if len(rows) < batch_size:
+                    break
+                offset += batch_size
         return results
 
     results: list[RecentAgentRun] = []

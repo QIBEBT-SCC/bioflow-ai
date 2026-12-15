@@ -15,7 +15,12 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from loguru import logger
 
-from bioflow_ai.utils.observability.trajectories import TraceContext, get_active_trace, trace_scope
+from bioflow_ai.utils.observability.trajectories import (
+    TraceContext,
+    get_active_trace,
+    is_trajectory_enabled,
+    trace_scope,
+)
 
 ProgressStatus = Literal['running', 'completed', 'error']
 ProgressTranslator = Callable[[ToolCallRequest, ProgressStatus], dict[str, Any] | None]
@@ -589,7 +594,7 @@ def _root_tool_generator_trace_scope(args: tuple[Any, ...], kwargs: Mapping[str,
                     root_identity=identity,
                     trace_id=f'tool_generator:{identity}',
                     parent_span_id='root',
-                    enabled=bool(getattr(ctx, 'save_message', True)),
+                    enabled=is_trajectory_enabled() and bool(getattr(ctx, 'save_message', True)),
                 )
             )
     return nullcontext()

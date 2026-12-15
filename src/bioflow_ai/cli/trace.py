@@ -103,7 +103,19 @@ def cli() -> None:
     default=None,
     help='Saved v2 JSONL trajectory directory (default: persistent.storage.storage_path/agent_trajectories).',
 )
-def list_traces_cmd(agents: tuple[str, ...], limit: int, input_dir: FilePath | None) -> None:
+@click.option(
+    '--existing-only',
+    is_flag=True,
+    default=False,
+    help='Show only runs that have a saved local trace file (hide missing).',
+)
+def list_traces_cmd(
+    agents: tuple[str, ...],
+    limit: int,
+    input_dir: FilePath | None,
+    *,
+    existing_only: bool,
+) -> None:
     """Show recent per-agent runs and short IDs for trace rendering."""
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -112,7 +124,12 @@ def list_traces_cmd(agents: tuple[str, ...], limit: int, input_dir: FilePath | N
 
     trajectory_root = input_dir or get_trajectory_root()
     try:
-        runs = list_recent_agent_runs(trajectory_root, agents=agents, limit_per_agent=limit)
+        runs = list_recent_agent_runs(
+            trajectory_root,
+            agents=agents,
+            limit_per_agent=limit,
+            existing_only=existing_only,
+        )
     except (FileNotFoundError, OSError, SQLAlchemyError, ValueError) as error:
         logger.error('{}', error)
         raise click.exceptions.Exit(1) from error

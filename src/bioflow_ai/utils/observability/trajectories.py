@@ -79,6 +79,11 @@ def get_trajectory_root() -> Path:
     return storage_root / TRAJECTORY_DIRECTORY
 
 
+def is_trajectory_enabled() -> bool:
+    """Return whether local agent trajectory persistence is enabled in settings."""
+    return bool(get_settings().trace.ENABLED)
+
+
 def trajectory_file_path(
     root_agent: str,
     identity: str,

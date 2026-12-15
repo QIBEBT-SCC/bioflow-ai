@@ -25,6 +25,7 @@ from bioflow_ai.utils.observability.trajectories import (
     TraceContext,
     TrajectoryStore,
     get_active_trace,
+    is_trajectory_enabled,
     trace_scope,
 )
 
@@ -95,7 +96,7 @@ class _SpanState:
     trace_id: str
     span_id: str
     parent_span_id: str | None
-    store: TrajectoryStore
+    store: TrajectoryStore | None
     enabled: bool
     last_model_hash: str | None = None
     last_system_hash: str | None = None
@@ -112,15 +113,31 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
         *,
         store: TrajectoryStore | None = None,
         root_path: str | Path | None = None,
+        enabled: bool | None = None,
     ):
         self.agent_name = agent_name
-        self.store = store or LocalEventStore(root_path)
+        self._store = store
+        self._root_path = root_path
+        self._enabled_override = enabled
         self._spans: dict[tuple[str, str | None], _SpanState] = {}
         self._spans_lock = threading.Lock()
 
-    @staticmethod
-    def _enabled(runtime: Any) -> bool:
-        return bool(getattr(runtime.context, 'save_message', True))
+    def _get_store(self) -> TrajectoryStore:
+        if self._store is None:
+            self._store = LocalEventStore(self._root_path)
+        return self._store
+
+    @property
+    def store(self) -> TrajectoryStore:
+        """Return the active trajectory store, initializing it lazily on first access."""
+        return self._get_store()
+
+    def _enabled(self, runtime: Any) -> bool:
+        if not bool(getattr(runtime.context, 'save_message', True)):
+            return False
+        if self._enabled_override is not None:
+            return self._enabled_override
+        return is_trajectory_enabled()
 
     @staticmethod
     def _resolve_identity(runtime: Any) -> tuple[str, str | None]:
@@ -143,16 +160,16 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
             trace_id = active.trace_id
             parent_span_id = active.parent_span_id
             span_id = f'{active.parent_span_id}:{self.agent_name}' if active.parent_span_id else self.agent_name
-            store = active.store or self.store
             enabled = active.enabled and local_enabled
+            store = (active.store or self._get_store()) if enabled else None
         else:
             root_agent = self.agent_name
             root_identity = local_identity
             trace_id = f'{root_agent}:{root_identity}'
             parent_span_id = None
             span_id = 'root'
-            store = self.store
             enabled = local_enabled
+            store = self._get_store() if enabled else None
 
         key = (trace_id, parent_span_id)
         with self._spans_lock:
@@ -189,7 +206,7 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
         duration_ms: float | None = None,
         error: BaseException | None = None,
     ) -> None:
-        if not span.enabled:
+        if not span.enabled or span.store is None:
             return
         try:
             event: dict[str, Any] = {
@@ -260,6 +277,8 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
 
     def before_agent(self, state: MessagesState, runtime: Any) -> dict[str, Any] | None:  # noqa: D102
         span, thread_id = self._resolve_span(runtime, reset=True)
+        if not span.enabled:
+            return None
         self._write_event(
             span,
             thread_id,
@@ -283,6 +302,8 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
     ) -> ModelCallResult:
         """Record one synchronous model request and its response or exception."""
         span, thread_id = self._resolve_span(request.runtime)
+        if not span.enabled:
+            return handler(request)
         started_at = datetime.now(UTC)
         start = time.perf_counter()
         request_payload = self._build_model_request_payload(span, request)
@@ -318,6 +339,8 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
     ) -> ModelCallResult:
         """Record one asynchronous model request and its response or exception."""
         span, thread_id = self._resolve_span(request.runtime)
+        if not span.enabled:
+            return await handler(request)
         started_at = datetime.now(UTC)
         start = time.perf_counter()
         request_payload = self._build_model_request_payload(span, request)
@@ -365,10 +388,13 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
     ) -> ToolMessage | Command[Any]:
         """Record one synchronous tool request and propagate trace context to nested sub-agents."""
         span, thread_id = self._resolve_span(request.runtime)
+        child_ctx = self._child_trace_context(span, request)
+        if not span.enabled:
+            with trace_scope(child_ctx):
+                return handler(request)
         started_at = datetime.now(UTC)
         start = time.perf_counter()
         payload: dict[str, Any] = {'request': request.tool_call}
-        child_ctx = self._child_trace_context(span, request)
         try:
             with trace_scope(child_ctx):
                 result = handler(request)
@@ -403,10 +429,13 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
     ) -> ToolMessage | Command[Any]:
         """Record one asynchronous tool request and propagate trace context to nested sub-agents."""
         span, thread_id = self._resolve_span(request.runtime)
+        child_ctx = self._child_trace_context(span, request)
+        if not span.enabled:
+            with trace_scope(child_ctx):
+                return await handler(request)
         started_at = datetime.now(UTC)
         start = time.perf_counter()
         payload: dict[str, Any] = {'request': request.tool_call}
-        child_ctx = self._child_trace_context(span, request)
         try:
             with trace_scope(child_ctx):
                 result = await handler(request)
@@ -436,6 +465,9 @@ class SaveMessagesMiddleware(AgentMiddleware[AgentState[Any], Any]):
 
     def after_agent(self, state: MessagesState, runtime: Any) -> dict[str, Any] | None:  # noqa: D102
         span, thread_id = self._resolve_span(runtime)
+        if not span.enabled:
+            self._release_span(span)
+            return None
         self._write_event(
             span,
             thread_id,
