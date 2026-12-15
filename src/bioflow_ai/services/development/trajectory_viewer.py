@@ -175,7 +175,6 @@ class _MessageView:
     tool_calls: list[_ToolCallView]
     invalid_tool_calls: list[_ToolCallView]
     usage_summary: str | None = None
-    metadata_json: str | None = None
 
 
 @dataclass(frozen=True)
@@ -241,6 +240,23 @@ class _SpanView:
     initial_system_prompt: str | None
     initial_tools: list[_ToolSchemaView]
     steps: list['_StepView']
+
+
+@dataclass(frozen=True)
+class _BreadcrumbItem:
+    view_id: str
+    label: str
+    step_index: int | None = None
+
+
+@dataclass(frozen=True)
+class _SpanPanelView:
+    dom_id: str
+    span: _SpanView
+    parent_view_id: str
+    parent_step_index: int | None
+    parent_step_label: str | None
+    breadcrumb: list[_BreadcrumbItem]
 
 
 @dataclass(frozen=True)
@@ -1088,14 +1104,6 @@ def _parse_message_view(
             ),
         )
 
-    metadata_payload: dict[str, Any] = {}
-    if data.get('response_metadata'):
-        metadata_payload['response_metadata'] = data['response_metadata']
-    if additional_kwargs:
-        metadata_payload['additional_kwargs'] = additional_kwargs
-    if data.get('usage_metadata'):
-        metadata_payload['usage_metadata'] = data['usage_metadata']
-
     return _MessageView(
         role=msg_type,
         role_label=_role_label(msg_type),
@@ -1106,7 +1114,6 @@ def _parse_message_view(
         tool_calls=tool_calls,
         invalid_tool_calls=invalid_calls,
         usage_summary=_format_usage_summary(data.get('usage_metadata')),
-        metadata_json=_pretty_json(_summarize_large_opaque_fields(metadata_payload)) if metadata_payload else None,
     )
 
 
@@ -1941,9 +1948,69 @@ def _build_template_context(
             root_child_spans.append(view)
             _mark_built(view)
 
+    if root_span is None and len(root_child_spans) == 1:
+        root_span = root_child_spans[0]
+        root_child_spans = []
+
     steps = root_span.steps if root_span is not None else []
     initial_system_prompt = root_span.initial_system_prompt if root_span is not None else None
     initial_tools = root_span.initial_tools if root_span is not None else []
+    root_label = root_span.agent if root_span is not None else run.agent
+
+    span_dom_ids: dict[str, str] = {}
+    subagent_panels: list[_SpanPanelView] = []
+    panel_counter = itertools.count(1)
+    root_breadcrumb = [_BreadcrumbItem(view_id='root', label=root_label)]
+
+    def _collect_span_children(
+        span: _SpanView,
+        parent_view_id: str,
+        parent_breadcrumb: list[_BreadcrumbItem],
+    ) -> None:
+        for st in span.steps:
+            step_label = f'#{st.index} {st.title}'
+            for sub in st.child_spans:
+                dom_id = f'span-{next(panel_counter)}'
+                span_dom_ids[sub.span_id] = dom_id
+                sub_breadcrumb = [
+                    *parent_breadcrumb,
+                    _BreadcrumbItem(view_id=parent_view_id, label=step_label, step_index=st.index),
+                    _BreadcrumbItem(view_id=dom_id, label=sub.agent),
+                ]
+                subagent_panels.append(
+                    _SpanPanelView(
+                        dom_id=dom_id,
+                        span=sub,
+                        parent_view_id=parent_view_id,
+                        parent_step_index=st.index,
+                        parent_step_label=step_label,
+                        breadcrumb=sub_breadcrumb,
+                    )
+                )
+                _collect_span_children(sub, dom_id, sub_breadcrumb)
+
+    if root_span is not None:
+        span_dom_ids[root_span.span_id] = 'root'
+        _collect_span_children(root_span, 'root', root_breadcrumb)
+
+    for stage in root_child_spans:
+        dom_id = f'span-{next(panel_counter)}'
+        span_dom_ids[stage.span_id] = dom_id
+        stage_breadcrumb = [
+            *root_breadcrumb,
+            _BreadcrumbItem(view_id=dom_id, label=stage.agent),
+        ]
+        subagent_panels.append(
+            _SpanPanelView(
+                dom_id=dom_id,
+                span=stage,
+                parent_view_id='root',
+                parent_step_index=None,
+                parent_step_label=None,
+                breadcrumb=stage_breadcrumb,
+            )
+        )
+        _collect_span_children(stage, dom_id, stage_breadcrumb)
 
     all_top_views = ([root_span] if root_span is not None else []) + root_child_spans
     usage_totals = _merge_token_totals([v.usage for v in all_top_views])
@@ -1999,8 +2066,11 @@ def _build_template_context(
         'tool_counts': tool_count_views,
         'initial_system_prompt': initial_system_prompt,
         'initial_tools': initial_tools,
+        'root_label': root_label,
         'steps': steps,
         'root_child_spans': root_child_spans,
+        'span_dom_ids': span_dom_ids,
+        'subagent_panels': subagent_panels,
     }
     return context, len(events), model_call_count, tool_call_count, total_tokens
 

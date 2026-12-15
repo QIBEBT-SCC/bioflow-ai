@@ -482,49 +482,108 @@
     .badge-role-system { background: var(--system-bg); color: var(--system-fg); border-color: var(--system-border); }
     .badge-role-other { background: var(--surface); color: var(--text-muted); border-color: var(--border-strong); }
 
-    .subagent-group {
+    .subagent-launcher-group {
       display: flex;
       flex-direction: column;
-      gap: 10px;
-      margin-top: 4px;
-      padding-left: 12px;
-      border-left: 3px solid #38bdf8;
+      gap: 8px;
     }
-    .subagent-card {
+    .subagent-launcher {
       border: 1px solid #bae6fd;
+      border-left: 4px solid #0284c7;
       border-radius: 8px;
-      background: #f8fafc;
-      box-shadow: var(--shadow);
-    }
-    .subagent-card.is-hidden {
-      display: none;
-    }
-    .subagent-card > summary {
-      cursor: pointer;
-      list-style: none;
+      background: #f0f9ff;
+      padding: 9px 12px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 9px 12px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .subagent-launcher:hover {
+      background: #e0f2fe;
+      border-color: #7dd3fc;
+    }
+    .btn-inspect {
+      background: #0284c7;
+      color: #ffffff;
+      border-color: #0284c7;
+      font-weight: 600;
+    }
+    .btn-inspect:hover {
+      background: #0369a1;
+      border-color: #0369a1;
+    }
+    .subagent-match-pill {
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: #fcd34d;
+      font-weight: 600;
+    }
+
+    .span-view {
+      display: none;
+    }
+    .span-view.is-active {
+      display: block;
+    }
+    .span-nav-bar {
       background: #f0f9ff;
-      border-radius: 8px;
-    }
-    .subagent-card[open] > summary {
-      border-bottom: 1px solid #bae6fd;
-      border-radius: 8px 8px 0 0;
-    }
-    .subagent-card > summary::-webkit-details-marker { display: none; }
-    .subagent-body {
-      padding: 10px 12px;
+      border: 1px solid #bae6fd;
+      border-left: 4px solid #0284c7;
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
       display: flex;
-      flex-direction: column;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
       gap: 10px;
+      box-shadow: var(--shadow);
+      scroll-margin-top: 68px;
     }
-    .subagent-body .step-card {
-      margin-bottom: 0;
+    .span-nav-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
     }
+    .breadcrumb {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+    }
+    .breadcrumb-sep {
+      color: var(--text-subtle);
+      margin: 0 2px;
+    }
+    .breadcrumb-link {
+      border: 1px solid transparent;
+      background: transparent;
+      color: #0369a1;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .breadcrumb-link:hover {
+      background: #e0f2fe;
+      border-color: #bae6fd;
+    }
+    .breadcrumb-current {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      padding: 2px 4px;
+    }
+
     .outline-sub-badge {
       font-family: var(--mono);
       font-size: 10px;
@@ -534,12 +593,45 @@
       border-radius: 999px;
       flex-shrink: 0;
     }
-    .outline-sub-header {
+    .outline-root-btn,
+    .outline-sub-btn {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
       font-size: 11px;
       font-weight: 700;
       color: #0369a1;
-      padding: 4px 8px;
+      padding: 5px 8px;
+      border-radius: 6px;
       font-family: var(--mono);
+      cursor: pointer;
+    }
+    .outline-root-btn {
+      color: var(--text);
+      margin-bottom: 2px;
+    }
+    .outline-root-btn:hover,
+    .outline-sub-btn:hover {
+      background: var(--surface-muted);
+    }
+    .outline-root-btn.is-active-span,
+    .outline-sub-btn.is-active-span {
+      background: #e0f2fe;
+      border-color: #bae6fd;
+      color: #0369a1;
+    }
+    .outline-match-count {
+      font-size: 10px;
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      border-radius: 999px;
+      padding: 0 5px;
+      flex-shrink: 0;
     }
 
     .step-title {
@@ -789,7 +881,7 @@
     }
 
     .tool-call-card {
-      border: 1px solid var(--tool-border);
+      border: 1px solid var(--border);
       border-radius: 8px;
       overflow: hidden;
       background: #ffffff;
@@ -804,13 +896,36 @@
       justify-content: space-between;
       gap: 8px;
       padding: 8px 12px;
-      background: var(--tool-bg);
-      border-bottom: 1px solid var(--tool-border);
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
       font-size: 12px;
     }
     .tool-call-card.invalid .tool-call-header {
       background: var(--err-bg);
       border-bottom-color: var(--err-border);
+    }
+
+    .output-block {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .output-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .output-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    pre.plain-output.is-error,
+    pre.code-block.is-error {
+      border-color: var(--err-border);
     }
 
     details.drawer {
@@ -840,11 +955,112 @@
   </style>
 </head>
 <body>
-{% macro render_message(msg) %}
-  <div class="block-box msg-card msg-{{ msg.role_kind }}">
+{% macro render_message_content(msg) %}
+  {% for block in msg.blocks %}
+    {% if block.kind == 'reasoning' and block.reasoning %}
+      <details class="reasoning-box" {% if block.reasoning.content_text or block.reasoning.summary_text %}open{% endif %}>
+        <summary>
+          {{ block.reasoning.label }}
+          {% if block.reasoning.encrypted_length %}
+            · Encrypted reasoning ({{ "{:,}".format(block.reasoning.encrypted_length) }} chars)
+          {% endif %}
+        </summary>
+        {% if block.reasoning.summary_text %}
+          <div style="margin-top:8px;">
+            <div class="kpi-label">Summary</div>
+            <pre class="plain-output">{{ block.reasoning.summary_text }}</pre>
+          </div>
+        {% endif %}
+        {% if block.reasoning.content_text %}
+          <div style="margin-top:8px;">
+            <div class="kpi-label">Content</div>
+            <pre class="plain-output">{{ block.reasoning.content_text }}</pre>
+          </div>
+        {% endif %}
+      </details>
+    {% elif block.kind == 'text' and block.text_raw is not none %}
+      <div class="toggle-group">
+        <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
+          <button type="button" class="btn btn-xs active" data-mode-btn="formatted">Formatted</button>
+          <button type="button" class="btn btn-xs" data-mode-btn="raw">Raw</button>
+          <button type="button" class="btn btn-xs copy-btn">Copy</button>
+        </div>
+        <div class="markdown-body" data-mode-panel="formatted">{{ block.text_html }}</div>
+        <pre class="plain-output hidden" data-mode-panel="raw" data-copy-source>{{ block.text_raw }}</pre>
+      </div>
+    {% elif block.extra_json %}
+      <pre class="code-block">{{ block.extra_json }}</pre>
+    {% endif %}
+  {% endfor %}
+
+  {% for tc in msg.tool_calls %}
+    <div class="tool-call-card">
+      <div class="tool-call-header">
+        <div>
+          <strong>Tool Call:</strong> <code>{{ tc.name }}</code>
+          {% if tc.call_id %}<span class="step-subtitle">{{ tc.call_id }}</span>{% endif %}
+        </div>
+        <div class="block-actions">
+          {% if tc.linked_tool_step %}
+            <a class="pill" href="#step-{{ tc.linked_tool_step }}">
+              → Tool #{{ tc.linked_tool_step }}
+              {% if tc.linked_tool_duration %} ({{ tc.linked_tool_duration }}){% endif %}
+              {% if tc.linked_tool_status == 'error' %} · ERROR{% endif %}
+            </a>
+          {% endif %}
+          <button type="button" class="btn btn-xs copy-btn" data-copy-target="next-json">Copy JSON</button>
+        </div>
+      </div>
+      <div class="block-content toggle-group">
+        <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
+          <button type="button" class="btn btn-xs active" data-mode-btn="kv">Arguments</button>
+          <button type="button" class="btn btn-xs" data-mode-btn="json">Raw JSON</button>
+        </div>
+        <div data-mode-panel="kv">
+          {% if tc.args_items %}
+            <table class="kv-table">
+              {% for item in tc.args_items %}
+                <tr>
+                  <th>{{ item.key }}</th>
+                  <td>{% if item.is_multiline %}<pre>{{ item.value }}</pre>{% else %}<code>{{ item.value }}</code>{% endif %}</td>
+                </tr>
+              {% endfor %}
+            </table>
+          {% else %}
+            <span class="step-subtitle">(no arguments)</span>
+          {% endif %}
+        </div>
+        <pre class="code-block hidden" data-mode-panel="json" data-copy-source>{{ tc.args_json }}</pre>
+      </div>
+    </div>
+  {% endfor %}
+
+  {% for tc in msg.invalid_tool_calls %}
+    <div class="tool-call-card invalid">
+      <div class="tool-call-header">
+        <div>
+          <span class="badge badge-err">INVALID TOOL CALL</span>
+          <code>{{ tc.name }}</code>
+          {% if tc.call_id %}<span class="step-subtitle">{{ tc.call_id }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="block-content">
+        {% if tc.error %}<div class="banner banner-err" style="margin-bottom:8px;">{{ tc.error }}</div>{% endif %}
+        <pre class="code-block">{{ tc.args_json }}</pre>
+      </div>
+    </div>
+  {% endfor %}
+{% endmacro %}
+
+{% macro render_message(msg, colored=False) %}
+  <div class="block-box {% if colored %}msg-card msg-{{ msg.role_kind }}{% endif %}">
     <div class="block-header">
       <div class="msg-title-row">
-        <span class="badge badge-role-{{ msg.role_kind }}">{{ msg.role_label }}</span>
+        {% if colored %}
+          <span class="badge badge-role-{{ msg.role_kind }}">{{ msg.role_label }}</span>
+        {% else %}
+          <span>{{ msg.role_label }}</span>
+        {% endif %}
         {% if msg.name %}<code>{{ msg.name }}</code>{% endif %}
         {% if msg.message_id %}<span class="step-subtitle">{{ msg.message_id }}</span>{% endif %}
       </div>
@@ -855,155 +1071,49 @@
       </div>
     </div>
     <div class="block-content" style="display:flex; flex-direction:column; gap:10px;">
-      {% for block in msg.blocks %}
-        {% if block.kind == 'reasoning' and block.reasoning %}
-          <details class="reasoning-box" {% if block.reasoning.content_text or block.reasoning.summary_text %}open{% endif %}>
-            <summary>
-              {{ block.reasoning.label }}
-              {% if block.reasoning.encrypted_length %}
-                · Encrypted reasoning ({{ "{:,}".format(block.reasoning.encrypted_length) }} chars)
-              {% endif %}
-            </summary>
-            {% if block.reasoning.summary_text %}
-              <div style="margin-top:8px;">
-                <div class="kpi-label">Summary</div>
-                <pre class="plain-output">{{ block.reasoning.summary_text }}</pre>
-              </div>
-            {% endif %}
-            {% if block.reasoning.content_text %}
-              <div style="margin-top:8px;">
-                <div class="kpi-label">Content</div>
-                <pre class="plain-output">{{ block.reasoning.content_text }}</pre>
-              </div>
-            {% endif %}
-          </details>
-        {% elif block.kind == 'text' and block.text_raw is not none %}
-          <div class="toggle-group">
-            <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
-              <button type="button" class="btn btn-xs active" data-mode-btn="formatted">Formatted</button>
-              <button type="button" class="btn btn-xs" data-mode-btn="raw">Raw</button>
-              <button type="button" class="btn btn-xs copy-btn">Copy</button>
-            </div>
-            <div class="markdown-body" data-mode-panel="formatted">{{ block.text_html }}</div>
-            <pre class="plain-output hidden" data-mode-panel="raw" data-copy-source>{{ block.text_raw }}</pre>
-          </div>
-        {% elif block.extra_json %}
-          <pre class="code-block">{{ block.extra_json }}</pre>
-        {% endif %}
-      {% endfor %}
-
-      {% for tc in msg.tool_calls %}
-        <div class="tool-call-card">
-          <div class="tool-call-header">
-            <div>
-              <strong>Tool Call:</strong> <code>{{ tc.name }}</code>
-              {% if tc.call_id %}<span class="step-subtitle">{{ tc.call_id }}</span>{% endif %}
-            </div>
-            <div class="block-actions">
-              {% if tc.linked_tool_step %}
-                <a class="pill" href="#step-{{ tc.linked_tool_step }}">
-                  → Tool #{{ tc.linked_tool_step }}
-                  {% if tc.linked_tool_duration %} ({{ tc.linked_tool_duration }}){% endif %}
-                  {% if tc.linked_tool_status == 'error' %} · ERROR{% endif %}
-                </a>
-              {% endif %}
-              <button type="button" class="btn btn-xs copy-btn" data-copy-target="next-json">Copy JSON</button>
-            </div>
-          </div>
-          <div class="block-content toggle-group">
-            <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
-              <button type="button" class="btn btn-xs active" data-mode-btn="kv">Arguments</button>
-              <button type="button" class="btn btn-xs" data-mode-btn="json">Raw JSON</button>
-            </div>
-            <div data-mode-panel="kv">
-              {% if tc.args_items %}
-                <table class="kv-table">
-                  {% for item in tc.args_items %}
-                    <tr>
-                      <th>{{ item.key }}</th>
-                      <td>{% if item.is_multiline %}<pre>{{ item.value }}</pre>{% else %}<code>{{ item.value }}</code>{% endif %}</td>
-                    </tr>
-                  {% endfor %}
-                </table>
-              {% else %}
-                <span class="step-subtitle">(no arguments)</span>
-              {% endif %}
-            </div>
-            <pre class="code-block hidden" data-mode-panel="json" data-copy-source>{{ tc.args_json }}</pre>
-          </div>
-        </div>
-      {% endfor %}
-
-      {% for tc in msg.invalid_tool_calls %}
-        <div class="tool-call-card invalid">
-          <div class="tool-call-header">
-            <div>
-              <span class="badge badge-err">INVALID TOOL CALL</span>
-              <code>{{ tc.name }}</code>
-              {% if tc.call_id %}<span class="step-subtitle">{{ tc.call_id }}</span>{% endif %}
-            </div>
-          </div>
-          <div class="block-content">
-            {% if tc.error %}<div class="banner banner-err" style="margin-bottom:8px;">{{ tc.error }}</div>{% endif %}
-            <pre class="code-block">{{ tc.args_json }}</pre>
-          </div>
-        </div>
-      {% endfor %}
-
-      {% if msg.metadata_json %}
-        <details class="drawer">
-          <summary>Message Metadata &amp; Usage</summary>
-          <div class="drawer-body">
-            <pre class="code-block">{{ msg.metadata_json }}</pre>
-          </div>
-        </details>
-      {% endif %}
+      {{ render_message_content(msg) }}
     </div>
   </div>
 {% endmacro %}
 
 {% macro render_tool_response(resp) %}
-  <div class="block-box msg-card {% if resp.status == 'error' %}msg-error{% else %}msg-tool{% endif %}">
-    <div class="block-header">
-      <div class="msg-title-row">
-        <span class="badge badge-role-tool">{{ resp.kind_label }}</span>
-        {% if resp.tool_name %}<code>{{ resp.tool_name }}</code>{% endif %}
+  <div class="output-block toggle-group">
+    <div class="output-toolbar">
+      <div class="output-meta">
         {% if resp.status == 'error' %}<span class="badge badge-err">error</span>{% endif %}
         <span class="step-subtitle">{{ resp.line_count }} lines · {{ "{:,}".format(resp.char_count) }} chars</span>
       </div>
       <div class="block-actions">
+        {% if resp.content_pretty_json %}
+          <button type="button" class="btn btn-xs active" data-mode-btn="pretty">Pretty JSON</button>
+          <button type="button" class="btn btn-xs" data-mode-btn="raw">Raw String</button>
+        {% endif %}
         {% if resp.is_long %}
           <button type="button" class="btn btn-xs expand-height-btn">Expand full height</button>
         {% endif %}
         <button type="button" class="btn btn-xs copy-btn">Copy</button>
       </div>
     </div>
-    <div class="block-content toggle-group">
-      {% if resp.content_pretty_json %}
-        <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:6px;">
-          <button type="button" class="btn btn-xs active" data-mode-btn="pretty">Pretty JSON</button>
-          <button type="button" class="btn btn-xs" data-mode-btn="raw">Raw String</button>
-        </div>
-        <pre class="code-block {% if resp.is_long %}scrollable-tall{% endif %}" data-mode-panel="pretty">{{ resp.content_pretty_json }}</pre>
-        <pre class="plain-output hidden {% if resp.is_long %}scrollable-tall{% endif %}" data-mode-panel="raw" data-copy-source>{{ resp.content_raw }}</pre>
-      {% elif resp.content_blocks %}
-        {% for block in resp.content_blocks %}
-          {% if block.text_raw is not none %}
-            <pre class="plain-output {% if resp.is_long %}scrollable-tall{% endif %}" data-copy-source>{{ block.text_raw }}</pre>
-          {% elif block.extra_json %}
-            <pre class="code-block {% if resp.is_long %}scrollable-tall{% endif %}">{{ block.extra_json }}</pre>
-          {% endif %}
-        {% endfor %}
-      {% else %}
-        <pre class="plain-output {% if resp.is_long %}scrollable-tall{% endif %}" data-copy-source>{{ resp.content_raw }}</pre>
-      {% endif %}
-      {% if resp.artifact_json %}
-        <details class="drawer" style="margin-top:8px;">
-          <summary>Tool Artifact</summary>
-          <div class="drawer-body"><pre class="code-block">{{ resp.artifact_json }}</pre></div>
-        </details>
-      {% endif %}
-    </div>
+    {% if resp.content_pretty_json %}
+      <pre class="code-block {% if resp.is_long %}scrollable-tall{% endif %} {% if resp.status == 'error' %}is-error{% endif %}" data-mode-panel="pretty">{{ resp.content_pretty_json }}</pre>
+      <pre class="plain-output hidden {% if resp.is_long %}scrollable-tall{% endif %} {% if resp.status == 'error' %}is-error{% endif %}" data-mode-panel="raw" data-copy-source>{{ resp.content_raw }}</pre>
+    {% elif resp.content_blocks %}
+      {% for block in resp.content_blocks %}
+        {% if block.text_raw is not none %}
+          <pre class="plain-output {% if resp.is_long %}scrollable-tall{% endif %} {% if resp.status == 'error' %}is-error{% endif %}" data-copy-source>{{ block.text_raw }}</pre>
+        {% elif block.extra_json %}
+          <pre class="code-block {% if resp.is_long %}scrollable-tall{% endif %} {% if resp.status == 'error' %}is-error{% endif %}">{{ block.extra_json }}</pre>
+        {% endif %}
+      {% endfor %}
+    {% else %}
+      <pre class="plain-output {% if resp.is_long %}scrollable-tall{% endif %} {% if resp.status == 'error' %}is-error{% endif %}" data-copy-source>{{ resp.content_raw }}</pre>
+    {% endif %}
+    {% if resp.artifact_json %}
+      <details class="drawer">
+        <summary>Tool Artifact</summary>
+        <div class="drawer-body"><pre class="code-block">{{ resp.artifact_json }}</pre></div>
+      </details>
+    {% endif %}
   </div>
 {% endmacro %}
 
@@ -1021,9 +1131,9 @@
       {{ render_tool_response(msg) }}
     {% endfor %}
     {% if cmd.state_updates %}
-      <div class="block-box">
-        <div class="block-header"><span>Command State Updates</span></div>
-        <div class="block-content">
+      <details class="drawer">
+        <summary>Command State Updates ({{ cmd.state_updates | length }})</summary>
+        <div class="drawer-body">
           <table class="kv-table">
             {% for item in cmd.state_updates %}
               <tr>
@@ -1033,17 +1143,17 @@
             {% endfor %}
           </table>
         </div>
-      </div>
+      </details>
     {% endif %}
   </div>
 {% endmacro %}
 
-{% macro render_step(step, is_root=False) %}
+{% macro render_step(step, span_view_id='root') %}
   <article
     class="step-card {% if step.event_type == 'model_call' %}step-model{% elif step.event_type == 'tool_call' %}step-tool{% else %}step-life{% endif %} {% if step.has_error %}has-error{% endif %}"
     id="step-{{ step.index }}"
     data-step-index="{{ step.index }}"
-    data-root-step="{{ '1' if is_root else '0' }}"
+    data-span-view="{{ span_view_id }}"
     data-event-type="{{ step.event_type }}"
     data-tool-name="{{ step.tool_name or '' }}"
     data-has-error="{{ '1' if step.has_error else '0' }}"
@@ -1108,14 +1218,14 @@
             <summary>New Input / Context Update ({{ step.new_input_messages | length }})</summary>
             <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
               {% for msg in step.new_input_messages %}
-                {{ render_message(msg) }}
+                {{ render_message(msg, colored=False) }}
               {% endfor %}
             </div>
           </details>
         {% endif %}
 
         {% for msg in step.response_messages %}
-          {{ render_message(msg) }}
+          {{ render_message_content(msg) }}
         {% endfor %}
 
         {% if step.structured_response_json %}
@@ -1175,9 +1285,9 @@
         </div>
 
         {% if step.child_spans %}
-          <div class="subagent-group">
+          <div class="subagent-launcher-group">
             {% for sub in step.child_spans %}
-              {{ render_subagent(sub) }}
+              {{ render_subagent_launcher(sub) }}
             {% endfor %}
           </div>
         {% endif %}
@@ -1187,14 +1297,14 @@
         {% elif step.tool_command_view %}
           {{ render_command(step.tool_command_view) }}
         {% elif step.tool_raw_response_json %}
-          <div class="block-box">
-            <div class="block-header">
-              <span>Tool Output</span>
-              <button type="button" class="btn btn-xs copy-btn">Copy</button>
+          <div class="output-block">
+            <div class="output-toolbar">
+              <div class="output-meta"></div>
+              <div class="block-actions">
+                <button type="button" class="btn btn-xs copy-btn">Copy</button>
+              </div>
             </div>
-            <div class="block-content">
-              <pre class="code-block" data-copy-source>{{ step.tool_raw_response_json }}</pre>
-            </div>
+            <pre class="code-block" data-copy-source>{{ step.tool_raw_response_json }}</pre>
           </div>
         {% endif %}
 
@@ -1210,7 +1320,7 @@
             <summary>Messages in State ({{ step.lifecycle_messages | length }})</summary>
             <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
               {% for msg in step.lifecycle_messages %}
-                {{ render_message(msg) }}
+                {{ render_message(msg, colored=(step.event_type == 'agent_start')) }}
               {% endfor %}
             </div>
           </details>
@@ -1248,20 +1358,71 @@
   </article>
 {% endmacro %}
 
-{% macro render_subagent(span, open_default=False) %}
-  <details class="subagent-card" data-subagent-name="{{ span.agent }}" {% if open_default %}open{% endif %}>
-    <summary>
-      <div class="step-left">
-        <span class="badge badge-subagent">SUBAGENT</span>
-        <span class="step-title">{{ span.agent }}</span>
+{% macro render_subagent_launcher(span) %}
+  {% set sub_dom_id = span_dom_ids[span.span_id] %}
+  <div class="subagent-launcher" data-open-span="{{ sub_dom_id }}" data-subagent-name="{{ span.agent }}">
+    <div class="step-left">
+      <span class="badge badge-subagent">SUBAGENT</span>
+      <span class="step-title">{{ span.agent }}</span>
+      <span class="status-pill status-{{ span.status }}">{{ span.status }}</span>
+      <span class="step-subtitle">
+        {{ span.model_call_count }} model · {{ span.tool_call_count }} tool
+        {% if span.subagent_count %} · {{ span.subagent_count }} nested{% endif %}
+        {% if span.error_count %} · {{ span.error_count }} err{% endif %}
+      </span>
+    </div>
+    <div class="step-right">
+      <span class="pill subagent-match-pill hidden" data-span-match-badge="{{ sub_dom_id }}"></span>
+      {% if span.usage.metered_calls > 0 %}
+        <span class="pill">{{ "{:,}".format(span.usage.total_tokens) }} tok</span>
+      {% endif %}
+      {% if span.duration_display %}
+        <span class="pill">{{ span.duration_display }}</span>
+      {% endif %}
+      <button type="button" class="btn btn-xs btn-inspect" data-open-span="{{ sub_dom_id }}">Inspect →</button>
+    </div>
+  </div>
+{% endmacro %}
+
+{% macro render_span_panel(panel) %}
+  {% set span = panel.span %}
+  <section
+    class="span-view"
+    data-span-view="{{ panel.dom_id }}"
+    data-parent-view="{{ panel.parent_view_id }}"
+    data-parent-step="{{ panel.parent_step_index or '' }}"
+  >
+    <div class="span-nav-bar">
+      <div class="span-nav-left">
+        <button
+          type="button"
+          class="btn btn-xs"
+          data-back-to="{{ panel.parent_view_id }}"
+          {% if panel.parent_step_index %}data-back-step="{{ panel.parent_step_index }}"{% endif %}
+        >← Back</button>
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          {% for crumb in panel.breadcrumb %}
+            {% if not loop.first %}<span class="breadcrumb-sep">/</span>{% endif %}
+            {% if loop.last %}
+              <span class="breadcrumb-current">{{ crumb.label }}</span>
+            {% else %}
+              <button
+                type="button"
+                class="breadcrumb-link"
+                data-open-span="{{ crumb.view_id }}"
+                {% if crumb.step_index %}data-focus-step="{{ crumb.step_index }}"{% endif %}
+              >{{ crumb.label }}</button>
+            {% endif %}
+          {% endfor %}
+        </nav>
+      </div>
+      <div class="step-right">
         <span class="status-pill status-{{ span.status }}">{{ span.status }}</span>
         <span class="step-subtitle">
           {{ span.model_call_count }} model · {{ span.tool_call_count }} tool
           {% if span.subagent_count %} · {{ span.subagent_count }} nested{% endif %}
           {% if span.error_count %} · {{ span.error_count }} err{% endif %}
         </span>
-      </div>
-      <div class="step-right">
         {% if span.usage.metered_calls > 0 %}
           <span class="pill">{{ "{:,}".format(span.usage.total_tokens) }} tok</span>
         {% endif %}
@@ -1269,56 +1430,57 @@
           <span class="pill">{{ span.duration_display }}</span>
         {% endif %}
       </div>
-    </summary>
-    <div class="subagent-body">
-      {% if span.initial_system_prompt or span.initial_tools %}
-        <details class="drawer">
-          <summary>SubAgent Configuration · System Prompt &amp; Tools ({{ span.initial_tools | length }})</summary>
-          <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
-            {% if span.initial_system_prompt %}
-              <div class="block-box">
-                <div class="block-header">
-                  <span>System Prompt ({{ "{:,}".format(span.initial_system_prompt | length) }} chars)</span>
-                  <button type="button" class="btn btn-xs copy-btn">Copy</button>
-                </div>
-                <div class="block-content">
-                  <pre class="plain-output scrollable-tall" data-copy-source>{{ span.initial_system_prompt }}</pre>
-                </div>
-              </div>
-            {% endif %}
-            {% if span.initial_tools %}
-              <div style="display:flex; flex-direction:column; gap:6px;">
-                {% for tool in span.initial_tools %}
-                  <details class="drawer">
-                    <summary><code>{{ tool.name }}</code>{% if tool.description %} — {{ tool.description.splitlines()[0][:120] }}{% endif %}</summary>
-                    <div class="drawer-body" style="display:flex; flex-direction:column; gap:8px;">
-                      {% if tool.description %}
-                        <pre class="plain-output">{{ tool.description }}</pre>
-                      {% endif %}
-                      {% if tool.schema_json %}
-                        <pre class="code-block">{{ tool.schema_json }}</pre>
-                      {% endif %}
-                    </div>
-                  </details>
-                {% endfor %}
-              </div>
-            {% endif %}
-          </div>
-        </details>
-      {% endif %}
-      {% for child_step in span.steps %}
-        {{ render_step(child_step, is_root=False) }}
-      {% endfor %}
     </div>
-  </details>
+
+    {% if span.initial_system_prompt or span.initial_tools %}
+      <details class="drawer" style="margin-bottom:12px;">
+        <summary>SubAgent Configuration · System Prompt &amp; Tools ({{ span.initial_tools | length }})</summary>
+        <div class="drawer-body" style="display:flex; flex-direction:column; gap:10px;">
+          {% if span.initial_system_prompt %}
+            <div class="block-box">
+              <div class="block-header">
+                <span>System Prompt ({{ "{:,}".format(span.initial_system_prompt | length) }} chars)</span>
+                <button type="button" class="btn btn-xs copy-btn">Copy</button>
+              </div>
+              <div class="block-content">
+                <pre class="plain-output scrollable-tall" data-copy-source>{{ span.initial_system_prompt }}</pre>
+              </div>
+            </div>
+          {% endif %}
+          {% if span.initial_tools %}
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              {% for tool in span.initial_tools %}
+                <details class="drawer">
+                  <summary><code>{{ tool.name }}</code>{% if tool.description %} — {{ tool.description.splitlines()[0][:120] }}{% endif %}</summary>
+                  <div class="drawer-body" style="display:flex; flex-direction:column; gap:8px;">
+                    {% if tool.description %}
+                      <pre class="plain-output">{{ tool.description }}</pre>
+                    {% endif %}
+                    {% if tool.schema_json %}
+                      <pre class="code-block">{{ tool.schema_json }}</pre>
+                    {% endif %}
+                  </div>
+                </details>
+              {% endfor %}
+            </div>
+          {% endif %}
+        </div>
+      </details>
+    {% endif %}
+
+    {% for child_step in span.steps %}
+      {{ render_step(child_step, span_view_id=panel.dom_id) }}
+    {% endfor %}
+  </section>
 {% endmacro %}
 
-{% macro render_outline_step(step, indent=0) %}
+{% macro render_outline_step(step, span_view_id='root', indent=0) %}
   <a
     class="outline-item {% if step.event_type == 'model_call' %}outline-model{% elif step.event_type == 'tool_call' %}outline-tool{% else %}outline-life{% endif %} {% if step.has_error %}has-error{% endif %}"
     style="{% if indent %}padding-left:{{ 8 + indent * 12 }}px;{% endif %}"
     href="#step-{{ step.index }}"
     data-step-target="{{ step.index }}"
+    data-span-view="{{ span_view_id }}"
     data-event-type="{{ step.event_type }}"
     data-tool-name="{{ step.tool_name or '' }}"
     data-has-error="{{ '1' if step.has_error else '0' }}"
@@ -1335,11 +1497,19 @@
 {% endmacro %}
 
 {% macro render_outline_subagent(span, indent=0) %}
-  <div class="outline-sub-header" style="padding-left:{{ 8 + indent * 12 }}px;">
-    ↳ {{ span.agent }} ({{ span.steps | length }})
-  </div>
+  {% set sub_dom_id = span_dom_ids[span.span_id] %}
+  <button
+    type="button"
+    class="outline-sub-btn"
+    style="padding-left:{{ 8 + indent * 12 }}px;"
+    data-open-span="{{ sub_dom_id }}"
+    data-outline-span="{{ sub_dom_id }}"
+  >
+    <span>↳ {{ span.agent }} ({{ span.steps | length }})</span>
+    <span class="outline-match-count hidden" data-outline-match-badge="{{ sub_dom_id }}"></span>
+  </button>
   {% for child_step in span.steps %}
-    {{ render_outline_step(child_step, indent=indent + 1) }}
+    {{ render_outline_step(child_step, span_view_id=sub_dom_id, indent=indent + 1) }}
   {% endfor %}
 {% endmacro %}
 
@@ -1349,8 +1519,18 @@
       <span>Timeline ({{ event_count }})</span>
     </div>
     <nav class="outline-list" id="outline-list">
+      {% if subagent_panels %}
+        <button
+          type="button"
+          class="outline-root-btn is-active-span"
+          data-open-span="root"
+          data-outline-span="root"
+        >
+          <span>{{ root_label }} ({{ steps | length }})</span>
+        </button>
+      {% endif %}
       {% for step in steps %}
-        {{ render_outline_step(step, indent=0) }}
+        {{ render_outline_step(step, span_view_id='root', indent=0) }}
       {% endfor %}
       {% for stage in root_child_spans %}
         {{ render_outline_subagent(stage, indent=0) }}
@@ -1495,11 +1675,20 @@
     {% endif %}
 
     <section id="timeline">
-      {% for step in steps %}
-        {{ render_step(step, is_root=True) }}
-      {% endfor %}
-      {% for stage in root_child_spans %}
-        {{ render_subagent(stage, open_default=True) }}
+      <section class="span-view is-active" data-span-view="root" data-parent-view="" data-parent-step="">
+        {% for step in steps %}
+          {{ render_step(step, span_view_id='root') }}
+        {% endfor %}
+        {% if root_child_spans %}
+          <div class="subagent-launcher-group">
+            {% for stage in root_child_spans %}
+              {{ render_subagent_launcher(stage) }}
+            {% endfor %}
+          </div>
+        {% endif %}
+      </section>
+      {% for panel in subagent_panels %}
+        {{ render_span_panel(panel) }}
       {% endfor %}
     </section>
   </main>
@@ -1508,6 +1697,7 @@
 <script>
   (() => {
     const layout = document.getElementById('app-layout');
+    const toolbar = document.querySelector('.toolbar');
     const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
     const searchInput = document.getElementById('search-input');
     const toolSelect = document.getElementById('tool-filter-select');
@@ -1516,15 +1706,22 @@
     const expandAllBtn = document.getElementById('expand-all-btn');
     const collapseAllBtn = document.getElementById('collapse-all-btn');
     const stepCards = Array.from(document.querySelectorAll('.step-card'));
-    const rootStepCards = Array.from(document.querySelectorAll('#timeline > .step-card'));
-    const rootStageCards = Array.from(document.querySelectorAll('#timeline > .subagent-card'));
-    const subagentCards = Array.from(document.querySelectorAll('.subagent-card'));
+    const spanViews = Array.from(document.querySelectorAll('.span-view'));
     const outlineItems = Array.from(document.querySelectorAll('.outline-item'));
+    const outlineSpanButtons = Array.from(document.querySelectorAll('[data-outline-span]'));
+    const spanMatchBadges = Array.from(document.querySelectorAll('[data-span-match-badge]'));
+    const outlineMatchBadges = Array.from(document.querySelectorAll('[data-outline-match-badge]'));
     const toolChips = Array.from(document.querySelectorAll('.tool-chip'));
 
     let activeType = 'all';
     let activeTool = '';
     let searchQuery = '';
+    let activeSpanView = 'root';
+
+    const spanPanelById = new Map();
+    for (const panel of spanViews) {
+      spanPanelById.set(panel.dataset.spanView, panel);
+    }
 
     function cardMatchesFilters(card, q) {
       const eventType = card.dataset.eventType || '';
@@ -1548,50 +1745,105 @@
 
     function applyFilters() {
       const q = searchQuery.trim().toLowerCase();
-      let visibleCount = 0;
-
+      const hasActiveFilter = Boolean(q || activeTool || activeType !== 'all');
       const outlineByStep = new Map();
       for (const item of outlineItems) {
         outlineByStep.set(item.dataset.stepTarget, item);
       }
 
-      if (rootStepCards.length > 0) {
-        for (const card of rootStepCards) {
-          const visible = cardMatchesFilters(card, q);
-          card.classList.toggle('is-hidden', !visible);
-          const outline = outlineByStep.get(card.dataset.stepIndex);
-          if (outline) outline.classList.toggle('is-hidden', !visible);
-          if (visible) visibleCount += 1;
+      const visibleBySpan = new Map();
+      const totalBySpan = new Map();
+      let totalVisibleAll = 0;
+
+      for (const card of stepCards) {
+        const spanId = card.dataset.spanView || 'root';
+        totalBySpan.set(spanId, (totalBySpan.get(spanId) || 0) + 1);
+        const visible = cardMatchesFilters(card, q);
+        card.classList.toggle('is-hidden', !visible);
+        const outline = outlineByStep.get(card.dataset.stepIndex);
+        if (outline) outline.classList.toggle('is-hidden', !visible);
+        if (visible) {
+          visibleBySpan.set(spanId, (visibleBySpan.get(spanId) || 0) + 1);
+          totalVisibleAll += 1;
         }
-        matchCountEl.textContent = `${visibleCount} / ${rootStepCards.length}`;
-      } else {
-        for (const card of stepCards) {
-          const visible = cardMatchesFilters(card, q);
-          card.classList.toggle('is-hidden', !visible);
-          const outline = outlineByStep.get(card.dataset.stepIndex);
-          if (outline) outline.classList.toggle('is-hidden', !visible);
-          if (visible) visibleCount += 1;
-        }
-        for (const stage of rootStageCards) {
-          const hasVisibleStep = stage.querySelector('.step-card:not(.is-hidden)') !== null;
-          stage.classList.toggle('is-hidden', !hasVisibleStep);
-        }
-        matchCountEl.textContent = `${visibleCount} / ${stepCards.length}`;
       }
 
-      if (q || activeTool) {
-        for (const sub of subagentCards) {
-          const text = sub.textContent.toLowerCase();
-          const matchQ = !q || text.includes(q);
-          const matchTool = !activeTool || text.includes(activeTool.toLowerCase());
-          if (matchQ && matchTool) sub.open = true;
+      const cumulativeBySpan = new Map();
+      for (const panel of spanViews) {
+        const sid = panel.dataset.spanView || 'root';
+        cumulativeBySpan.set(sid, visibleBySpan.get(sid) || 0);
+      }
+      for (let i = spanViews.length - 1; i >= 1; i -= 1) {
+        const panel = spanViews[i];
+        const sid = panel.dataset.spanView;
+        const pvid = panel.dataset.parentView;
+        if (pvid && pvid !== 'root') {
+          cumulativeBySpan.set(pvid, (cumulativeBySpan.get(pvid) || 0) + (cumulativeBySpan.get(sid) || 0));
         }
       }
+
+      for (const badge of spanMatchBadges) {
+        const sid = badge.dataset.spanMatchBadge;
+        const count = cumulativeBySpan.get(sid) || 0;
+        if (hasActiveFilter && count > 0) {
+          badge.textContent = `${count} match${count === 1 ? '' : 'es'}`;
+          badge.classList.remove('hidden');
+        } else {
+          badge.classList.add('hidden');
+        }
+      }
+
+      for (const badge of outlineMatchBadges) {
+        const sid = badge.dataset.outlineMatchBadge;
+        const count = cumulativeBySpan.get(sid) || 0;
+        if (hasActiveFilter && count > 0) {
+          badge.textContent = String(count);
+          badge.classList.remove('hidden');
+        } else {
+          badge.classList.add('hidden');
+        }
+      }
+
+      const activeVisible = visibleBySpan.get(activeSpanView) || 0;
+      const activeTotal = totalBySpan.get(activeSpanView) || 0;
+      const otherMatches = totalVisibleAll - activeVisible;
+      let countLabel = `${activeVisible} / ${activeTotal}`;
+      if (hasActiveFilter && otherMatches > 0) {
+        countLabel += ` (+${otherMatches} in other spans)`;
+      }
+      matchCountEl.textContent = countLabel;
 
       for (const chip of toolChips) {
         chip.classList.toggle('active', chip.dataset.filterTool === activeTool && activeTool !== '');
       }
       if (toolSelect.value !== activeTool) toolSelect.value = activeTool;
+    }
+
+    function showSpanView(viewId, focusStepIndex = null) {
+      const targetPanel = spanPanelById.get(viewId);
+      if (!targetPanel) return;
+
+      activeSpanView = viewId;
+      for (const panel of spanViews) {
+        panel.classList.toggle('is-active', panel === targetPanel);
+      }
+      for (const btn of outlineSpanButtons) {
+        btn.classList.toggle('is-active-span', btn.dataset.outlineSpan === viewId);
+      }
+      applyFilters();
+
+      if (focusStepIndex) {
+        const stepEl = document.getElementById(`step-${focusStepIndex}`);
+        if (stepEl) {
+          stepEl.classList.remove('collapsed');
+          const collapseBtn = stepEl.querySelector('.step-collapse-btn');
+          if (collapseBtn) collapseBtn.textContent = 'Collapse';
+          stepEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+      }
+      const navTarget = targetPanel.querySelector('.span-nav-bar') || toolbar || targetPanel;
+      navTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     toggleSidebarBtn.addEventListener('click', () => {
@@ -1627,28 +1879,66 @@
     });
 
     expandAllBtn.addEventListener('click', () => {
-      for (const card of stepCards) {
+      const activePanel = spanPanelById.get(activeSpanView);
+      if (!activePanel) return;
+      for (const card of activePanel.querySelectorAll('.step-card')) {
         card.classList.remove('collapsed');
         const btn = card.querySelector('.step-collapse-btn');
         if (btn) btn.textContent = 'Collapse';
       }
-      for (const sub of subagentCards) {
-        sub.open = true;
-      }
     });
 
     collapseAllBtn.addEventListener('click', () => {
-      for (const card of stepCards) {
+      const activePanel = spanPanelById.get(activeSpanView);
+      if (!activePanel) return;
+      for (const card of activePanel.querySelectorAll('.step-card')) {
         card.classList.add('collapsed');
         const btn = card.querySelector('.step-collapse-btn');
         if (btn) btn.textContent = 'Expand';
       }
-      for (const sub of subagentCards) {
-        sub.open = false;
-      }
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || activeSpanView === 'root') return;
+      const tag = document.activeElement ? document.activeElement.tagName : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const activePanel = spanPanelById.get(activeSpanView);
+      if (!activePanel) return;
+      const parentView = activePanel.dataset.parentView || 'root';
+      const parentStep = activePanel.dataset.parentStep || null;
+      showSpanView(parentView, parentStep);
     });
 
     document.addEventListener('click', (event) => {
+      const openSpanTrigger = event.target.closest('[data-open-span]');
+      if (openSpanTrigger) {
+        const targetSpan = openSpanTrigger.dataset.openSpan;
+        const focusStep = openSpanTrigger.dataset.focusStep || null;
+        if (targetSpan) showSpanView(targetSpan, focusStep);
+        return;
+      }
+
+      const backTrigger = event.target.closest('[data-back-to]');
+      if (backTrigger) {
+        const targetSpan = backTrigger.dataset.backTo || 'root';
+        const backStep = backTrigger.dataset.backStep || null;
+        showSpanView(targetSpan, backStep);
+        return;
+      }
+
+      const stepAnchor = event.target.closest('.outline-item, a.pill[href^="#step-"]');
+      if (stepAnchor) {
+        const href = stepAnchor.getAttribute('href') || '';
+        const stepId = stepAnchor.dataset.stepTarget || (href.startsWith('#step-') ? href.slice(6) : '');
+        if (stepId) {
+          event.preventDefault();
+          const stepEl = document.getElementById(`step-${stepId}`);
+          const targetSpan = (stepEl && stepEl.dataset.spanView) || stepAnchor.dataset.spanView || activeSpanView;
+          showSpanView(targetSpan, stepId);
+        }
+        return;
+      }
+
       const collapseBtn = event.target.closest('.step-collapse-btn');
       if (collapseBtn) {
         const card = collapseBtn.closest('.step-card');
@@ -1690,7 +1980,7 @@
 
       const expandHeightBtn = event.target.closest('.expand-height-btn');
       if (expandHeightBtn) {
-        const box = expandHeightBtn.closest('.block-box');
+        const box = expandHeightBtn.closest('.output-block, .block-box');
         if (!box) return;
         const tallEls = box.querySelectorAll('.scrollable-tall');
         const expanded = expandHeightBtn.dataset.expanded === '1';
@@ -1704,7 +1994,7 @@
 
       const copyBtn = event.target.closest('.copy-btn');
       if (copyBtn) {
-        const scope = copyBtn.closest('.block-box, .tool-call-card, .drawer-body');
+        const scope = copyBtn.closest('.toggle-group, .output-block, .block-box, .tool-call-card, .drawer-body');
         if (!scope) return;
         const source = scope.querySelector('[data-copy-source]') || scope.querySelector('pre');
         if (!source) return;
@@ -1718,6 +2008,8 @@
         }
       }
     });
+
+    applyFilters();
   })();
 </script>
 </body>
