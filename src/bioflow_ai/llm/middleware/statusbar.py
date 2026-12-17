@@ -18,7 +18,7 @@ class StatusBarMiddleware(AgentMiddleware[AgentState[Any], Any]):
     A complete status bar looks like this, wrapped here for readability:
 
         [image: docker.io/library/python:3.13; todo: <todo index=1>Review inputs</todo>;
-        base_path: "/workspace"; default: /work; draft: <workflow id="wf1" scope="sample_level">QC</workflow>;
+        base_path: "/workspace"; default: /work; active: <workflow id="wf1" scope="sample_level">QC</workflow>;
         running_shells: ab12cd34: "aria2c -x 8 https://example.org/db.tar..."; lang: en]
 
     The first unfinished item uses ``todo`` when in progress or ``next_todo`` when pending.
@@ -67,7 +67,7 @@ class StatusBarMiddleware(AgentMiddleware[AgentState[Any], Any]):
                 else getattr(active_draft, 'execution_scope', 'sample_level')
             )
             status.append(
-                f'draft: <workflow id="{active_workflow_id}" scope="{workflow_scope}">{workflow_name}</workflow>'
+                f'active: <workflow id="{active_workflow_id}" scope="{workflow_scope}">{workflow_name}</workflow>'
             )
 
         if isinstance(shell_sessions := state.get('shell_sessions'), dict) and shell_sessions:

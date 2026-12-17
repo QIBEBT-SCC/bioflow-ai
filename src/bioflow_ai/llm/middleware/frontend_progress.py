@@ -135,7 +135,6 @@ WORKFLOW_OPERATIONS = {
     'view_workflow': 'inspect',
     'view_node': 'inspect',
     'read_node_memory': 'inspect',
-    'list_workflow_drafts': 'list',
     'add': 'add',
     'add_processor': 'add',
     'add_exist_code': 'add',
@@ -143,15 +142,14 @@ WORKFLOW_OPERATIONS = {
     'add_note': 'add',
     'create': 'create',
     'create_db': 'create',
-    'create_workflow_draft': 'create',
+    'copy': 'create',
     'update_args': 'update',
-    'update_workflow_metadata': 'update',
-    'switch_workflow_draft': 'switch',
-    'open_workflow': 'switch',
-    'delete_workflow_draft': 'delete',
+    'update': 'update',
+    'open': 'switch',
+    'discard': 'update',
     'delete_node': 'delete',
     'fix_edge': 'fix',
-    'save_all_workflows': 'save',
+    'save': 'save',
     'add_subgraph_inputs': 'add',
     'remove_subgraph_inputs': 'delete',
     'set_subgraph_outputs': 'update',
@@ -165,7 +163,7 @@ SUBJECT_FIELDS = (
     'processor_name',
     'code_uid',
     'node_id',
-    'draft_id',
+    'copy_name',
     'workflow_uid',
     'selected_id',
     'uid',
@@ -231,14 +229,28 @@ def _agent_tool_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | 
         'write_node_memory',
     }:
         return {}
-    if name in {'workflow_reader', 'fix_subgraph'}:
-        details = {'action': _text_arg(args, 'action'), 'subject': _text_arg(args, 'node_id')}
-        return {key: value for key, value in details.items() if value is not None}
-    if name == 'project_workflow_reader':
+    if name in {'run_manager', 'workflow_manager', 'subgraph_node_manager'}:
         action = _text_arg(args, 'action')
-        subject = _text_arg(args, 'node_id') if action == 'node' else _text_arg(args, 'workflow_uid')
-        details = {'action': action, 'subject': subject}
-        return {key: value for key, value in details.items() if value is not None}
+        params = args.get('params')
+        if not action or action == 'help' or not isinstance(params, Mapping):
+            return None
+        # Frontend activities describe the operation independently of the manager that owns it.
+        if name == 'run_manager':
+            if action == 'shell':
+                return {'tool': 'run_command', **(_agent_tool_details('shell', params) or {})}
+            activity = 'workflow_reader'
+        elif name == 'workflow_manager':
+            reads = {'list': 'list', 'view_workflow': 'overview', 'view_node': 'node'}
+            if action not in reads or (action != 'list' and not params.get('workflow_uid')):
+                return None
+            activity = 'project_workflow_reader'
+            action = reads[action]
+        elif action in {'load', 'save', 'cancel', 'view_interface', 'set_output'}:
+            activity = 'fix_subgraph'
+        else:
+            return None
+        subject = _text_arg(params, 'node_id') or _text_arg(params, 'workflow_uid')
+        return {'tool': activity, 'action': action, **({'subject': subject} if subject else {})}
     if name == 'shell':
         details = {'subject': _text_arg(args, 'source'), 'command': _text_arg(args, 'command')}
         return {key: value for key, value in details.items() if value is not None}
@@ -576,7 +588,7 @@ class WorkflowEditorProgressMiddleware(ToolProgressMiddleware):
 
     @staticmethod
     def translate(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:  # noqa: D102
-        return workflow_editor_progress(request, status) or agent_tool_progress(request, status)
+        return agent_tool_progress(request, status) or workflow_editor_progress(request, status)
 
 
 def _root_tool_generator_trace_scope(args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Any:

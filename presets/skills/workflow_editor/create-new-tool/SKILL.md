@@ -54,4 +54,4 @@ Search for or create each missing Tool invocation separately; use a Bash node fo
 - If a new catalog match is returned during the search recheck, inspect it before requesting creation again.
 - If the response includes `<handoff_context>`, no tool was created. Use the reported findings to revise the request, split a compound operation or evaluate compatible alternatives. Preserve explicit user choices. Do not resubmit the same failed request without addressing its cause.
 - If creation requires an unavailable external database or model that cannot be simulated, use the resource manager's `search_db` and, if needed, `create_db` with the built-in confirmation flow. Retry only once the required resource is available.
-- If the choice affects the user's intended method or results, explain the constraint and use `ask_human`. A request to stop does not authorize submitting unfinished drafts. Follow the editor's finalization rules.
+- If the choice affects the user's intended method or results, explain the constraint and use `ask_human`. A request to stop does not authorize submitting unfinished workflows. Follow the editor's finalization rules.

@@ -8,11 +8,12 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command, Overwrite
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import ProjectContext
+from bioflow_ai.llm.tools.managers.actions import parse_action
 from bioflow_ai.llm.workflow_editor.drafts import snapshot_active_workflow
 from bioflow_ai.llm.workflow_editor.graphs import workflow_document
 from bioflow_ai.llm.workflow_editor.serialization import to_execution_scope
@@ -27,7 +28,7 @@ from bioflow_ai.services.workflow import catalog as workflow_catalog
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation.adapters import build_graph, subgraph_graph
 from bioflow_ai.services.workflow.validation.resolution import extract_draft_marks, resolve_workflow
-from bioflow_ai.utils.formatters import format_interface_ports, format_validation_error, manager_help_command
+from bioflow_ai.utils.formatters import format_interface_ports
 
 if TYPE_CHECKING:
     from bioflow_ai.llm.states import BuildNode
@@ -78,15 +79,9 @@ async def subgraph_interface_manager(
         action: One of add_subgraph_inputs, remove_subgraph_inputs, set_subgraph_outputs, save_subgraph, or help.
         params: Parameters for the selected action.
     """
-    if action == 'help':
-        return manager_help_command(params, SCHEMAS, 'Inspect one subgraph interface action.', runtime.tool_call_id)
-    schema = SCHEMAS.get(action)
-    if action not in SCHEMAS:
-        return _message(runtime, f'Unknown subgraph interface action {action!r}')
-    try:
-        values = schema.model_validate(params) if schema is not None else None
-    except ValidationError as error:
-        return _message(runtime, format_validation_error(action, error, schema))
+    values = parse_action(action, params, SCHEMAS, runtime.tool_call_id)
+    if isinstance(values, Command):
+        return values
     if isinstance(values, AddInputs):
         return _add_inputs(values, runtime)
     if isinstance(values, RemoveInputs):

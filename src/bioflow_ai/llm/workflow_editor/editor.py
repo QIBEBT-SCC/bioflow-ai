@@ -29,16 +29,8 @@ from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.utils.system import utc_now
 
 
-class OpenWorkflow(BaseModel):
-    """Load a project workflow. Use copy_name only to create a separate copy."""
-
-    model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
-    workflow_uid: uuid.UUID
-    copy_name: str | None = Field(default=None, min_length=1)
-
-
 class FinishEdit(BaseModel):
-    """Save changed drafts together or explicitly discard drafts when no edit is needed."""
+    """Save all edited workflows together or discard pending changes with no_change."""
 
     model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
     mode: Literal['save', 'no_change'] = 'save'
@@ -69,24 +61,31 @@ def _project_flow(session: Session, context: WorkflowEditorContext, uid: uuid.UU
     return workflow
 
 
-def open_workflow(params: OpenWorkflow, runtime: ToolRuntime[WorkflowEditorContext]) -> Command:
+def open_workflow(
+    workflow_uid: str, runtime: ToolRuntime[WorkflowEditorContext], *, copy_name: str | None = None
+) -> Command:
     """Open an existing workflow once, or explicitly make an independent draft."""
     state = runtime.state
     drafts = snapshot_active_workflow(state)
     originals = dict(state.get('editor_originals', {}))
-    uid = str(params.workflow_uid)
-    draft_id = next_draft_id(drafts) if params.copy_name else uid
-    if params.copy_name and any(
-        draft.name.strip().casefold() == params.copy_name.strip().casefold() for draft in drafts.values()
-    ):
-        msg = 'A draft with that name already exists. Switch to it or choose a unique copy_name.'
+    # An existing panel can have a temporary ID. Only saved sources need a database UID.
+    uid = workflow_uid
+    if copy_name or uid not in drafts:
+        try:
+            uid = str(uuid.UUID(workflow_uid))
+        except ValueError as error:
+            msg = 'Unknown workflow ID. Use list to find saved and open workflows.'
+            raise ValueError(msg) from error
+    draft_id = next_draft_id(drafts) if copy_name else uid
+    if copy_name and any(draft.name.strip().casefold() == copy_name.strip().casefold() for draft in drafts.values()):
+        msg = 'A workflow with that name is already open. Switch to it or choose a unique copy_name.'
         raise ValueError(msg)
     if draft_id not in drafts:
         with Session(engine) as session:
-            workflow = _project_flow(session, runtime.context, params.workflow_uid, lock=False)
+            workflow = _project_flow(session, runtime.context, uuid.UUID(uid), lock=False)
             loaded = load_workflow_draft(
                 workflow.workflow,
-                name=params.copy_name or workflow.name,
+                name=copy_name or workflow.name,
                 description=workflow.description,
                 execution_scope=workflow.execution_scope,
                 session=session,
@@ -98,7 +97,7 @@ def open_workflow(params: OpenWorkflow, runtime: ToolRuntime[WorkflowEditorConte
                 'panel': _digest(draft.model_dump(mode='json', include={'nodes', 'edges', 'interface'})),
                 'mapping': loaded.node_id_mapping,
             }
-            if params.copy_name:
+            if copy_name:
                 originals[draft_id]['snapshot'] = workflow.workflow.model_dump(mode='json')
             else:
                 originals[draft_id]['version'] = _version(workflow)
@@ -144,7 +143,7 @@ async def _persist(
                 continue
             workflow = _project_flow(session, context, uuid.UUID(key), lock=True)
             if _version(workflow) != baseline['version']:
-                msg = f'Workflow {key} changed after opening. Discard the stale draft and load it again.'
+                msg = f'Workflow {key} changed after opening. Use discard, then open to reload it.'
                 raise ValueError(msg)
             workflow.name = draft.name
             workflow.description = draft.description
@@ -156,7 +155,7 @@ async def _persist(
         else:
             name = ' '.join(draft.name.split()).casefold()
             if not name or name in names:
-                msg = 'New drafts require unique non-empty names.'
+                msg = 'New workflows require unique non-empty names.'
                 raise ValueError(msg)
             names.add(name)
             snapshot = WorkflowDefinition.model_validate(baseline['snapshot']) if baseline else None
@@ -197,7 +196,7 @@ async def finish_edit(params: FinishEdit, runtime: ToolRuntime[WorkflowEditorCon
         'exist_edges': Overwrite([]),
         'next_node_index': 1,
     }
-    text = 'Discarded drafts. No workflows saved.'
+    text = 'Discarded pending changes. No workflows saved.'
     if params.mode == 'save':
         drafts = snapshot_active_workflow(state)
         with Session(engine, expire_on_commit=False) as session, session.begin():

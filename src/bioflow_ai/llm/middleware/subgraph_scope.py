@@ -11,15 +11,6 @@ from langgraph.types import Command
 
 from bioflow_ai.llm.workflow_editor.subgraphs import INPUT_NODE_ID
 
-FORBIDDEN_WORKFLOW_ACTIONS = {
-    'open_workflow',
-    'create_workflow_draft',
-    'switch_workflow_draft',
-    'delete_workflow_draft',
-    'update_workflow_metadata',
-    'save_all_workflows',
-}
-
 
 class SubgraphBuilderScopeMiddleware(AgentMiddleware[AgentState[Any], Any]):
     """Prevent a child from changing parent drafts or recursively creating children."""
@@ -33,9 +24,12 @@ class SubgraphBuilderScopeMiddleware(AgentMiddleware[AgentState[Any], Any]):
         params = args.get('params')
         params = params if isinstance(params, dict) else {}
         forbidden = (
-            (tool_name == 'workflow_manager' and action in FORBIDDEN_WORKFLOW_ACTIONS)
+            (
+                tool_name == 'workflow_manager'
+                and action not in {'help', 'view_workflow', 'view_node', 'fix_edge', 'delete_node'}
+            )
             or (tool_name == 'workflow_manager' and action == 'delete_node' and params.get('node_id') == INPUT_NODE_ID)
-            or (tool_name == 'subgraph_node_manager' and action == 'create')
+            or (tool_name == 'subgraph_node_manager' and action not in {'help', 'search', 'view', 'add'})
         )
         if forbidden:
             return ToolMessage(

@@ -8,12 +8,10 @@ from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
 
 import orjson
 from loguru import logger
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    from langgraph.types import Command
 
     from bioflow_ai.llm.states import BuildNode, WorkflowDraft
     from bioflow_ai.models.project import ProjectFileMapping
@@ -86,7 +84,7 @@ def _format_default(field_info: Any) -> str:
 def schema_to_description(schema_cls: type[BaseModel], indent: int = 0, _visited: set | None = None) -> str:
     """将 Pydantic 模型(含嵌套子模型, 类型和默认值)转换为简洁的参数说明文档.
 
-    由本模块内的 ``format_validation_error`` 与 ``manager_help_command`` 调用, 用于为
+    由 ``format_validation_error`` 与 ``parse_action`` 调用, 用于为
     ``workflow_editor``, ``subgraph_builder`` 中的全部 manager 工具渲染参数说明.
     """
     if _visited is None:
@@ -123,7 +121,7 @@ def schema_to_description(schema_cls: type[BaseModel], indent: int = 0, _visited
 def format_validation_error(action: str, e: ValidationError, schema_cls: type[BaseModel]) -> str:
     """将 Pydantic ``ValidationError`` 连同 ``schema_to_description`` 正确用法格式化为 Markdown.
 
-    使用位置: ``manager_help_command`` 以及 ``workflow_editor``, ``subgraph_builder``
+    使用位置: ``parse_action`` 以及 ``workflow_editor``, ``subgraph_builder``
     所用的全部 manager 工具(``tool_node_manager``, ``resource_node_manager``,
     ``utility_node_manager``, ``workflow_manager``, ``subgraph_node_manager``,
     ``subgraph_interface_manager``).
@@ -175,64 +173,6 @@ def format_code_inputs(inputs: list[dict[str, Any]]) -> str:
             + '\n'.join(format_item(item) for item in value_inputs)
         )
     return '\n\n'.join(sections)
-
-
-class HelpSchema(BaseModel):
-    """各工作流 manager 工具执行 ``action="help"`` 时的入参 Schema(由 ``manager_help_command`` 使用)."""
-
-    action: str = Field(description='The action name to get detailed schema for')
-
-
-def manager_help_command(
-    params: dict[str, Any],
-    valid_operates: dict[str, type[BaseModel] | None],
-    help_msg: str,
-    tool_call_id: str | None,
-) -> Command:
-    """统一处理 manager 工具的 ``action="help"`` 请求, 根据 ``valid_operates`` 自动生成参数文档.
-
-    使用位置: ``workflow_editor``, ``subgraph_builder`` 的全部 manager 工具
-    (``tool_node_manager``, ``resource_node_manager``, ``utility_node_manager``,
-    ``workflow_manager``, ``subgraph_node_manager``, ``subgraph_interface_manager``).
-    """
-    from langchain_core.messages import ToolMessage
-    from langgraph.types import Command
-
-    if params:
-        try:
-            validate_param = HelpSchema.model_validate(params)
-        except ValidationError as e:
-            return Command(
-                update={
-                    'messages': [
-                        ToolMessage(
-                            content=format_validation_error('help', e, HelpSchema),
-                            tool_call_id=tool_call_id,
-                        )
-                    ]
-                }
-            )
-
-        action_name = validate_param.action
-        if action_name not in valid_operates:
-            return Command(
-                update={
-                    'messages': [
-                        ToolMessage(
-                            content=f'Unknown action: "{action_name}". Available: {list(valid_operates.keys())}',
-                            tool_call_id=tool_call_id,
-                        )
-                    ]
-                }
-            )
-
-        schema_cls = valid_operates[action_name]
-        content = (
-            f'Action "{action_name}" takes no parameters.' if schema_cls is None else schema_to_description(schema_cls)
-        )
-        return Command(update={'messages': [ToolMessage(content=content, tool_call_id=tool_call_id)]})
-
-    return Command(update={'messages': [ToolMessage(content=help_msg, tool_call_id=tool_call_id)]})
 
 
 def handle_formatter(handles: Sequence[Handle], *, indent: int = 2) -> list[str]:

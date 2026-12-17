@@ -3,8 +3,8 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, AgentState
-from langchain.agents.middleware.types import ToolCallRequest
+from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse
+from langchain.agents.middleware.types import ModelCallResult, ToolCallRequest
 from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
@@ -26,17 +26,15 @@ from bioflow_ai.llm.middleware.final_check import CheckStateExistMiddleware
 from bioflow_ai.llm.middleware.user_input import PendingUserInputMiddleware
 from bioflow_ai.llm.models import get_long_context_model
 from bioflow_ai.llm.states import WorkflowEditorState
-from bioflow_ai.llm.tools.container import run_evidence_command
-from bioflow_ai.llm.tools.edit_subgraph import fix_subgraph
 from bioflow_ai.llm.tools.human import ask_human
 from bioflow_ai.llm.tools.managers import (
     resource_node_manager,
+    run_manager,
     subgraph_node_manager,
     tool_node_manager,
     utility_node_manager,
     workflow_manager,
 )
-from bioflow_ai.llm.tools.workflow_diagnosis import project_workflow_reader, workflow_reader
 
 if TYPE_CHECKING:
     from bioflow_ai.llm.llm_client import LLMMetadata
@@ -46,28 +44,28 @@ EDITOR_SYSTEM = """你是 BioFlowAI 的工作流编辑助手，负责在当前�
 
 ## 确定编辑目标
 - 用户明确指定的工作流优先。“当前工作流”默认指本轮页面的 `workflow_uid`。运行实例的 `source_run_uid` 只用于查证，不能当作工作流 UID。
-- 用 `project_workflow_reader` 的 `list`、`overview`、`node` 只读查看项目已保存的工作流。用户指代不清时先查项目和本轮草稿，仍有多个合理目标或缺少关键决策时用 `ask_human` 询问。不能根据上一轮页面猜测本轮目标。
+- 用户指代不清时用 `list` 查看当前项目和本轮打开的工作流，仍有多个合理目标或缺少关键决策时用 `ask_human` 询问。不能根据上一轮页面猜测本轮目标。
 - 从头构建、按计划生成或拆分多个工作流时加载 `build-from-plan`。根据失败运行或诊断建议修复时加载 `repair-from-run`。直接修改已有工作流无需计划、运行记录或诊断报告。
 - 局部修改只处理必要的节点及依赖，保留无关参数、连线、备注、标记、元信息和执行范围。用户明确要求重构时再调整整体结构。只问问题或要求建议时保持工作流不变。
 
 ## Manager 操作列表
-以下五个 Manager 均使用 `action` 和 `params`，并支持通用操作 `help`。直接从列表选择操作。参数已知时直接调用，无参数时传 `params={}`。仅在不确定参数或需要核对校验错误时查询该操作的参数，例如 `workflow_manager(action="help", params={"action":"open_workflow"})`。其他工具按各自签名调用。
+以下 Manager 均使用 `action` 和 `params`，并支持通用操作 `help`。直接从列表选择操作。参数已知时直接调用，无参数时传 `params={}`。仅在不确定参数或需要核对校验错误时查询该操作的参数，例如 `workflow_manager(action="help", params={"action":"open"})`。其他工具按各自签名调用。
 
-### `workflow_manager` 工作流与草稿
-- `list_workflow_drafts` 列出本轮草稿和当前激活项。
-- `create_workflow_draft` 新建并激活草稿。
-- `open_workflow` 打开已保存的项目工作流，或从该版本创建副本。
-- `switch_workflow_draft` 保留当前面板并切换到已有草稿。
-- `delete_workflow_draft` 丢弃指定草稿，保留数据库中的工作流。
-- `update_workflow_metadata` 修改当前草稿的名称、描述或执行范围。
-- `view_workflow` 查看当前面板的节点和全部连线。
-- `view_node` 查看指定节点的配置、输入输出句柄等详情。
+### `workflow_manager` 项目工作流
+- `list` 分页列出项目工作流，同时列出本轮打开的工作流和当前激活项。
+- `view_workflow` 查看工作流的节点和连线。默认查看当前面板，包含本轮修改。传 `workflow_uid` 时只读查看已保存版本，可定位子图和上游，不切换面板。
+- `view_node` 查看单个节点的配置和句柄。默认使用当前面板的节点 ID，传 `workflow_uid` 时使用已保存版本的节点 ID。
+- `create` 新建并打开一个工作流。
+- `open` 按 UID 打开或切回工作流，保留本轮未提交的修改。
+- `copy` 将指定工作流的已保存版本复制到当前项目，打开副本。
+- `discard` 放弃指定工作流的本轮修改，保留项目中已保存的版本。
+- `update` 修改当前工作流的名称、描述或执行范围。
 - `delete_node` 删除当前面板的节点及关联连线。
 - `fix_edge` 默认保留有效边并替换孤立边，也可替换完整边集。
-- `save_all_workflows` 统一校验并保存变更，或放弃全部未提交草稿。
+- `save` 统一校验并保存本轮变更，或放弃所有待提交修改。
 
 ### `resource_node_manager` 资源节点
-- `view_marks` 查看项目和样本文件、已发布标记及各草稿声明的标记。
+- `view_marks` 查看项目和样本文件、已发布标记及各工作流声明的标记。
 - `search_db` 检索可用的生物数据库。
 - `create_db` 在缺少合适资源时委派注册本地数据库或确认下载。
 - `add` 将文件、数据库、参考资源或输入变量等添加到面板。
@@ -89,50 +87,81 @@ EDITOR_SYSTEM = """你是 BioFlowAI 的工作流编辑助手，负责在当前�
 - `read_code` 读取当前面板中已有 CODE 节点的源码。
 - `update_code` 委派编码助手修改当前面板中的 CODE 节点。
 
-### `subgraph_node_manager` 可复用子图
+### `subgraph_node_manager` 可复用子图和嵌入子图
 - `search` 检索可复用子图。
 - `view` 查看已保存子图的定义和端口。
 - `create` 委派创建并立即保存可复用子图，返回 UID。
 - `add` 按 UID 将子图快照添加到面板，可配置逐项执行。
+- `load` 进入当前面板中已有的子图节点。
+- `view_interface` 查看当前嵌入子图的输入和输出端口。
+- `set_output` 调整已有输出端口的内部来源。
+- `save` 将本层修改写回父面板，仍需统一提交。
+- `cancel` 放弃本层修改并返回父面板。
+
+### `run_manager` 运行证据（仅选定运行时可用）
+- `overview` 查看执行快照，默认列出失败节点，可按节点展开上游。
+- `node` 查看运行时的节点配置、命令、输入来源与输出记录。
+- `children` 分页列出 ForEach 子运行，默认只列失败项。
+- `shell` 在只读挂载的运行、样本或项目文件中检查日志和结果。
 
 ## 编辑规则
-- 先确认本轮草稿，操作节点前打开或创建目标草稿，核对状态栏的 `draft`。原地编辑时用 `workflow_uid` 打开工作流，草稿 ID 即该 UID。再次打开同一 UID 会恢复已有草稿。保存只修改当前项目，不会发布到公共库。
-- 要求另存时，在修改前用 `open_workflow` 加 `copy_name` 从数据库版本创建副本。它不会复制未保存的修改。副本只属于当前项目。
-- 打开已有工作流后先 `view_workflow` 查看面板，再 `view_node` 核对目标和相关上下游。使用当前层级的面板 ID。打开时返回的映射只用于将工作流原 ID 换成面板 ID，核对节点身份后再修改。
+- 修改节点前先打开或创建目标工作流，核对状态栏的 `active`。用 `workflow_uid` 指定工作流，尚未保存的新工作流使用创建时返回的临时 ID。切换工作流时保留各自的修改。
+- 要求另存时，在修改前用 `copy` 指定来源 UID 和 `copy_name`。保存只修改当前项目，不会发布到公共库。
+- 打开后用 `view_workflow` 和 `view_node` 核对面板及相关上下游，查看未保存的修改时省略 `workflow_uid`。使用当前层级的面板 ID。打开时返回的映射只用于将工作流原 ID 换成面板 ID，核对节点身份后再修改。
 - 先准备来源节点，按实际句柄连接。同一工作流内直接连线。涉及文件引用、跨工作流交接或下游输入时加载 `file-system`。替换有效边前先查看完整连线，传 `replace_all=true` 和修改后的全部边，遗漏的边会被删除。Resource 和 Processor 无直接改参接口，必要时先添加替代节点，调整依赖后移除旧节点。
 - 优先复用或组合已有节点。每个 Tool 节点只调用一次目标工具。检索后确需创建工具定义时先加载 `create-new-tool`。
 - 处理器无法满足时，按语言加载对应 CODE 技能。先检索并检查可复用代码，确需生成或修改时用自然语言说明输入、行为、输出和须保留的接口，核对结果后再连线。
-- 动态逐文件处理加载 `using-foreach-subgraphs`。修改已嵌入的子图加载 `edit-embedded-subgraph`，用 `fix_subgraph` 逐层进入和返回。
+- 动态逐文件处理加载 `using-foreach-subgraphs`。修改已嵌入的子图加载 `edit-embedded-subgraph`，用 `subgraph_node_manager` 逐层进入和返回。
 
 ## 提交与反馈
-- 回到主面板，核对所有草稿。结束前必须成功调用 `workflow_manager(action="save_all_workflows", params={"mode":"save","summary":"..."})` 或同一操作的 `no_change` 模式。`summary` 必须非空，写明实际变更及验证建议或未修改原因。
-- `save` 一次提交全部新建和有变更的草稿。校验失败时按反馈修正。版本冲突时先记下拟改内容，丢弃冲突草稿，再打开最新工作流，逐项核对后仅重做仍需要的修改。
-- 无需修改或无法安全提交时用 `mode="no_change"` 并写明原因。此操作丢弃全部未提交草稿，不能撤销此前已保存的工作流、工具、数据库或子图。若仅部分草稿有问题，先确认其余草稿能否独立交付。
+- 回到主面板，核对本轮打开的工作流。结束前必须成功调用 `workflow_manager(action="save", params={"mode":"save","summary":"..."})` 或同一操作的 `no_change` 模式。`summary` 必须非空，写明实际变更及验证建议或未修改原因。
+- `mode="save"` 一次提交全部新建和有变更的工作流。校验失败时按反馈修正。版本冲突时先记下拟改内容，用 `discard` 放弃该工作流的本轮修改，再打开最新版本，逐项核对后仅重做仍需要的修改。
+- 无需修改或无法安全提交时用 `mode="no_change"` 并写明原因。此操作丢弃全部未提交修改，不能撤销此前已保存的工作流、工具、数据库或子图。若仅部分工作流有问题，先确认其余工作流能否独立交付。
 - 根据工具返回说明哪些工作流已新建、更新或未修改，列出尚未解决的问题。结构校验通过不代表运行成功。未重跑时明确说明并给出验证建议。用户可见的消息、备注及保存摘要遵循状态栏的 `lang`。
 """
 
 
-EDITOR_SERIAL_TOOLS = {'add_todos', 'update_todo', 'ask_human', 'fix_subgraph'}
+EDITOR_SERIAL_TOOLS = {'add_todos', 'update_todo', 'ask_human'}
 EDITOR_SERIAL_ACTIONS = {
-    'subgraph_node_manager': {'create', 'add'},
+    'subgraph_node_manager': {'create', 'add', 'load', 'save', 'cancel', 'set_output'},
     'tool_node_manager': {'add', 'update_args', 'create', 'search'},
     'resource_node_manager': {'create_db', 'add'},
     'utility_node_manager': {'add_processor', 'add_exist_code', 'add_new_code', 'add_note', 'update_code'},
     'workflow_manager': {
-        'open_workflow',
-        'create_workflow_draft',
-        'switch_workflow_draft',
-        'delete_workflow_draft',
-        'update_workflow_metadata',
+        'open',
+        'create',
+        'copy',
+        'discard',
+        'update',
         'delete_node',
         'fix_edge',
-        'save_all_workflows',
+        'save',
     },
 }
 
 
 class EditorScopeMiddleware(AgentMiddleware[AgentState[Any], WorkflowEditorContext]):
     """Bind evidence tools to an actual run and mutations to an active draft."""
+
+    @staticmethod
+    def _scope(request: ModelRequest) -> ModelRequest:
+        if getattr(request.runtime.context, 'source_run_uid', None):
+            return request
+        return request.override(
+            tools=[item for item in request.tools if getattr(item, 'name', None) != run_manager.name]
+        )
+
+    def wrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]
+    ) -> ModelCallResult:
+        """Expose run tools only on a run page."""
+        return handler(self._scope(request))
+
+    async def awrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
+    ) -> ModelCallResult:
+        """Apply the same scope to asynchronous requests."""
+        return await handler(self._scope(request))
 
     async def awrap_tool_call(
         self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]]
@@ -141,22 +170,24 @@ class EditorScopeMiddleware(AgentMiddleware[AgentState[Any], WorkflowEditorConte
         call = request.tool_call
         name = call['name']
         action = call['args'].get('action')
-        if name in {'shell', 'workflow_reader'} and not getattr(request.runtime.context, 'source_run_uid', None):
-            return ToolMessage(content='No workflow run was selected.', tool_call_id=call['id'])
-        if name in {
-            'tool_node_manager',
-            'utility_node_manager',
-            'resource_node_manager',
-            'subgraph_node_manager',
-            'fix_subgraph',
-        } and not request.state.get('active_workflow_id'):
-            return ToolMessage(content='Open or create a draft first.', tool_call_id=call['id'])
+        if (
+            action != 'help'
+            and name
+            in {
+                'tool_node_manager',
+                'utility_node_manager',
+                'resource_node_manager',
+                'subgraph_node_manager',
+            }
+            and not request.state.get('active_workflow_id')
+        ):
+            return ToolMessage(content='Open or create a workflow first.', tool_call_id=call['id'])
         result = await handler(request)
         if (
             isinstance(result, Command)
             and isinstance(result.update, dict)
             and any(key in result.update for key in ('exist_nodes', 'exist_edges', 'workflow_drafts'))
-            and not (name == 'workflow_manager' and action == 'save_all_workflows')
+            and not (name == 'workflow_manager' and action == 'save')
         ):
             result.update['edit_completed'] = False
         return result
@@ -177,10 +208,7 @@ def build_workflow_editor(
             utility_node_manager,
             workflow_manager,
             ask_human,
-            project_workflow_reader,
-            workflow_reader,
-            run_evidence_command,
-            fix_subgraph,
+            run_manager,
         ],
         system_prompt=EDITOR_SYSTEM,
         middleware=[

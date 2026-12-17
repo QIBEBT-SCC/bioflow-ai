@@ -1,10 +1,9 @@
 """Edit an embedded subgraph with the existing workflow editor managers."""
 
-from typing import Any, Literal
+from typing import Any
 
 import orjson
 from langchain_core.messages import ToolMessage
-from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command, Overwrite
 from sqlalchemy.orm import Session
@@ -54,7 +53,7 @@ def _load(runtime: ToolRuntime[WorkflowEditorContext, WorkflowEditorState], node
     active_id = runtime.state.get('active_workflow_id') or ''
     draft = get_workflow_drafts(runtime.state).get(active_id)
     if draft is None:
-        return _reply(runtime, 'Open a workflow draft first.')
+        return _reply(runtime, 'Open a workflow first.')
     original_id = runtime.state.get('editor_originals', {}).get(active_id, {}).get('mapping', {})
     reverse = {value: key for key, value in original_id.items()}
     path = [*parent_path, reverse.get(node_id, node_id) if not stack else node_id]
@@ -153,24 +152,16 @@ def _save(runtime: ToolRuntime[WorkflowEditorContext, WorkflowEditorState]) -> C
     )
 
 
-@tool('fix_subgraph', parse_docstring=True)
-def fix_subgraph(
-    action: Literal['load', 'save', 'cancel', 'view_interface', 'set_output'],
+def edit_embedded(
     runtime: ToolRuntime[WorkflowEditorContext, WorkflowEditorState],
+    action: str,
+    *,
     node_id: str | None = None,
     port_id: str | None = None,
     source_node: str | None = None,
     source_handle: str | None = None,
 ) -> Command:
-    """Load, edit the interface of, save, or cancel an embedded subgraph.
-
-    Args:
-        action: Operation to perform on the current subgraph panel.
-        node_id: Subgraph node to load from the current panel.
-        port_id: Existing output port ID to repoint.
-        source_node: Internal node supplying the output port.
-        source_handle: Output handle on that internal node.
-    """
+    """Edit one level of the embedded graph, never the source catalog entry."""
     if action == 'load':
         return _load(runtime, node_id or '')
     stack = list(runtime.state.get('subgraph_stack', []))
@@ -195,4 +186,6 @@ def fix_subgraph(
             return _reply(runtime, result.message)
         stack[-1] = {**frame, 'outputs': outputs}
         return _reply(runtime, f'Output {port_id} now maps to {source_node}.{source_handle}.', subgraph_stack=stack)
-    return _save(runtime)
+    if action == 'save':
+        return _save(runtime)
+    return _reply(runtime, 'Unknown embedded subgraph action.')

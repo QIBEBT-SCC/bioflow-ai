@@ -18,7 +18,7 @@ For sample **metadata as text** (`value_string` with `sample:<key>`), load the `
 
 ## Discover Existing Marks
 
-Inspect initial resources, published workflow marks, and planned draft marks across the current session before choosing a mark name or loading an upstream output:
+Inspect initial resources, published workflow marks, and marks planned by open workflows across the current session before choosing a mark name or loading an upstream output:
 
 ```text
 resource_node_manager(action="view_marks", params={})

@@ -22,6 +22,7 @@ from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import BioDbCreatorContext, ProjectContext
 from bioflow_ai.llm.states import BuildEdge, BuildNode
 from bioflow_ai.llm.tools.bio_db import BIODB_SESSION_LABEL_KEY
+from bioflow_ai.llm.tools.managers.actions import parse_action
 from bioflow_ai.llm.workflow_editor.drafts import snapshot_active_workflow
 from bioflow_ai.llm.workflow_editor.graphs import workflow_document
 from bioflow_ai.llm.workflow_editor.node_ids import allocate_node_id
@@ -33,7 +34,6 @@ from bioflow_ai.utils.file.paths import to_safe_path_segment
 from bioflow_ai.utils.formatters import (
     format_marker_registry,
     format_validation_error,
-    manager_help_command,
     node_formatter,
 )
 from bioflow_ai.utils.llm.artifacts import latest_tool_artifact
@@ -77,8 +77,6 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'add': AddResourceSchema,
 }
 
-HELP_MESSAGE = 'Specify the action to inspect, e.g.: resource_node_manager(action="help", params={"action": "add"}).'
-
 
 @tool(parse_docstring=True)
 async def resource_node_manager(action: str, params: dict[str, Any], runtime: ToolRuntime[ProjectContext]) -> Command:
@@ -102,77 +100,18 @@ async def resource_node_manager(action: str, params: dict[str, Any], runtime: To
         action: One of view_marks, search_db, create_db, add, or help.
         params: Parameters used in the action.
     """
-    match action:
-        case 'help':
-            return manager_help_command(params, VALID_OPERATES, HELP_MESSAGE, runtime.tool_call_id)
-
-        case 'view_marks':
-            return _view_marks(runtime)
-
-        case 'search_db':
-            try:
-                validate_param = SearchDbSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('search_db', e, SearchDbSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _search_db(validate_param.query, runtime)
-
-        case 'create_db':
-            try:
-                validate_param = CreateDbSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('create_db', e, CreateDbSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return await _create_db(validate_param.name, validate_param.description, validate_param.query, runtime)
-
-        case 'add':
-            try:
-                validate_param = AddResourceSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('add', e, AddResourceSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _add_resource(
-                validate_param.resource_type,
-                validate_param.input_edges,
-                runtime,
-                validate_param.arguments,
-            )
-
-        case _:
-            return Command(
-                update={
-                    'messages': [
-                        ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-editor system prompt for available actions.',
-                            tool_call_id=runtime.tool_call_id,
-                        )
-                    ]
-                }
-            )
+    query = parse_action(action, params, VALID_OPERATES, runtime.tool_call_id)
+    if isinstance(query, Command):
+        return query
+    if action == 'view_marks':
+        return _view_marks(runtime)
+    if isinstance(query, SearchDbSchema):
+        return _search_db(query.query, runtime)
+    if isinstance(query, CreateDbSchema):
+        return await _create_db(query.name, query.description, query.query, runtime)
+    if isinstance(query, AddResourceSchema):
+        return _add_resource(query.resource_type, query.input_edges, runtime, query.arguments)
+    raise AssertionError(action)
 
 
 def _view_marks(

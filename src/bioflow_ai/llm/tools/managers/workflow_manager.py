@@ -1,3 +1,5 @@
+import asyncio
+import uuid
 from typing import Any, Literal, cast
 
 import orjson
@@ -5,31 +7,79 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command, Overwrite
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
-from bioflow_ai.llm.context import ProjectContext, WorkflowEditorContext
+from bioflow_ai.llm.context import ProjectContext, WorkflowAssistantContext, WorkflowEditorContext
 from bioflow_ai.llm.states import BuildEdge, BuildNode
+from bioflow_ai.llm.tools.managers.actions import parse_action
 from bioflow_ai.llm.tools.node_memory import node_memory_hint
+from bioflow_ai.llm.tools.workflow_diagnosis import project_definition
 from bioflow_ai.llm.workflow_editor.drafts import (
     WorkflowScope,
     build_workflow_draft,
+    get_workflow_drafts,
     next_draft_id,
     snapshot_active_workflow,
 )
-from bioflow_ai.llm.workflow_editor.editor import FinishEdit, OpenWorkflow, finish_edit, open_workflow
+from bioflow_ai.llm.workflow_editor.editor import FinishEdit, finish_edit, open_workflow
 from bioflow_ai.llm.workflow_editor.graphs import workflow_document
-from bioflow_ai.llm.workflow_editor.messages import format_workflow_drafts
 from bioflow_ai.llm.workflow_editor.node_ids import remove_node_from_build_graph
 from bioflow_ai.llm.workflow_editor.subgraphs import INPUT_NODE_ID
 from bioflow_ai.services.workflow.ports import effective_nodes
 from bioflow_ai.services.workflow.validation import validate_workflow
-from bioflow_ai.utils.formatters import format_validation_error, manager_help_command, node_formatter
+from bioflow_ai.utils.formatters import node_formatter
 
 
-class ViewNodeSchema(BaseModel):
-    """View details of a specific node."""
+class WorkflowPage(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    offset: int = Field(0, ge=0, description='Continue at next_offset')
+    limit: int = Field(20, ge=1, le=100, description='Page size, 1 to 100')
 
-    node_id: str = Field(description='The ID of the node to view details for')
+
+class WorkflowView(WorkflowPage):
+    subgraph_path: list[str] | None = Field(None, description='Nested subgraph IDs')
+    node_id: str | None = Field(None, min_length=1, description='Optional local node to focus on')
+    upstream_depth: int = Field(0, ge=0, description='Upstream hops from node_id')
+
+
+class NodeDetail(BaseModel, extra='forbid'):
+    node_id: str = Field(min_length=1, description='Local node ID in the selected graph')
+    subgraph_path: list[str] | None = Field(None, description='Nested subgraph IDs')
+
+
+class SavedWorkflow(WorkflowView):
+    workflow_uid: str = Field(min_length=1, description='Saved project workflow UID')
+
+
+class SavedNode(NodeDetail):
+    workflow_uid: str = Field(min_length=1, description='Saved project workflow UID')
+
+
+class EditorView(WorkflowView):
+    """Use {} for the active panel. Filters and pagination apply only to saved workflows."""
+
+    workflow_uid: str | None = Field(None, min_length=1, description='Supply a UID to read the saved version')
+
+
+class EditorNode(NodeDetail):
+    """Omit workflow_uid for a panel node. Use subgraph_path only with a saved workflow UID."""
+
+    workflow_uid: str | None = Field(None, min_length=1, description='Supply a UID to read the saved version')
+
+
+class WorkflowRef(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    workflow_uid: str = Field(min_length=1, description='Saved workflow UID or temporary ID shown by list')
+
+
+class CopyWorkflow(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
+    workflow_uid: uuid.UUID = Field(description='UID of the saved project workflow to copy')
+    copy_name: str = Field(min_length=1, description='Name of the independent copy')
+
+
+class ViewNodeSchema(BaseModel, extra='forbid'):
+    node_id: str = Field(min_length=1, description='Node ID on the active panel')
 
 
 class DeleteNodeSchema(BaseModel):
@@ -55,8 +105,8 @@ class FixEdgeSchema(BaseModel):
     )
 
 
-class CreateWorkflowDraftSchema(BaseModel):
-    """Create a new workflow draft and switch the current panel to it."""
+class CreateWorkflowSchema(BaseModel):
+    """Create a new workflow and switch the current panel to it."""
 
     name: str = Field(description="Workflow name, brief description of this workflow's tasks in English")
     description: str = Field(
@@ -70,20 +120,8 @@ class CreateWorkflowDraftSchema(BaseModel):
     )
 
 
-class SwitchWorkflowDraftSchema(BaseModel):
-    """Switch the current panel to another workflow draft."""
-
-    draft_id: str = Field(description='Workflow draft ID shown by list_workflow_drafts')
-
-
-class DeleteWorkflowDraftSchema(BaseModel):
-    """Permanently delete an unsaved workflow draft from the current editing session."""
-
-    draft_id: str = Field(description='Workflow draft ID shown by list_workflow_drafts')
-
-
 class UpdateWorkflowMetadataSchema(BaseModel):
-    """Update the active workflow draft name and/or description."""
+    """Update the active workflow name and/or description."""
 
     name: str | None = Field(default=None, description='New workflow name')
     description: str | None = Field(default=None, description='New workflow description')
@@ -93,216 +131,102 @@ class UpdateWorkflowMetadataSchema(BaseModel):
     )
 
 
-VALID_OPERATES: dict[str, type[BaseModel] | None] = {
-    'list_workflow_drafts': None,
-    'create_workflow_draft': CreateWorkflowDraftSchema,
-    'switch_workflow_draft': SwitchWorkflowDraftSchema,
-    'delete_workflow_draft': DeleteWorkflowDraftSchema,
-    'update_workflow_metadata': UpdateWorkflowMetadataSchema,
+PROJECT_READS = {
+    'list': WorkflowPage,
+    'view_workflow': SavedWorkflow,
+    'view_node': SavedNode,
+}
+PANEL_ACTIONS: dict[str, type[BaseModel] | None] = {
     'view_workflow': None,
     'view_node': ViewNodeSchema,
     'delete_node': DeleteNodeSchema,
     'fix_edge': FixEdgeSchema,
 }
+VALID_OPERATES: dict[str, type[BaseModel] | None] = {
+    **PANEL_ACTIONS,
+    'list': WorkflowPage,
+    'view_workflow': EditorView,
+    'view_node': EditorNode,
+    'create': CreateWorkflowSchema,
+    'open': WorkflowRef,
+    'copy': CopyWorkflow,
+    'discard': WorkflowRef,
+    'update': UpdateWorkflowMetadataSchema,
+    'save': FinishEdit,
+}
 
-HELP_MESSAGE = (
-    'Call workflow_manager with action="help" and params={"action": "<action_name>"} '
-    'to obtain the parameter schema for a specific action.'
-)
+
+def _message(runtime: ToolRuntime[ProjectContext], content: str) -> Command:
+    return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
 
 
-@tool(parse_docstring=True)
+@tool
 async def workflow_manager(action: str, params: dict[str, Any], runtime: ToolRuntime[ProjectContext]) -> Command:
-    """Workflow manager, execute operations related to workflow panel.
-
-    Args:
-        action: Action to be performed
-        params: Parameters used in the action
-    """
-    if isinstance(runtime.context, WorkflowEditorContext) and not runtime.context.delegate_human_requests:
-        editor_runtime = cast('ToolRuntime[WorkflowEditorContext]', runtime)
-        operations = {**VALID_OPERATES, 'open_workflow': OpenWorkflow, 'save_all_workflows': FinishEdit}
-        if action == 'help':
-            return manager_help_command(params, operations, HELP_MESSAGE, runtime.tool_call_id)
-        try:
-            if action == 'delete_node' and params.get('node_id') == INPUT_NODE_ID:
-                msg = 'The virtual subgraph input cannot be deleted.'
-                return Command(update={'messages': [ToolMessage(content=msg, tool_call_id=runtime.tool_call_id)]})
-            if runtime.state.get('subgraph_stack') and action not in {
-                'view_node',
-                'view_workflow',
-                'fix_edge',
-                'delete_node',
-            }:
-                msg = 'Return to the main panel with fix_subgraph before operating on drafts.'
-                return Command(update={'messages': [ToolMessage(content=msg, tool_call_id=runtime.tool_call_id)]})
-            if action == 'open_workflow':
-                return open_workflow(OpenWorkflow.model_validate(params), editor_runtime)
-            if action == 'save_all_workflows':
-                return await finish_edit(FinishEdit.model_validate(params), editor_runtime)
-        except ValueError as error:
-            return Command(update={'messages': [ToolMessage(content=str(error), tool_call_id=runtime.tool_call_id)]})
-    match action:
-        case 'help':
-            return manager_help_command(params, VALID_OPERATES, HELP_MESSAGE, runtime.tool_call_id)
-
-        case 'list_workflow_drafts':
-            return _list_workflow_drafts(runtime)
-
-        case 'create_workflow_draft':
-            try:
-                validate_param = CreateWorkflowDraftSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('create_workflow_draft', e, CreateWorkflowDraftSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _create_workflow_draft(
-                validate_param.name,
-                validate_param.description,
-                validate_param.execution_scope,
+    """Inspect saved project workflows or work on the active panel. Use help for one action's parameters."""
+    context = runtime.context
+    if isinstance(context, WorkflowAssistantContext):
+        allowed = PROJECT_READS
+    elif isinstance(context, WorkflowEditorContext) and not context.delegate_human_requests:
+        allowed = VALID_OPERATES
+    else:
+        allowed = PANEL_ACTIONS
+    query = parse_action(action, params, allowed, runtime.tool_call_id)
+    if isinstance(query, Command):
+        return query
+    if isinstance(query, (EditorView, EditorNode)) and query.workflow_uid is None:
+        if query.model_fields_set - {'workflow_uid', 'node_id'} or (isinstance(query, EditorView) and query.node_id):
+            return _message(
                 runtime,
+                'For the active panel use view_workflow with {} or view_node with node_id. Filters require workflow_uid.',
             )
-
-        case 'switch_workflow_draft':
-            try:
-                validate_param = SwitchWorkflowDraftSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('switch_workflow_draft', e, SwitchWorkflowDraftSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _switch_workflow_draft(validate_param.draft_id, runtime)
-
-        case 'delete_workflow_draft':
-            try:
-                validate_param = DeleteWorkflowDraftSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('delete_workflow_draft', e, DeleteWorkflowDraftSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _delete_workflow_draft(validate_param.draft_id, runtime)
-
-        case 'update_workflow_metadata':
-            try:
-                validate_param = UpdateWorkflowMetadataSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error(
-                                    'update_workflow_metadata', e, UpdateWorkflowMetadataSchema
-                                ),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _update_workflow_metadata(
-                validate_param.name,
-                validate_param.description,
-                validate_param.execution_scope,
-                runtime,
-            )
-
-        case 'view_workflow':
-            return _view_workflow(runtime)
-
-        case 'view_node':
-            try:
-                validate_param = ViewNodeSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('view_node', e, ViewNodeSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _view_node(validate_param.node_id, runtime)
-
-        case 'delete_node':
-            try:
-                validate_param = DeleteNodeSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('view_node', e, DeleteNodeSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _delete_node(validate_param.node_id, runtime)
-
-        case 'fix_edge':
-            try:
-                validate_param = FixEdgeSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('fix_edge', e, FixEdgeSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _fix_edge(validate_param, runtime)
-
-        case _:
-            return Command(
-                update={
-                    'messages': [
-                        ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-editor system prompt for available actions.',
-                            tool_call_id=runtime.tool_call_id,
-                        )
-                    ]
-                }
-            )
+    elif action in PROJECT_READS and isinstance(context, (WorkflowEditorContext, WorkflowAssistantContext)) and query:
+        result = await asyncio.to_thread(project_definition, context, action, **query.model_dump())
+        if action == 'list' and isinstance(context, WorkflowEditorContext):
+            result['active_workflow_id'] = runtime.state.get('active_workflow_id')
+            result['open_workflows'] = [
+                {'workflow_uid': key, 'name': item.name, 'execution_scope': item.execution_scope}
+                for key, item in get_workflow_drafts(runtime.state).items()
+            ]
+        return _message(runtime, orjson.dumps(result).decode())
+    if runtime.state.get('subgraph_stack') and action not in PANEL_ACTIONS:
+        return _message(runtime, 'Return to the main panel with subgraph_node_manager save or cancel first.')
+    if (
+        action in PANEL_ACTIONS
+        and isinstance(context, WorkflowEditorContext)
+        and not runtime.state.get('active_workflow_id')
+        and not context.delegate_human_requests
+    ):
+        return _message(runtime, 'Open or create a workflow first.')
+    if action == 'view_workflow':
+        return _view_workflow(runtime)
+    if isinstance(query, (ViewNodeSchema, EditorNode)):
+        return _view_node(query.node_id, runtime)
+    if isinstance(query, DeleteNodeSchema):
+        if query.node_id == INPUT_NODE_ID:
+            return _message(runtime, 'The virtual subgraph input cannot be deleted.')
+        return _delete_node(query.node_id, runtime)
+    if isinstance(query, FixEdgeSchema):
+        return _fix_edge(query, runtime)
+    if isinstance(query, CreateWorkflowSchema):
+        return _create_workflow(query.name, query.description, query.execution_scope, runtime)
+    if isinstance(query, UpdateWorkflowMetadataSchema):
+        return _update_workflow_metadata(query.name, query.description, query.execution_scope, runtime)
+    editor_runtime = cast('ToolRuntime[WorkflowEditorContext]', runtime)
+    try:
+        if isinstance(query, WorkflowRef):
+            if action == 'discard':
+                return _discard_workflow(query.workflow_uid, runtime)
+            return open_workflow(query.workflow_uid, editor_runtime)
+        if isinstance(query, CopyWorkflow):
+            return open_workflow(str(query.workflow_uid), editor_runtime, copy_name=query.copy_name)
+        if isinstance(query, FinishEdit):
+            return await finish_edit(query, editor_runtime)
+    except ValueError as error:
+        return _message(runtime, str(error))
+    return _message(runtime, f'Unavailable workflow action: {action}')
 
 
-def _list_workflow_drafts(runtime: ToolRuntime[ProjectContext]) -> Command:
-    drafts = snapshot_active_workflow(runtime.state)
-    active_workflow_id = runtime.state.get('active_workflow_id')
-    content = format_workflow_drafts(list(drafts.values()), active_workflow_id)
-
-    return Command(
-        update={
-            'workflow_drafts': drafts,
-            'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)],
-        }
-    )
-
-
-def _create_workflow_draft(
+def _create_workflow(
     name: str,
     description: str,
     execution_scope: WorkflowScope,
@@ -321,9 +245,9 @@ def _create_workflow_draft(
                 'messages': [
                     ToolMessage(
                         content=(
-                            f'Cannot create workflow draft "{name}": the same workflow already exists as '
-                            f'{duplicate.draft_id} ("{duplicate.name}"). Use switch_workflow_draft to continue '
-                            'editing it, or delete_workflow_draft first if it was created by mistake.'
+                            f'Cannot create workflow "{name}": the same workflow already exists as '
+                            f'{duplicate.draft_id} ("{duplicate.name}"). Use open to continue '
+                            'editing it, or discard first if it was created by mistake.'
                         ),
                         tool_call_id=runtime.tool_call_id,
                     )
@@ -332,33 +256,6 @@ def _create_workflow_draft(
         )
 
     draft_id = next_draft_id(drafts)
-    current_nodes = runtime.state.get('exist_nodes', [])
-    current_edges = runtime.state.get('exist_edges', [])
-
-    if not runtime.state.get('active_workflow_id') and current_nodes:
-        new_draft = build_workflow_draft(
-            draft_id=draft_id,
-            name=name,
-            description=description,
-            execution_scope=execution_scope,
-            nodes=current_nodes,
-            edges=current_edges,
-            next_node_index=runtime.state.get('next_node_index'),
-        )
-        drafts[draft_id] = new_draft
-        msg = (
-            f'Registered the current panel as workflow draft {draft_id} '
-            f'("{name}", scope={execution_scope}). This draft is now active.'
-        )
-        return Command(
-            update={
-                'active_workflow_id': draft_id,
-                'workflow_drafts': drafts,
-                'next_node_index': new_draft.next_node_index,
-                'messages': [ToolMessage(content=msg, tool_call_id=runtime.tool_call_id)],
-            }
-        )
-
     new_draft = build_workflow_draft(
         draft_id=draft_id,
         name=name,
@@ -367,8 +264,8 @@ def _create_workflow_draft(
     )
     drafts[draft_id] = new_draft
     msg = (
-        f'Created workflow draft {draft_id} ("{name}", scope={execution_scope}) and switched to an empty panel. '
-        'Reuse this draft with switch_workflow_draft; do not create another draft for the same planned workflow.'
+        f'Created workflow {draft_id} ("{name}", scope={execution_scope}) and switched to an empty panel. '
+        'Use open to return to this workflow.'
     )
     return Command(
         update={
@@ -387,50 +284,7 @@ def _normalize_workflow_name(name: str) -> str:
     return ' '.join(name.split()).casefold()
 
 
-def _switch_workflow_draft(draft_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
-    if not runtime.state.get('active_workflow_id') and runtime.state.get('exist_nodes', []):
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content=(
-                            'Cannot switch workflow drafts because the current panel has nodes but is not assigned '
-                            'to any draft. Use create_workflow_draft to register the current panel first.'
-                        ),
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ]
-            }
-        )
-
-    drafts = snapshot_active_workflow(runtime.state)
-    target = drafts.get(draft_id)
-    if target is None:
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content=f'Workflow draft "{draft_id}" not found. Use list_workflow_drafts to see available drafts.',
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ]
-            }
-        )
-
-    msg = f'Switched to workflow draft {target.draft_id} ("{target.name}").'
-    return Command(
-        update={
-            'active_workflow_id': target.draft_id,
-            'workflow_drafts': drafts,
-            'exist_nodes': Overwrite(target.nodes),
-            'exist_edges': Overwrite(target.edges),
-            'next_node_index': target.next_node_index,
-            'messages': [ToolMessage(content=msg, tool_call_id=runtime.tool_call_id)],
-        }
-    )
-
-
-def _delete_workflow_draft(draft_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
+def _discard_workflow(draft_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     drafts = snapshot_active_workflow(runtime.state)
     target = drafts.get(draft_id)
     if target is None:
@@ -440,8 +294,8 @@ def _delete_workflow_draft(draft_id: str, runtime: ToolRuntime[ProjectContext]) 
                 'messages': [
                     ToolMessage(
                         content=(
-                            f'Workflow draft "{draft_id}" not found. Use list_workflow_drafts to inspect the '
-                            'current drafts before deleting one.'
+                            f'Workflow "{draft_id}" is not open. Use list to inspect the '
+                            'open workflows before discarding changes.'
                         ),
                         tool_call_id=runtime.tool_call_id,
                     )
@@ -455,7 +309,7 @@ def _delete_workflow_draft(draft_id: str, runtime: ToolRuntime[ProjectContext]) 
         'workflow_drafts': drafts,
         'messages': [
             ToolMessage(
-                content=f'Deleted workflow draft {draft_id} ("{target.name}"). Remaining drafts: {remaining}.',
+                content=f'Discarded changes to workflow {draft_id} ("{target.name}"). Open workflows: {remaining}.',
                 tool_call_id=runtime.tool_call_id,
             )
         ],
@@ -489,7 +343,7 @@ def _update_workflow_metadata(
             update={
                 'messages': [
                     ToolMessage(
-                        content='No active workflow draft. Use create_workflow_draft first.',
+                        content='Open or create a workflow first.',
                         tool_call_id=runtime.tool_call_id,
                     )
                 ]
@@ -529,7 +383,7 @@ def _update_workflow_metadata(
                         ToolMessage(
                             content=(
                                 f'Cannot rename {active_workflow_id} to "{name}": that workflow name is already '
-                                f'used by {duplicate.draft_id}. Switch to the existing draft or choose a unique name.'
+                                f'used by {duplicate.draft_id}. Switch to the open workflow or choose a unique name.'
                             ),
                             tool_call_id=runtime.tool_call_id,
                         )
@@ -556,7 +410,7 @@ def _update_workflow_metadata(
             'workflow_drafts': drafts,
             'messages': [
                 ToolMessage(
-                    content=f'Updated metadata for workflow draft {active_workflow_id}.',
+                    content=f'Updated metadata for workflow {active_workflow_id}.',
                     tool_call_id=runtime.tool_call_id,
                 )
             ],
