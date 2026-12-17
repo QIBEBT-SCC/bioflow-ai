@@ -23,7 +23,7 @@ def cli() -> None:
     '--clean-checkpoint',
     is_flag=True,
     default=False,
-    help='Drop the workflow builder checkpoint and remove workflows imported into the evaluate project.',
+    help='Drop the workflow editor checkpoint and remove workflows imported into the evaluate project.',
 )
 @click.option(
     '--clean-all',
@@ -36,7 +36,7 @@ def cli() -> None:
     type=str,
     default=None,
     metavar='MESSAGE',
-    help='Continue the workflow builder checkpoint and respond to any pending interrupt with MESSAGE.',
+    help='Continue the workflow editor checkpoint and respond to any pending interrupt with MESSAGE.',
 )
 @agent_logging_to_console(enabled=False)
 def wf_cmd(

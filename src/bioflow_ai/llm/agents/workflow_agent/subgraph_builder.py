@@ -13,7 +13,7 @@ from bioflow_ai.llm.middleware import (
     SkillMiddleware,
     StatusBarMiddleware,
     TodoMiddleware,
-    WorkflowBuilderProgressMiddleware,
+    WorkflowEditorProgressMiddleware,
 )
 from bioflow_ai.llm.middleware.final_check import CheckStateExistMiddleware
 from bioflow_ai.llm.middleware.parent_handoff import ParentHandoffMiddleware
@@ -72,8 +72,8 @@ def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, An
         system_prompt=SYSTEM_PROMPT,
         middleware=[
             TodoMiddleware(),
-            WorkflowBuilderProgressMiddleware(),
-            SkillMiddleware('workflow_builder'),
+            WorkflowEditorProgressMiddleware(),
+            SkillMiddleware('workflow_editor'),
             SubgraphBuilderScopeMiddleware(),
             ParentHandoffMiddleware(),
             CheckStateExistMiddleware('subgraph_uid', 'subgraph_interface_manager'),

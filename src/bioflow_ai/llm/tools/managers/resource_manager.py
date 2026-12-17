@@ -22,9 +22,9 @@ from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import BioDbCreatorContext, ProjectContext
 from bioflow_ai.llm.states import BuildEdge, BuildNode
 from bioflow_ai.llm.tools.bio_db import BIODB_SESSION_LABEL_KEY
-from bioflow_ai.llm.workflow_builder.drafts import snapshot_active_workflow
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.node_ids import allocate_node_id
+from bioflow_ai.llm.workflow_editor.drafts import snapshot_active_workflow
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.node_ids import allocate_node_id
 from bioflow_ai.schemas.workflow_nodes import RESOURCES
 from bioflow_ai.services.resource import bio_db as db_service
 from bioflow_ai.services.workflow.validation import validate_workflow
@@ -167,7 +167,7 @@ async def resource_node_manager(action: str, params: dict[str, Any], runtime: To
                 update={
                     'messages': [
                         ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-builder system prompt for available actions.',
+                            content=f'Unknown action: "{action}". Check the workflow-editor system prompt for available actions.',
                             tool_call_id=runtime.tool_call_id,
                         )
                     ]
@@ -178,7 +178,7 @@ async def resource_node_manager(action: str, params: dict[str, Any], runtime: To
 def _view_marks(
     runtime: ToolRuntime[ProjectContext],
 ) -> Command:
-    """Read persisted markers and markers planned by every builder draft."""
+    """Read persisted markers and markers planned by every editor draft."""
     with Session(engine) as session:
         project_marks = project_file_mapping_crud.get_all_by_project(
             session,

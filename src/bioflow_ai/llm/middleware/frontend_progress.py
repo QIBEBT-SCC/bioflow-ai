@@ -147,6 +147,7 @@ WORKFLOW_OPERATIONS = {
     'update_args': 'update',
     'update_workflow_metadata': 'update',
     'switch_workflow_draft': 'switch',
+    'open_workflow': 'switch',
     'delete_workflow_draft': 'delete',
     'delete_node': 'delete',
     'fix_edge': 'fix',
@@ -165,6 +166,7 @@ SUBJECT_FIELDS = (
     'code_uid',
     'node_id',
     'draft_id',
+    'workflow_uid',
     'selected_id',
     'uid',
 )
@@ -191,8 +193,8 @@ def _subject(params: Mapping[str, Any]) -> str | None:
     return None
 
 
-def workflow_builder_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
-    """Translate one workflow-builder manager call into a frontend activity."""
+def workflow_editor_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
+    """Translate one workflow-editor manager call into a frontend activity."""
     tool_name = request.tool_call.get('name')
     manager = WORKFLOW_MANAGERS.get(tool_name)
     if manager is None:
@@ -227,7 +229,6 @@ def _agent_tool_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | 
         'write_diagnosis',
         'read_node_memory',
         'write_node_memory',
-        'finalize_workflow_fix',
     }:
         return {}
     if name in {'workflow_reader', 'fix_subgraph'}:
@@ -570,12 +571,12 @@ class BioDbProgressMiddleware(ToolProgressMiddleware):
         return bio_db_progress(request, status)
 
 
-class WorkflowBuilderProgressMiddleware(ToolProgressMiddleware):
+class WorkflowEditorProgressMiddleware(ToolProgressMiddleware):
     """Publish frontend activities for workflow manager actions and the other workflow agent tools."""
 
     @staticmethod
     def translate(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:  # noqa: D102
-        return workflow_builder_progress(request, status) or agent_tool_progress(request, status)
+        return workflow_editor_progress(request, status) or agent_tool_progress(request, status)
 
 
 def _root_tool_generator_trace_scope(args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Any:

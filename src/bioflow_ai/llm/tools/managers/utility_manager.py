@@ -10,11 +10,11 @@ from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.code as code_crud
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.llm.context import ProjectContext, WorkflowFixContext
+from bioflow_ai.llm.context import ProjectContext, WorkflowEditorContext
 from bioflow_ai.llm.states import BuildEdge, BuildNode
-from bioflow_ai.llm.workflow_builder.code_editing import CodeEditingError, read_code_node, update_code_node
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.node_ids import allocate_node_id
+from bioflow_ai.llm.workflow_editor.code_editing import CodeEditingError, read_code_node, update_code_node
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.node_ids import allocate_node_id
 from bioflow_ai.schemas.code import CodeNodeType
 from bioflow_ai.schemas.tools import Handle
 from bioflow_ai.schemas.workflow_nodes import PROCESSORS
@@ -130,7 +130,7 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'add_new_code': AddNewCodeSchema,
     'add_note': AddNoteSchema,
 }
-FIX_ONLY_OPERATES: dict[str, type[BaseModel] | None] = {
+EDITOR_ONLY_OPERATES: dict[str, type[BaseModel] | None] = {
     'read_code': ReadCodeSchema,
     'update_code': UpdateCodeSchema,
 }
@@ -166,9 +166,9 @@ async def utility_node_manager(action: str, params: dict[str, Any], runtime: Too
         action: Action to be performed.
         params: Parameters used in the action.
     """
-    is_workflow_fix = isinstance(runtime.context, WorkflowFixContext)
-    valid_operates = {**VALID_OPERATES, **FIX_ONLY_OPERATES} if is_workflow_fix else VALID_OPERATES
-    if action in FIX_ONLY_OPERATES and not is_workflow_fix:
+    can_edit_code = isinstance(runtime.context, WorkflowEditorContext) and not runtime.context.delegate_human_requests
+    valid_operates = {**VALID_OPERATES, **EDITOR_ONLY_OPERATES} if can_edit_code else VALID_OPERATES
+    if action in EDITOR_ONLY_OPERATES and not can_edit_code:
         return Command(
             update={
                 'messages': [
@@ -331,7 +331,7 @@ async def utility_node_manager(action: str, params: dict[str, Any], runtime: Too
                 update={
                     'messages': [
                         ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-builder system prompt for available actions.',
+                            content=f'Unknown action: "{action}". Check the workflow-editor system prompt for available actions.',
                             tool_call_id=runtime.tool_call_id,
                         )
                     ]

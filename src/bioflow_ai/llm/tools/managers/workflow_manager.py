@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import orjson
 from langchain_core.messages import ToolMessage
@@ -7,19 +7,20 @@ from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command, Overwrite
 from pydantic import BaseModel, Field, ValidationError
 
-from bioflow_ai.llm.context import ProjectContext
+from bioflow_ai.llm.context import ProjectContext, WorkflowEditorContext
 from bioflow_ai.llm.states import BuildEdge, BuildNode
 from bioflow_ai.llm.tools.node_memory import node_memory_hint
-from bioflow_ai.llm.workflow_builder.drafts import (
+from bioflow_ai.llm.workflow_editor.drafts import (
     WorkflowScope,
     build_workflow_draft,
     next_draft_id,
     snapshot_active_workflow,
 )
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.messages import format_saved_workflows, format_workflow_drafts
-from bioflow_ai.llm.workflow_builder.node_ids import remove_node_from_build_graph
-from bioflow_ai.llm.workflow_builder.persistence import save_workflow_drafts, workflow_uids
+from bioflow_ai.llm.workflow_editor.editor import FinishEdit, OpenWorkflow, finish_edit, open_workflow
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.messages import format_workflow_drafts
+from bioflow_ai.llm.workflow_editor.node_ids import remove_node_from_build_graph
+from bioflow_ai.llm.workflow_editor.subgraphs import INPUT_NODE_ID
 from bioflow_ai.services.workflow.ports import effective_nodes
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.utils.formatters import format_validation_error, manager_help_command, node_formatter
@@ -102,7 +103,6 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'view_node': ViewNodeSchema,
     'delete_node': DeleteNodeSchema,
     'fix_edge': FixEdgeSchema,
-    'save_all_workflows': None,
 }
 
 HELP_MESSAGE = (
@@ -119,6 +119,29 @@ async def workflow_manager(action: str, params: dict[str, Any], runtime: ToolRun
         action: Action to be performed
         params: Parameters used in the action
     """
+    if isinstance(runtime.context, WorkflowEditorContext) and not runtime.context.delegate_human_requests:
+        editor_runtime = cast('ToolRuntime[WorkflowEditorContext]', runtime)
+        operations = {**VALID_OPERATES, 'open_workflow': OpenWorkflow, 'save_all_workflows': FinishEdit}
+        if action == 'help':
+            return manager_help_command(params, operations, HELP_MESSAGE, runtime.tool_call_id)
+        try:
+            if action == 'delete_node' and params.get('node_id') == INPUT_NODE_ID:
+                msg = 'The virtual subgraph input cannot be deleted.'
+                return Command(update={'messages': [ToolMessage(content=msg, tool_call_id=runtime.tool_call_id)]})
+            if runtime.state.get('subgraph_stack') and action not in {
+                'view_node',
+                'view_workflow',
+                'fix_edge',
+                'delete_node',
+            }:
+                msg = 'Return to the main panel with fix_subgraph before operating on drafts.'
+                return Command(update={'messages': [ToolMessage(content=msg, tool_call_id=runtime.tool_call_id)]})
+            if action == 'open_workflow':
+                return open_workflow(OpenWorkflow.model_validate(params), editor_runtime)
+            if action == 'save_all_workflows':
+                return await finish_edit(FinishEdit.model_validate(params), editor_runtime)
+        except ValueError as error:
+            return Command(update={'messages': [ToolMessage(content=str(error), tool_call_id=runtime.tool_call_id)]})
     match action:
         case 'help':
             return manager_help_command(params, VALID_OPERATES, HELP_MESSAGE, runtime.tool_call_id)
@@ -253,15 +276,12 @@ async def workflow_manager(action: str, params: dict[str, Any], runtime: ToolRun
                 )
             return _fix_edge(validate_param, runtime)
 
-        case 'save_all_workflows':
-            return await _save_all_workflows(runtime)
-
         case _:
             return Command(
                 update={
                     'messages': [
                         ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-builder system prompt for available actions.',
+                            content=f'Unknown action: "{action}". Check the workflow-editor system prompt for available actions.',
                             tool_call_id=runtime.tool_call_id,
                         )
                     ]
@@ -703,92 +723,5 @@ def _fix_edge(params: FixEdgeSchema, runtime: ToolRuntime[ProjectContext]) -> Co
             'exist_nodes': Overwrite(projected_nodes),
             'exist_edges': Overwrite(cleaned_edges),
             'messages': [ToolMessage(content=msg, tool_call_id=runtime.tool_call_id)],
-        }
-    )
-
-
-async def _save_all_workflows(runtime: ToolRuntime[ProjectContext]) -> Command:
-    drafts = snapshot_active_workflow(runtime.state)
-
-    if not drafts:
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content='No workflow drafts to save. Use create_workflow_draft before building workflows.',
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ]
-            }
-        )
-
-    drafts_by_name: dict[str, list[str]] = {}
-    for draft in drafts.values():
-        drafts_by_name.setdefault(_normalize_workflow_name(draft.name), []).append(draft.draft_id)
-    duplicate_names = [draft_ids for draft_ids in drafts_by_name.values() if len(draft_ids) > 1]
-    if duplicate_names:
-        duplicate_summary = '; '.join(', '.join(draft_ids) for draft_ids in duplicate_names)
-        return Command(
-            update={
-                'workflow_drafts': drafts,
-                'messages': [
-                    ToolMessage(
-                        content=(
-                            f'Cannot save because duplicate workflow drafts exist: {duplicate_summary}. Keep the '
-                            'intended draft and remove the duplicate with delete_workflow_draft, then retry.'
-                        ),
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ],
-            }
-        )
-
-    validation_errors = []
-    for draft in drafts.values():
-        state = {'active_workflow_id': draft.draft_id, 'workflow_drafts': drafts}
-        document = workflow_document(
-            state,
-            nodes=draft.nodes,
-            edges=draft.edges,
-            fresh=True,
-            project_id=runtime.context.project_id,
-        )
-        result = validate_workflow(document)
-        if not result.valid:
-            validation_errors.append(f'- {draft.draft_id} ("{draft.name}"): {result.message}')
-
-    if validation_errors:
-        return Command(
-            update={
-                'workflow_drafts': drafts,
-                'messages': [
-                    ToolMessage(
-                        content=(
-                            'Cannot save all workflows because some drafts are invalid:\n'
-                            + '\n'.join(validation_errors)
-                            + '\nSwitch to each affected draft, resolve the reported issue, then retry save_all_workflows.'
-                        ),
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ],
-            }
-        )
-
-    saved_workflows = await save_workflow_drafts(list(drafts.values()), runtime.context.user_id)
-    return Command(
-        update={
-            'messages': [
-                ToolMessage(
-                    content=format_saved_workflows(saved_workflows),
-                    tool_call_id=runtime.tool_call_id,
-                )
-            ],
-            'exist_nodes': Overwrite([]),
-            'exist_edges': Overwrite([]),
-            'active_workflow_id': None,
-            'workflow_drafts': {},
-            'next_node_index': 1,
-            'workflow_uids': Overwrite(workflow_uids(saved_workflows)),
-            'updated': True,
         }
     )

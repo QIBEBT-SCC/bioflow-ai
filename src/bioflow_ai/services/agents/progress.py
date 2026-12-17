@@ -130,8 +130,17 @@ def result_payload(
     """Extract UI artifacts and resource invalidations from a completed run."""
     result: dict[str, Any] = {}
     changes: list[dict[str, Any]] = []
-    if run.agent_name == AgentName.WORKFLOW_BUILDER.value:
+    if run.agent_name == AgentName.WORKFLOW_EDITOR.value:
         workflow_uids = [str(value) for value in values.get('workflow_uids') or []]
+        edited = values.get('changed_workflow_uids') or []
+        result.update(
+            changed_workflow_uids=edited,
+            workflow_changed=bool(edited or workflow_uids),
+            source_run_uid=getattr(context, 'source_run_uid', None),
+            workflow_uid=getattr(context, 'workflow_uid', None),
+            update_path=values.get('update_path'),
+        )
+        changes.extend({'resource': 'workflow', 'uid': uid, 'project_id': run.project_id} for uid in edited)
         subgraph_uids = [str(value) for value in values.get('new_subgraphs') or []]
         tool_uids = [str(value) for value in values.get('new_tools') or []]
         database_ids = [int(value) for value in values.get('new_dbs') or []]
@@ -175,28 +184,6 @@ def result_payload(
             source_run_uid=source_run_uid,
             workflow_uid=workflow_uid,
         )
-    elif run.agent_name == AgentName.WORKFLOW_FIXER.value:
-        workflow_uid = values.get('target_workflow_uid') or getattr(context, 'workflow_uid', None)
-        source_run_uid = getattr(context, 'source_run_uid', None) or values.get('source_run_uid')
-        diagnosis_run_uid = (
-            context.diagnosis_run_uid
-            if context is not None and hasattr(context, 'diagnosis_run_uid')
-            else values.get('diagnosis_run_uid')
-        )
-        changed = bool(values.get('workflow_changed'))
-        result.update(
-            workflow_uid=workflow_uid,
-            source_run_uid=source_run_uid,
-            workflow_changed=changed,
-            diagnosis_run_uid=diagnosis_run_uid,
-            update_path=values.get('update_path'),
-            changed_workflow_uids=values.get('changed_workflow_uids') or [],
-        )
-        if changed and workflow_uid:
-            changes.extend(
-                {'resource': 'workflow', 'uid': str(uid), 'project_id': run.project_id}
-                for uid in dict.fromkeys(values.get('changed_workflow_uids') or [workflow_uid])
-            )
     elif run.agent_name == AgentName.DOWNSTREAM_BUILDER.value:
         ds_wf_uid = getattr(context, 'downstream_workflow_uid', None)
         ds_run_uid = getattr(context, 'downstream_run_uid', None)

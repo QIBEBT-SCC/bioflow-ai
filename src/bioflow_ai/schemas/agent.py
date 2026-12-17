@@ -13,15 +13,14 @@ MAX_PDF_BYTES = 20 * 1024 * 1024
 
 class AgentName(StrEnum):
     AUTO = 'auto'
-    WORKFLOW_BUILDER = 'workflow-builder'
+    WORKFLOW_EDITOR = 'workflow-editor'
     WORKFLOW_ASSISTANT = 'workflow-assistant'
-    WORKFLOW_FIXER = 'workflow-fixer'
     DOWNSTREAM_BUILDER = 'downstream-builder'
     PROJECT_PLANNER = 'project-planner'
     TOOL_GENERATOR = 'tool-generator'
 
 
-NODE_SUPPORTED_AGENTS = frozenset({AgentName.AUTO, AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER})
+NODE_SUPPORTED_AGENTS = frozenset({AgentName.AUTO, AgentName.WORKFLOW_EDITOR, AgentName.WORKFLOW_ASSISTANT})
 
 
 class UserLanguage(StrEnum):
@@ -195,6 +194,7 @@ class AgentRunCreate(AgentLanguagePreference):
     images: list[ImageMessagePart] = Field(default_factory=list, max_length=MAX_IMAGES)
     pdfs: list[PDFMessagePart] = Field(default_factory=list, max_length=MAX_IMAGES)
     node: WorkflowNodeReference | None = None
+    workflow_uid: uuid.UUID | None = None
     source_run_uid: uuid.UUID | None = None
     downstream_workflow_uid: uuid.UUID | None = None
 
@@ -216,7 +216,14 @@ class AgentRunCreate(AgentLanguagePreference):
             message = 'A non-empty text request is required'
             raise ValueError(message)
         if self.node is not None and self.agent_name not in NODE_SUPPORTED_AGENTS:
-            message = 'Node attachments are only supported by workflow-assistant and workflow-fixer.'
+            message = 'Node attachments are only supported by auto, workflow-assistant and workflow-editor.'
+            raise ValueError(message)
+        if self.workflow_uid is not None and (
+            self.agent_name not in {AgentName.AUTO, AgentName.WORKFLOW_EDITOR}
+            or self.source_run_uid is not None
+            or self.downstream_workflow_uid is not None
+        ):
+            message = 'workflow_uid requires auto or workflow-editor without another target.'
             raise ValueError(message)
         if self.source_run_uid is not None and self.downstream_workflow_uid is not None:
             message = 'source_run_uid and downstream_workflow_uid cannot both be provided.'
@@ -231,7 +238,7 @@ class AgentRunCreate(AgentLanguagePreference):
 
 
 class AgentRunInput(BaseModel):
-    """One idempotent text correction for an active workflow build."""
+    """One idempotent text correction for an active workflow edit."""
 
     message_uid: uuid.UUID
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100_000)]

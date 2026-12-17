@@ -16,8 +16,8 @@ from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import ProjectContext
 from bioflow_ai.llm.states import BuildEdge, BuildNode, SubgraphBuildState, WorkflowDraft
 from bioflow_ai.llm.tools.managers.subgraph_interface_manager import NamedPort
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.node_ids import allocate_node_id
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.node_ids import allocate_node_id
 from bioflow_ai.schemas.react_flow import SubgraphForeachConfig
 from bioflow_ai.schemas.tools import Handle
 from bioflow_ai.schemas.user_config import UserRole
@@ -163,7 +163,7 @@ async def subgraph_node_manager(action: str, params: dict[str, Any], runtime: To
                 update={
                     'messages': [
                         ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-builder system prompt for available actions.',
+                            content=f'Unknown action: "{action}". Check the workflow-editor system prompt for available actions.',
                             tool_call_id=runtime.tool_call_id,
                         )
                     ]

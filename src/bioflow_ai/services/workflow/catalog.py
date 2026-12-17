@@ -162,6 +162,18 @@ async def search_workflows(
     return [(workflow, scores[workflow.uid]) for workflow in workflows]
 
 
+async def index_edited_workflows(
+    created: Sequence[Workflow], renamed: Sequence[Workflow], redescribed: Sequence[Workflow]
+) -> None:
+    """Update search projections after validating and flushing an editor batch."""
+    for workflow in created:
+        await _index_workflow(workflow)
+    for workflow in renamed:
+        await _update_workflow_metadata(workflow)
+    for workflow in redescribed:
+        await _index_workflow(workflow, replace=True)
+
+
 async def create_workflow(session: Session, workflow: Workflow) -> Workflow:
     """Persist and index one workflow template."""
     with committing(session):
@@ -169,17 +181,6 @@ async def create_workflow(session: Session, workflow: Workflow) -> Workflow:
         await _index_workflow(workflow)
     session.refresh(workflow)
     return workflow
-
-
-async def create_workflows(session: Session, workflows: Sequence[Workflow]) -> list[Workflow]:
-    """Persist and index a batch before committing the database transaction."""
-    with committing(session):
-        saved_workflows = [workflow_crud.insert(session, workflow) for workflow in workflows]
-        for workflow in saved_workflows:
-            await _index_workflow(workflow)
-    for workflow in saved_workflows:
-        session.refresh(workflow)
-    return saved_workflows
 
 
 async def update_workflow(session: Session, uid: UUIDLike, data: WorkflowUpdate) -> Workflow:

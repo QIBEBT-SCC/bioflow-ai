@@ -281,6 +281,7 @@ def create_agent_run(
             agent_session,
             data.agent_name,
             data.text,
+            workflow_uid=data.workflow_uid,
             source_run_uid=data.source_run_uid,
             downstream_workflow_uid=data.downstream_workflow_uid,
             images=data.images,
@@ -450,6 +451,9 @@ def retry_agent_run(
             AgentName(old_run.agent_name),
             text,
             retry_of_uid=old_run.uid,
+            workflow_uid=agent_crud.editor_target(session, old_run.uid)
+            if old_run.agent_name in {AgentName.WORKFLOW_EDITOR, AgentName.AUTO}
+            else None,
             source_run_uid=target.source_run_uid if target is not None else None,
             downstream_workflow_uid=ds_target.downstream_workflow_uid if ds_target is not None else None,
             images=images,

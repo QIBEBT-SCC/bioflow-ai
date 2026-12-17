@@ -1,4 +1,4 @@
-"""Read queued user corrections at safe boundaries of a workflow build."""
+"""Read queued user corrections at safe boundaries of a workflow edit."""
 
 import asyncio
 import uuid
@@ -34,7 +34,7 @@ def _deliver(state: UserInputState, inputs: list[QueuedAgentInput]) -> dict[str,
             id=str(item.message_uid),
             content=(
                 '<user_update>\n'
-                'The user added this instruction during the current workflow build. '
+                'The user added this instruction during the current workflow edit. '
                 'Apply it to the remaining work and revise the plan or Todo list when needed.\n'
                 f'{item.text}\n</user_update>'
             ),
@@ -56,7 +56,7 @@ def _protect_request(request: ModelRequest) -> ModelRequest:
 
 
 class PendingUserInputMiddleware(AgentMiddleware[AgentState[Any], Any]):
-    """Deliver only to build coordinators, after their outstanding tools have returned.
+    """Deliver corrections to the editor after outstanding tools have returned.
 
     Args:
         close_inbox: Atomically stop accepting input when the agent produces its final answer.

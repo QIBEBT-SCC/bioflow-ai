@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import ProjectContext
-from bioflow_ai.llm.workflow_builder.drafts import snapshot_active_workflow
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.serialization import to_execution_scope
-from bioflow_ai.llm.workflow_builder.subgraphs import (
+from bioflow_ai.llm.workflow_editor.drafts import snapshot_active_workflow
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.serialization import to_execution_scope
+from bioflow_ai.llm.workflow_editor.subgraphs import (
     INPUT_NODE_ID,
     build_subgraph_definition,
     input_ports,

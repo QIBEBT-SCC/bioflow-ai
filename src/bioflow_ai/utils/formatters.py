@@ -87,7 +87,7 @@ def schema_to_description(schema_cls: type[BaseModel], indent: int = 0, _visited
     """将 Pydantic 模型(含嵌套子模型, 类型和默认值)转换为简洁的参数说明文档.
 
     由本模块内的 ``format_validation_error`` 与 ``manager_help_command`` 调用, 用于为
-    ``workflow_builder``, ``subgraph_builder`` 和 ``workflow_fixer`` 中的全部 manager 工具渲染参数说明.
+    ``workflow_editor``, ``subgraph_builder`` 中的全部 manager 工具渲染参数说明.
     """
     if _visited is None:
         _visited = set()
@@ -123,7 +123,7 @@ def schema_to_description(schema_cls: type[BaseModel], indent: int = 0, _visited
 def format_validation_error(action: str, e: ValidationError, schema_cls: type[BaseModel]) -> str:
     """将 Pydantic ``ValidationError`` 连同 ``schema_to_description`` 正确用法格式化为 Markdown.
 
-    使用位置: ``manager_help_command`` 以及 ``workflow_builder``, ``subgraph_builder``, ``workflow_fixer``
+    使用位置: ``manager_help_command`` 以及 ``workflow_editor``, ``subgraph_builder``
     所用的全部 manager 工具(``tool_node_manager``, ``resource_node_manager``,
     ``utility_node_manager``, ``workflow_manager``, ``subgraph_node_manager``,
     ``subgraph_interface_manager``).
@@ -147,8 +147,8 @@ def format_validation_error(action: str, e: ValidationError, schema_cls: type[Ba
 def format_code_inputs(inputs: list[dict[str, Any]]) -> str:
     """将 CODE 节点绑定的上游文件/文本参数与 ForEach manifest 契约格式化为可读的 Markdown 说明.
 
-    使用位置: ``services/code/coding.py`` 中的 ``run_coding_turn``, 在 ``workflow_builder``,
-    ``subgraph_builder`` 和 ``workflow_fixer`` 通过 ``utility_node_manager`` 执行
+    使用位置: ``services/code/coding.py`` 中的 ``run_coding_turn``, 在 ``workflow_editor``,
+    ``subgraph_builder`` 通过 ``utility_node_manager`` 执行
     ``add_new_code`` / ``update_code`` 时为 ``simple_coding`` 智能体构建输入契约提示词.
     """
     if not inputs:
@@ -191,7 +191,7 @@ def manager_help_command(
 ) -> Command:
     """统一处理 manager 工具的 ``action="help"`` 请求, 根据 ``valid_operates`` 自动生成参数文档.
 
-    使用位置: ``workflow_builder``, ``subgraph_builder`` 和 ``workflow_fixer`` 的全部 manager 工具
+    使用位置: ``workflow_editor``, ``subgraph_builder`` 的全部 manager 工具
     (``tool_node_manager``, ``resource_node_manager``, ``utility_node_manager``,
     ``workflow_manager``, ``subgraph_node_manager``, ``subgraph_interface_manager``).
     """
@@ -273,8 +273,7 @@ def node_formatter(
     """将已添加到工作流面板上的 ``BuildNode`` 实例格式化为紧凑 Markdown.
 
     按节点类型输出关键信息(Tool 命令/可改参数, CODE 摘要或围栏源码, Subgraph 摘要且不倾倒嵌套
-    workflow JSON, 以及输入输出句柄). 使用位置: ``workflow_builder``, ``subgraph_builder`` 和
-    ``workflow_fixer`` 中的 ``tool_node_manager``(``add``), ``resource_node_manager``(``add``),
+    workflow JSON, 以及输入输出句柄). 使用位置: ``workflow_editor``, ``subgraph_builder`` 中的 ``tool_node_manager``(``add``), ``resource_node_manager``(``add``),
     ``utility_node_manager``(``add_processor``, ``add_exist_code``, ``add_new_code``, ``add_note``,
     ``add_downstream_summary``) 和 ``workflow_manager``(``view_node``).
     """
@@ -329,7 +328,7 @@ def search_nodes_formatter(nodes: list[ToolNodePublic], mappers: BidirectionalMa
 
     通过 ``BidirectionalMapper`` 将数据库 UUID 映射为临时整数检索序号, 并输出执行模式
     ``tool_type``, 功能描述, 句柄, 完整命令预览以及可改/固定参数. 使用位置:
-    ``workflow_builder`` / ``subgraph_builder`` / ``workflow_fixer`` 的 ``tool_node_manager``
+    ``workflow_editor`` / ``subgraph_builder`` 的 ``tool_node_manager``
     (``search``, ``create``, ``_recheck_attempted_searches``), 以及 ``tool_agent`` 体系中的
     ``search_node``(``tool_validation.py``, 供 ``config_generator`` 使用), ``search_tools``
     (``vector_store.py``, 供 ``searcher/tool_node.py`` 使用) 与 ``CreateToolAgent``(``tool_creator.py``).
@@ -370,7 +369,7 @@ def format_marker_registry(
     """将项目内已持久化和草稿中声明的文件标记按分类格式化为 Markdown 列表.
 
     依次列出初始资源, 已发布工作流的 ``proj:<keyword>`` / ``sample:<tag>`` 标记以及当前未发布草稿中的标记.
-    使用位置: ``workflow_builder``, ``subgraph_builder`` 和 ``workflow_fixer`` 中的
+    使用位置: ``workflow_editor``, ``subgraph_builder`` 中的
     ``resource_node_manager``(``view_marks``).
     """
     draft_markers = [
@@ -433,7 +432,7 @@ def format_marker_registry(
 def format_interface_ports(ports: Sequence[InterfaceInput | InterfaceOutput]) -> list[str]:
     """将子图对外接口端口(``InterfaceInput`` / ``InterfaceOutput``)格式化为 Markdown 列表项.
 
-    使用位置: 本模块 ``format_subgraph_info``, 以及 ``workflow_builder`` / ``subgraph_builder`` 中的
+    使用位置: 本模块 ``format_subgraph_info``, 以及 ``workflow_editor`` / ``subgraph_builder`` 中的
     ``subgraph_node_manager``(``add``) 与 ``subgraph_interface_manager``(``save_subgraph``).
     """
     if not ports:
@@ -458,7 +457,7 @@ def format_subgraph_info(
 ) -> str:
     """将可复用子图 ``Workflow`` 摘要(基础信息, 容器镜像及可选输入输出端口)格式化为 Markdown.
 
-    使用位置: ``workflow_builder`` 与 ``subgraph_builder`` 中的 ``subgraph_node_manager``
+    使用位置: ``workflow_editor`` 与 ``subgraph_builder`` 中的 ``subgraph_node_manager``
     (``search``, ``view``, ``create``).
     """
     tools_text = ', '.join(tool_images) if tool_images else 'None'

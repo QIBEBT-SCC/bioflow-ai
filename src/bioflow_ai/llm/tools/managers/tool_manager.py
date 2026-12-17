@@ -21,8 +21,8 @@ from bioflow_ai.llm.middleware.limit import MaxRetriesError
 from bioflow_ai.llm.states import BuildEdge, BuildNode, CreateToolState
 from bioflow_ai.llm.tools.node_memory import node_memory_hint, node_memory_message
 from bioflow_ai.llm.tools.tool_catalog import SEARCH_RESULT_LIMIT, SearchToolSchema, search_catalog_nodes
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.node_ids import allocate_node_id
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.node_ids import allocate_node_id
 from bioflow_ai.schemas.tools import ToolNodePublic
 from bioflow_ai.services.tools.catalog import check_update_args
 from bioflow_ai.services.tools.input_format import build_container_command_preview
@@ -225,7 +225,7 @@ async def tool_node_manager(action: str, params: dict[str, Any], runtime: ToolRu
                 update={
                     'messages': [
                         ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-builder system prompt for available actions.',
+                            content=f'Unknown action: "{action}". Check the workflow-editor system prompt for available actions.',
                             tool_call_id=runtime.tool_call_id,
                         )
                     ]

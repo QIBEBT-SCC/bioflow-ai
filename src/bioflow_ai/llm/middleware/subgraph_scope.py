@@ -9,9 +9,10 @@ from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
-from bioflow_ai.llm.workflow_builder.subgraphs import INPUT_NODE_ID
+from bioflow_ai.llm.workflow_editor.subgraphs import INPUT_NODE_ID
 
 FORBIDDEN_WORKFLOW_ACTIONS = {
+    'open_workflow',
     'create_workflow_draft',
     'switch_workflow_draft',
     'delete_workflow_draft',
