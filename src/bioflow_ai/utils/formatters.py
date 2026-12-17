@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from bioflow_ai.llm.states import BuildNode, WorkflowDraft
     from bioflow_ai.models.project import ProjectFileMapping
     from bioflow_ai.models.resource import SampleFiles
-    from bioflow_ai.models.workflow import Workflow
+    from bioflow_ai.models.workflow import Subgraph
     from bioflow_ai.schemas.react_flow import InterfaceInput, InterfaceOutput
     from bioflow_ai.schemas.tools import Handle, ToolNodePublic
     from bioflow_ai.utils.uid_mapper import BidirectionalMapper
@@ -448,7 +448,7 @@ def format_interface_ports(ports: Sequence[InterfaceInput | InterfaceOutput]) ->
 
 
 def format_subgraph_info(
-    workflow: Workflow,
+    workflow: Subgraph,
     tool_images: Sequence[str],
     *,
     heading: str,

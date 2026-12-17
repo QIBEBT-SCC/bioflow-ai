@@ -151,7 +151,7 @@ def result_payload(
             database_ids=database_ids,
         )
         changes.extend({'resource': 'workflow', 'uid': uid, 'project_id': run.project_id} for uid in workflow_uids)
-        changes.extend({'resource': 'workflow', 'uid': uid} for uid in subgraph_uids)
+        changes.extend({'resource': 'subgraph', 'uid': uid} for uid in subgraph_uids)
         changes.extend({'resource': 'tool', 'uid': uid} for uid in tool_uids)
         changes.extend({'resource': 'database', 'id': value} for value in database_ids)
     elif run.agent_name == AgentName.TOOL_GENERATOR.value:

@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 from sqlalchemy.orm import Session
 
 from bioflow_ai.crud import project_file_mapping as mapping_crud
+from bioflow_ai.crud import project_workflow
 from bioflow_ai.models.project import ProjectFileMapping
-from bioflow_ai.models.workflow import Workflow
 from bioflow_ai.services._transaction import committing
 
 
@@ -83,6 +83,9 @@ def upsert_dynamic_mapping(
     description: str,
 ) -> ProjectFileMapping:
     """Create or replace one workflow-owned dynamic project mapping."""
+    if not project_workflow.exists(session, project_id, workflow_uid):
+        msg = 'Producer workflow does not belong to this project.'
+        raise DynamicProjectMappingConflictError(msg)
     mapping = mapping_crud.get_by_keyword(session, project_id, keyword)
     if mapping is not None and not mapping.is_dynamic:
         msg = f'Dynamic mark "{keyword}" conflicts with initial project resource "proj:{keyword}".'
@@ -91,7 +94,7 @@ def upsert_dynamic_mapping(
         mapping is not None
         and mapping.producer_workflow_uid != workflow_uid
         and mapping.producer_workflow_uid is not None
-        and session.get(Workflow, mapping.producer_workflow_uid) is not None
+        and project_workflow.exists(session, project_id, mapping.producer_workflow_uid)
     ):
         msg = f'Dynamic project mark "{keyword}" is already owned by workflow {mapping.producer_workflow_uid}.'
         raise DynamicProjectMappingConflictError(msg)

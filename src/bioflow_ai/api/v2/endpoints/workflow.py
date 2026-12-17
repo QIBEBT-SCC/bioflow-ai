@@ -36,9 +36,8 @@ from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.infrastructure.database import SessionDep, engine
 from bioflow_ai.infrastructure.redis.client import monitor_redis_client
 from bioflow_ai.models.project import Project
-from bioflow_ai.models.workflow import NodeRun, Workflow, WorkflowRun
+from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
 from bioflow_ai.schemas.project_workflow import WorkflowRunCancelResult, WorkflowRunResult
-from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.schemas.user import CurrentUser
 from bioflow_ai.schemas.user_config import UserRole
 from bioflow_ai.schemas.workflow_config import ExecutionScope, ToolOutput
@@ -110,7 +109,7 @@ from bioflow_ai.utils.file.paths import to_safe_path_segment
 if TYPE_CHECKING:
     from bioflow_ai.models.resource import Sample
 
-workflow_router = APIRouter()
+
 project_router = APIRouter()
 run_router = APIRouter()
 node_router = APIRouter()
@@ -127,6 +126,9 @@ def _owner_filter(user: CurrentUser) -> int | None:
 
 def _owned_run(session: Session, run_uid: uuid.UUID, user: CurrentUser) -> WorkflowRun:
     run = run_crud.get(session, run_uid)
+    if run is not None and run.project_id is not None:
+        _owned_project(session, run.project_id, user)
+        return run
     if run is None or (run.owner_id != user.id and not _is_admin(user)):
         raise HTTPException(HTTP_404_NOT_FOUND, 'Workflow run not found')
     return run
@@ -147,26 +149,11 @@ def _owned_project(session: Session, project_id: int, user: CurrentUser) -> Proj
     return project
 
 
-def _project_workflow(session: Session, project_id: int, workflow_uid: uuid.UUID) -> Workflow:
+def _project_workflow(session: Session, project_id: int, workflow_uid: uuid.UUID) -> ProjectWorkflow:
     project_workflow = project_workflow_crud.get(session, project_id, workflow_uid)
     if project_workflow is None:
         raise HTTPException(HTTP_404_NOT_FOUND, 'Workflow not found in this project')
-    return project_workflow.workflow
-
-
-@workflow_router.post('/run')
-def run_editor_workflow(
-    workflow: WorkflowDefinition,
-    session: SessionDep,
-    current_user: MemberDep,
-    template_name: str = 'unname',
-) -> WorkflowRunPublic:
-    """Start an editor run without rewriting graph node IDs."""
-    try:
-        run = runs.create_editor_run(session, workflow, template_name, current_user)
-    except WorkflowCompileError as error:
-        raise HTTPException(HTTP_400_BAD_REQUEST, str(error)) from error
-    return runs.to_public(session, run)
+    return project_workflow
 
 
 @project_router.post('/{project_id}/workflows/{workflow_uid}/run')
@@ -257,13 +244,12 @@ def head_project_workflow_runs_package(
     """Validate ownership and run availability before triggering a native ZIP download."""
     _owned_project(session, project_id, current_user)
     _project_workflow(session, project_id, workflow_uid)
-    owner_id = _owner_filter(current_user)
     try:
         runs.ensure_project_workflow_package_ready(
             session,
             project_id=project_id,
             workflow_uid=workflow_uid,
-            owner_id=owner_id,
+            owner_id=None,
         )
     except runs.WorkflowRunNotFoundError as error:
         raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
@@ -280,13 +266,12 @@ def package_project_workflow_runs(
     """Download only the current generation for each project/sample run."""
     _owned_project(session, project_id, current_user)
     workflow = _project_workflow(session, project_id, workflow_uid)
-    owner_id = _owner_filter(current_user)
     try:
         archive_path = runs.package_project_workflow_runs(
             session,
             project_id=project_id,
             workflow_uid=workflow_uid,
-            owner_id=owner_id,
+            owner_id=None,
         )
     except runs.WorkflowRunNotFoundError as error:
         raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
@@ -329,10 +314,9 @@ def list_project_runs(
 ) -> PaginatedWorkflowRuns:
     """List current workflow generations for one owned project."""
     _owned_project(session, project_id, current_user)
-    owner_id = _owner_filter(current_user)
     return runs.list_runs(
         session,
-        owner_id=owner_id,
+        owner_id=None,
         project_id=project_id,
         workflow_uid=workflow_uid,
         offset=offset,
@@ -348,8 +332,7 @@ def get_project_run_statistics(
 ) -> WorkflowRunStatistics:
     """Get aggregate workflow run states for an owned project."""
     _owned_project(session, project_id, current_user)
-    owner_id = _owner_filter(current_user)
-    return runs.run_statistics(session, owner_id=owner_id, project_id=project_id)
+    return runs.run_statistics(session, owner_id=None, project_id=project_id)
 
 
 @run_router.get('/{uid}/node-runs')
@@ -426,10 +409,19 @@ _SSE_KEEPALIVE_INTERVAL_TICKS = 15
 _SSE_STREAM_HEADERS = {'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'}
 
 
+def _can_stream(session: Session, run: WorkflowRun, owner_id: int, *, is_admin: bool) -> bool:
+    if is_admin:
+        return True
+    if run.project_id is None:
+        return run.owner_id == owner_id
+    project = session.get(Project, run.project_id)
+    return project is not None and project.owner_id == owner_id
+
+
 def _read_run_patch(uid: uuid.UUID, owner_id: int, *, is_admin: bool) -> WorkflowRunPatch | None:
     with Session(engine) as poll_session:
         run = run_crud.get(poll_session, uid)
-        if run is None or (run.owner_id != owner_id and not is_admin):
+        if run is None or not _can_stream(poll_session, run, owner_id, is_admin=is_admin):
             return None
         return runs.to_patch_state(poll_session, run)
 
@@ -965,7 +957,7 @@ def _read_node_log_tick(
         if node is None:
             return None
         run = run_crud.get(poll_session, node.run_uid)
-        if run is None or (run.owner_id != owner_id and not is_admin):
+        if run is None or not _can_stream(poll_session, run, owner_id, is_admin=is_admin):
             return None
         status = node.status
         path = node_log_path(node)

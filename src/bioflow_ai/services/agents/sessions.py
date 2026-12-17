@@ -222,6 +222,8 @@ def create_run(
         raise AgentServiceError(message, status_code=422)
     if node is not None and agent_name not in NODE_SUPPORTED_AGENTS:
         raise AgentServiceError(NODE_AGENT_ERROR, status_code=422)
+    if agent_session.project_id is not None:
+        _require_owned_project(session, agent_session.project_id, agent_session.owner_id)
     if agent_session.project_id is None and agent_name != AgentName.TOOL_GENERATOR:
         raise AgentServiceError(GLOBAL_SCOPE_ERROR, status_code=422)
     if source_run_uid is not None and downstream_workflow_uid is not None:
@@ -245,11 +247,7 @@ def create_run(
         if not allows_target:
             raise AgentServiceError(WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR, status_code=422)
         source_run = run_crud.get(session, source_run_uid)
-        if (
-            source_run is None
-            or (source_run.owner_id != agent_session.owner_id and not _is_admin_actor(session, agent_session.owner_id))
-            or source_run.project_id != agent_session.project_id
-        ):
+        if source_run is None or agent_session.project_id is None or source_run.project_id != agent_session.project_id:
             raise AgentServiceError(PROJECT_NOT_FOUND_ERROR, status_code=404)
         if node is not None:
             prepared_node = _resolve_node(session, source_run, node)

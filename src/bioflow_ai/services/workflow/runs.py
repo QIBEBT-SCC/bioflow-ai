@@ -24,9 +24,8 @@ from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.crud.tools import tool as tool_crud
 from bioflow_ai.models.resource import Sample
-from bioflow_ai.models.workflow import NodeRun, Workflow, WorkflowRun
+from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
 from bioflow_ai.schemas.project_workflow import WorkflowRunCancelResult, WorkflowRunResult
-from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.schemas.user import CurrentUser
 from bioflow_ai.schemas.workflow_run import (
     NodeRunData,
@@ -72,8 +71,8 @@ def _project_runs_root(project_id: int) -> Path:
     return Path(STORAGE_PATH).absolute() / 'proj' / str(project_id) / 'runs'
 
 
-def _project_output_root(project_id: int, workflow: Workflow, sample: Sample | None) -> Path:
-    segment = f'{to_safe_path_segment(workflow.name)}-{workflow.uid}'
+def _project_output_root(project_id: int, workflow: ProjectWorkflow, sample: Sample | None) -> Path:
+    segment = f'{to_safe_path_segment(workflow.name)}-{workflow.storage_uid}'
     root = _project_runs_root(project_id) / segment
     if sample is None:
         return root / 'project'
@@ -105,42 +104,12 @@ def _cleanup_stale_outputs(
             resolved.unlink(missing_ok=True)
 
 
-def create_editor_run(
-    session: Session,
-    workflow: WorkflowDefinition,
-    template_name: str,
-    current_user: CurrentUser,
-) -> WorkflowRun:
-    """Create a fresh ad-hoc run; graph IDs remain unchanged."""
-    run_uid = random_uid()
-    output_root = (
-        Path(STORAGE_PATH).absolute()
-        / f'{current_user.username}({current_user.id})'
-        / 'temporarily'
-        / to_safe_path_segment(template_name)
-        / str(run_uid)
-    )
-    run = WorkflowRun(
-        uid=run_uid,
-        generation=1,
-        name=f'temporarily-{template_name}',
-        owner_id=current_user.id,
-        base_dir=str(output_root / 'generation-1'),
-        workflow=workflow,
-    )
-    run_crud.insert(session, run)
-    session.flush()
-    compile_run(session, run, sample_name=None)
-    session.commit()
-    return run
-
-
 def _create_or_rerun_project_run(
     session: Session,
     *,
     project_id: int,
     project_name: str,
-    workflow: Workflow,
+    workflow: ProjectWorkflow,
     current_user: CurrentUser,
     sample: Sample | None,
     run_name_prefix: str | None,
@@ -228,24 +197,29 @@ def create_project_runs(
     *,
     project_id: int,
     project_name: str,
-    workflow: Workflow,
+    workflow: ProjectWorkflow,
     samples: Sequence[Sample | None],
     current_user: CurrentUser,
     run_name_prefix: str | None,
 ) -> WorkflowRunResult:
     """Atomically create or rerun all requested sample/project generations."""
     workflow_uid = workflow.uid
+    revision = workflow.revision
     run_uids: list[uuid.UUID] = []
     with committing(session):
-        if project_workflow_crud.get(session, project_id, workflow_uid, lock=True) is None:
+        locked = project_workflow_crud.get(session, project_id, workflow_uid, lock=True)
+        if locked is None:
             message = 'Workflow not found in this project'
             raise WorkflowRunNotFoundError(message)
+        if not locked.enabled or locked.revision != revision:
+            message = 'Workflow is disabled or changed. Refresh before running.'
+            raise WorkflowRunConflictError(message)
         for sample in samples:
             run = _create_or_rerun_project_run(
                 session,
                 project_id=project_id,
                 project_name=project_name,
-                workflow=workflow,
+                workflow=locked,
                 current_user=current_user,
                 sample=sample,
                 run_name_prefix=run_name_prefix,
@@ -255,7 +229,7 @@ def create_project_runs(
     return WorkflowRunResult(run_uids=run_uids, count=len(run_uids))
 
 
-def _delete_project_workflow_outputs(project_id: int, workflow_uid: uuid.UUID) -> None:
+def _delete_project_workflow_outputs(project_id: int, storage_uid: uuid.UUID) -> None:
     root = _project_runs_root(project_id)
     storage = Path(STORAGE_PATH).absolute()
     if root.resolve() != storage.resolve() / root.relative_to(storage):
@@ -266,16 +240,19 @@ def _delete_project_workflow_outputs(project_id: int, workflow_uid: uuid.UUID) -
     except FileNotFoundError:
         return
 
-    # The workflow name can change between generations. Its UID is stable across all output directories.
+    # The workflow name can change between generations. Its storage key is stable across all output directories.
     for directory in directories:
-        if directory.name.endswith(f'-{workflow_uid}'):
+        if directory.name.endswith(f'-{storage_uid}'):
             shutil.rmtree(directory)
 
 
-def reset_project_workflow_runs(session: Session, project_id: int, workflow_uid: uuid.UUID) -> None:
+def reset_project_workflow_runs(
+    session: Session, project_id: int, workflow_uid: uuid.UUID, *, delete_definition: bool = False
+) -> None:
     """Delete settled runs, their dynamic file references, and all local generations."""
     with committing(session):
-        if project_workflow_crud.get(session, project_id, workflow_uid, lock=True) is None:
+        locked = project_workflow_crud.get(session, project_id, workflow_uid, lock=True)
+        if locked is None:
             message = 'Workflow not found in this project'
             raise WorkflowRunNotFoundError(message)
         current_runs = run_crud.list_for_workflow(
@@ -290,7 +267,9 @@ def reset_project_workflow_runs(session: Session, project_id: int, workflow_uid:
         remove_sample_collection_entries(removed)
         run_crud.delete_for_workflow(session, project_id, workflow_uid)
         # Keep the records available for retry if output cleanup fails.
-        _delete_project_workflow_outputs(project_id, workflow_uid)
+        _delete_project_workflow_outputs(project_id, locked.storage_uid)
+        if delete_definition:
+            session.delete(locked)
 
 
 def cancel_workflow_run(session: Session, run_uid: uuid.UUID) -> WorkflowRun:
@@ -321,7 +300,8 @@ def cancel_project_workflow_runs(
     cancelled_run_uids: list[uuid.UUID] = []
     running_node_uids: list[uuid.UUID] = []
     with committing(session):
-        if project_workflow_crud.get(session, project_id, workflow_uid, lock=True) is None:
+        locked = project_workflow_crud.get(session, project_id, workflow_uid, lock=True)
+        if locked is None:
             message = 'Workflow not found in this project'
             raise WorkflowRunNotFoundError(message)
         unsettled_runs = run_crud.list_unsettled_for_workflow(

@@ -22,8 +22,7 @@ from bioflow_ai.llm.workflow_editor.subgraphs import (
     input_ports,
     input_source,
 )
-from bioflow_ai.models.workflow import Workflow
-from bioflow_ai.schemas.workflow_config import WorkflowType
+from bioflow_ai.models.workflow import Subgraph
 from bioflow_ai.services.workflow import catalog as workflow_catalog
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation.adapters import build_graph, subgraph_graph
@@ -233,7 +232,7 @@ def _format_saved_subgraph(uid: uuid.UUID, interface: Any) -> str:
 async def _save_subgraph(runtime: ToolRuntime[ProjectContext]) -> Command:
     if runtime.state.get('subgraph_uid'):
         with Session(engine) as session:
-            saved = session.get(Workflow, runtime.state['subgraph_uid'])
+            saved = session.get(Subgraph, runtime.state['subgraph_uid'])
             if saved is None or saved.owner_id != runtime.context.user_id:
                 return _message(runtime, 'Previously saved subgraph is unavailable.')
             return _message(runtime, _format_saved_subgraph(saved.uid, saved.workflow.interface))
@@ -266,23 +265,22 @@ async def _save_subgraph(runtime: ToolRuntime[ProjectContext]) -> Command:
     uid = uuid.uuid5(uuid.NAMESPACE_URL, f'bioflow-subgraph:{creation_id}')
     now = datetime.datetime.now(datetime.UTC)
     with Session(engine) as session:
-        existing = session.get(Workflow, uid)
+        existing = session.get(Subgraph, uid)
         if existing is not None:
-            if existing.owner_id != runtime.context.user_id or existing.wf_type != WorkflowType.SUBMODULE:
+            if existing.owner_id != runtime.context.user_id:
                 return _message(runtime, 'Subgraph creation ID conflicts with an inaccessible record.')
             saved = existing
         else:
             saved = await workflow_catalog.create_workflow(
                 session,
-                Workflow(
+                Subgraph(
                     uid=uid,
                     name=f'{now:%y%m%d}_{draft.name}(AI)',
                     description=draft.description,
                     owner_id=runtime.context.user_id,
-                    wf_type=WorkflowType.SUBMODULE,
                     execution_scope=to_execution_scope(draft.execution_scope),
                     workflow=definition,
-                    public=True,
+                    public=False,
                 ),
             )
     return _message(

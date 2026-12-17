@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, load_only
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import WorkflowAssistantContext
 from bioflow_ai.llm.tools.container import resolve_workflow_run
-from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, Workflow, WorkflowRun
+from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
 from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.schemas.workflow_run import NodeRunStatus, RunStatus
 from bioflow_ai.services.workflow.node_details import describe_node
@@ -323,11 +323,10 @@ def _project_workflow_payload(
 
     with Session(engine) as session:
         if action == 'list':
-            rows = session.execute(
-                select(ProjectWorkflow, Workflow)
-                .join(Workflow, ProjectWorkflow.workflow_uid == Workflow.uid)
+            rows = session.scalars(
+                select(ProjectWorkflow)
                 .where(ProjectWorkflow.project_id == context.project_id)
-                .order_by(ProjectWorkflow.import_time, Workflow.name, Workflow.uid)
+                .order_by(ProjectWorkflow.create_time, ProjectWorkflow.name, ProjectWorkflow.uid)
                 .offset(offset)
                 .limit(limit + 1)
             ).all()
@@ -339,12 +338,12 @@ def _project_workflow_payload(
                         'workflow_uid': str(workflow.uid),
                         'name': workflow.name,
                         'execution_scope': workflow.execution_scope.name.lower(),
-                        'enabled': association.enabled,
+                        'enabled': workflow.enabled,
                         'is_current': context.workflow_uid == str(workflow.uid),
                         'description': workflow.description,
                         'node_count': len(workflow.workflow.nodes),
                     }
-                    for association, workflow in rows[:limit]
+                    for workflow in rows[:limit]
                 ],
             }
 
@@ -356,16 +355,14 @@ def _project_workflow_payload(
             return {'error': 'Invalid workflow_uid.'}
 
         row = session.execute(
-            select(ProjectWorkflow, Workflow)
-            .join(Workflow, ProjectWorkflow.workflow_uid == Workflow.uid)
-            .where(
+            select(ProjectWorkflow).where(
                 ProjectWorkflow.project_id == context.project_id,
-                ProjectWorkflow.workflow_uid == parsed_uid,
+                ProjectWorkflow.uid == parsed_uid,
             )
         ).first()
         if row is None:
             return {'error': f'Workflow not found in this project: {workflow_uid}'}
-        association, workflow = row
+        workflow = row[0]
 
         path = tuple(subgraph_path or ())
         try:
@@ -403,9 +400,9 @@ def _project_workflow_payload(
                 'workflow_uid': str(workflow.uid),
                 'name': workflow.name,
                 'execution_scope': workflow.execution_scope.name.lower(),
-                'enabled': association.enabled,
+                'enabled': workflow.enabled,
                 'is_current': context.workflow_uid == str(workflow.uid),
-                'source': 'project_template',
+                'source': 'project_workflow',
             },
             'subgraph_path': list(path),
             'nodes': nodes,
@@ -434,7 +431,7 @@ def project_workflow_reader(
     *,
     upstream_depth: int = 0,
 ) -> str:
-    """List or inspect static workflow templates belonging to the current project.
+    """List or inspect static workflows belonging to the current project.
 
     Reads database workflow definitions (including disabled workflows) within the current
     project without runtime statuses, logs, or recorded outputs. Use ``list`` to discover
@@ -447,7 +444,7 @@ def project_workflow_reader(
             ``node`` returns static configuration, commands, code, and input/output handles for one node.
         workflow_uid: Workflow UID returned by ``list``, required for ``overview`` and ``node``.
         node_id: Local node ID, required for ``node`` and for ``overview`` when ``upstream_depth`` is set.
-        subgraph_path: Nested subgraph node IDs to enter in the selected workflow template.
+        subgraph_path: Nested subgraph node IDs to enter in the selected workflow.
         offset: First workflow or scoped node to list. Follow ``next_offset`` when present.
         limit: Maximum workflows or scoped nodes to list (1 to 100, default 20).
         upstream_depth: Overview only. Number of upstream edge hops from ``node_id`` (default 0).

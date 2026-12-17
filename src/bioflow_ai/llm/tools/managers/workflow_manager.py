@@ -460,6 +460,11 @@ def _delete_workflow_draft(draft_id: str, runtime: ToolRuntime[ProjectContext]) 
             )
         ],
     }
+    # A later draft can reuse the discarded copy's ID.
+    if draft_id in runtime.state.get('editor_originals', {}):
+        originals = dict(runtime.state['editor_originals'])
+        del originals[draft_id]
+        update['editor_originals'] = originals
     if runtime.state.get('active_workflow_id') == draft_id:
         update.update(
             {

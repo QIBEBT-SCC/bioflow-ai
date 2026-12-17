@@ -2,13 +2,13 @@
 
 from bioflow_ai.llm.states import WorkflowDraft
 from bioflow_ai.llm.workflow_editor.serialization import format_execution_scope
-from bioflow_ai.models.workflow import Workflow
+from bioflow_ai.models.workflow import ProjectWorkflow
 
 
 def format_workflow_drafts(drafts: list[WorkflowDraft], active_workflow_id: str | None) -> str:
     """Format draft summaries for the workflow manager tool."""
     if not drafts:
-        return 'No drafts yet. Open a project template or create a new draft.'
+        return 'No drafts yet. Open a project workflow or create a new draft.'
 
     lines = ['## Workflow Drafts']
     for draft in drafts:
@@ -21,7 +21,7 @@ def format_workflow_drafts(drafts: list[WorkflowDraft], active_workflow_id: str 
     return '\n'.join(lines)
 
 
-def format_saved_workflows(workflows: list[Workflow]) -> str:
+def format_saved_workflows(workflows: list[ProjectWorkflow]) -> str:
     """Format saved workflow records for the tool response."""
     saved_lines = '\n'.join(
         f'- {workflow.name} (`{format_execution_scope(workflow.execution_scope)}`): `{workflow.uid}`'

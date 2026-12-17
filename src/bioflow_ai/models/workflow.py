@@ -17,39 +17,47 @@ from bioflow_ai.schemas.workflow_run import NodeRunStatus, RunStatus
 from bioflow_ai.utils.system import random_uid, utc_now
 
 
-class Workflow(Base):
-    """Reusable workflow definition edited by users and agents."""
-
-    __tablename__ = 'workflows'
-
+class GraphFields:
     uid: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=random_uid)
     name: Mapped[str]
-    owner_id: Mapped[int] = mapped_column(ForeignKey(User.id))
     description: Mapped[str]
-    wf_type: Mapped[WorkflowType] = mapped_column(IntEnumType(WorkflowType), nullable=False)
     execution_scope: Mapped[ExecutionScope] = mapped_column(
-        IntEnumType(ExecutionScope),
-        default=ExecutionScope.SAMPLE_LEVEL,
-        nullable=False,
+        IntEnumType(ExecutionScope), default=ExecutionScope.SAMPLE_LEVEL
     )
-    workflow: Mapped[WorkflowDefinition] = mapped_column(PydanticJson(WorkflowDefinition), nullable=False)
+    workflow: Mapped[WorkflowDefinition] = mapped_column(PydanticJson(WorkflowDefinition))
+    create_time: Mapped[datetime] = mapped_column(default=utc_now)
+
+
+class WorkflowTemplate(GraphFields, Base):
+    """Public snapshot, independent of its publishing project."""
+
+    __tablename__ = 'workflow_templates'
+    __table_args__ = (Index('ix_workflow_templates_created', 'create_time', 'uid'),)
+    owner_id: Mapped[int] = mapped_column(ForeignKey(User.id), index=True)
+    wf_type = WorkflowType.TEMPLATE
+    public = True
+
+
+class Subgraph(GraphFields, Base):
+    __tablename__ = 'subgraphs'
+    __table_args__ = (Index('ix_subgraphs_created', 'create_time', 'uid'),)
+    owner_id: Mapped[int] = mapped_column(ForeignKey(User.id), index=True)
     public: Mapped[bool] = mapped_column(default=False)
+    wf_type = WorkflowType.SUBMODULE
 
-    owner: Mapped[User] = relationship(User)
 
-
-class ProjectWorkflow(Base):
-    """Project-to-workflow template association."""
-
+class ProjectWorkflow(GraphFields, Base):
     __tablename__ = 'project_workflows'
-
-    project_id: Mapped[int] = mapped_column(ForeignKey(Project.id, ondelete='CASCADE'), primary_key=True)
-    workflow_uid: Mapped[uuid.UUID] = mapped_column(ForeignKey(Workflow.uid, ondelete='CASCADE'), primary_key=True)
-    import_time: Mapped[datetime] = mapped_column(default=utc_now)
+    __table_args__ = (
+        Index('ix_project_workflows_created', 'project_id', 'create_time', 'uid'),
+        UniqueConstraint('project_id', 'storage_uid', name='uq_project_workflow_storage'),
+    )
+    project_id: Mapped[int] = mapped_column(ForeignKey(Project.id, ondelete='CASCADE'))
+    storage_uid: Mapped[uuid.UUID] = mapped_column(default=random_uid)
     enabled: Mapped[bool] = mapped_column(default=True)
-
-    project: Mapped[Project] = relationship(Project)
-    workflow: Mapped[Workflow] = relationship(Workflow)
+    update_time: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
+    revision: Mapped[int] = mapped_column(default=1)
+    __mapper_args__ = {'version_id_col': revision}  # noqa: RUF012
 
 
 class WorkflowRun(Base):
@@ -82,7 +90,7 @@ class WorkflowRun(Base):
     owner_id: Mapped[int] = mapped_column(ForeignKey(User.id))
     project_id: Mapped[int | None] = mapped_column(ForeignKey(Project.id, ondelete='CASCADE'), default=None)
     workflow_uid: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey(Workflow.uid, ondelete='SET NULL'),
+        ForeignKey(ProjectWorkflow.uid, ondelete='SET NULL'),
         default=None,
     )
     sample_uid: Mapped[uuid.UUID | None] = mapped_column(ForeignKey(Sample.uid, ondelete='SET NULL'), default=None)

@@ -64,7 +64,7 @@ def workflow_document(
         ]
     )
     target_workflow_uid = None
-    if state.get('active_workflow_id') in state.get('editor_originals', {}):
+    if 'version' in state.get('editor_originals', {}).get(state.get('active_workflow_id'), {}):
         target_workflow_uid = state['active_workflow_id']
     with Session(engine) as session:
         return resolve_workflow(

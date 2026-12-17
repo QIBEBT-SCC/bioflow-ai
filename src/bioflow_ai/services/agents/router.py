@@ -49,8 +49,8 @@ REDIRECT_NO_RUNS_EN = (
 _PROJECT_SYSTEM_PROMPT = """Classify the latest project chat request. Use recent conversation to resolve confirmations.
 Return exactly one JSON field "route" with one of the following values:
 
-- "workflow-editor": Create or change upstream workflow templates, including confirming a build from the approved plan, copying a workflow, changing parameters, nodes, code or connections, or applying a known fix. A plan is optional for explicit template requests. On a template page, also use this route for questions about the selected graph itself.
-- "workflow-run-help": The user needs a specific execution to inspect logs, results or a failure, including vague requests to diagnose and repair a failed run. A selected template is not a run. Concrete edits that need no run evidence go to workflow-editor.
+- "workflow-editor": Create or change upstream project workflows, including confirming a build from the approved plan, copying a workflow, changing parameters, nodes, code or connections, or applying a known fix. A plan is optional for explicit workflow requests. On a workflow page, also use this route for questions about the selected graph itself.
+- "workflow-run-help": The user needs a specific execution to inspect logs, results or a failure, including vague requests to diagnose and repair a failed run. A selected workflow is not a run. Concrete edits that need no run evidence go to workflow-editor.
 - "downstream-builder": Perform downstream analysis, statistics or plotting on upstream results.
 - "project-planner": Register samples, discuss or change an analysis plan, answer general questions, or plan a broad analysis without a concrete workflow request. Use this route when uncertain."""
 
@@ -58,7 +58,7 @@ Return exactly one JSON field "route" with one of the following values:
 _WORKFLOW_RUN_SYSTEM_PROMPT = """You are a fast routing classifier inside a specific workflow run instance page.
 Two agents are available:
 - "workflow-assistant": Read-only assistant that answers questions about the workflow/run, inspects logs/outputs, diagnoses problems, and writes a diagnosis report.
-- "workflow-editor": Editing agent that modifies the workflow template (parameters, nodes, edges, code, subgraphs).
+- "workflow-editor": Editing agent that modifies the project workflow (parameters, nodes, edges, code, subgraphs).
 
 Decide which agent should handle the user's latest request and output valid JSON matching {"route": "<choice>"}:
 
@@ -82,7 +82,7 @@ class RouteDecision(BaseModel):
 
 
 class ProjectChoice(BaseModel):
-    """Routes available at the project root and on a template page."""
+    """Routes available at the project root and on a workflow page."""
 
     route: Literal['project-planner', 'workflow-editor', 'downstream-builder', 'workflow-run-help']
 
@@ -294,7 +294,7 @@ async def _classify[T: BaseModel](
 def _build_project_root_prompt(ctx: RoutingContext) -> str:
     history_block = '\n'.join(ctx.history_lines) if ctx.history_lines else '(none)'
     return (
-        f'selected_template_uid: {ctx.workflow_uid or "(none)"}\n'
+        f'selected_workflow_uid: {ctx.workflow_uid or "(none)"}\n'
         f'has_plan_and_samples: {str(ctx.has_plan).lower()}\n'
         f'has_workflow_runs: {str(ctx.has_runs).lower()}\n'
         f'has_upstream_dynamic_outputs: {str(ctx.has_upstream_dynamic_outputs).lower()}\n'

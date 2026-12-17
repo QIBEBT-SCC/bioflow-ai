@@ -40,7 +40,7 @@ class AgentSpec(BaseModel):
 
 AGENTS: dict[RouteTask, AgentSpec] = {
     'workflow-editor': AgentSpec(
-        description='Create, edit and repair upstream project workflow templates.',
+        description='Create, edit and repair upstream project workflows.',
         factory=build_workflow_editor,
     ),
     'workflow-assistant': AgentSpec(

@@ -372,29 +372,43 @@ CREATE TABLE IF NOT EXISTS codes
 );
 
 -- 工作流相关
-CREATE TABLE IF NOT EXISTS workflows
-(
-    uid             uuid    NOT NULL,
-    name            VARCHAR NOT NULL,
-    owner_id        INTEGER NOT NULL,
-    description     VARCHAR NOT NULL,
-    wf_type         INTEGER NOT NULL,
-    execution_scope INTEGER NOT NULL,
-    workflow        jsonb    NOT NULL,
-    public          BOOLEAN NOT NULL,
-    PRIMARY KEY (uid),
-    FOREIGN KEY (owner_id) REFERENCES users
-);
-
 CREATE TABLE IF NOT EXISTS project_workflows
 (
-    project_id   INTEGER                  NOT NULL,
-    workflow_uid uuid                     NOT NULL,
-    import_time  TIMESTAMP                NOT NULL,
-    enabled      BOOLEAN                  NOT NULL,
-    PRIMARY KEY (project_id, workflow_uid),
-    FOREIGN KEY (project_id) REFERENCES projects ON DELETE CASCADE,
-    FOREIGN KEY (workflow_uid) REFERENCES workflows (uid) ON DELETE CASCADE
+    uid             uuid PRIMARY KEY,
+    project_id      INTEGER NOT NULL REFERENCES projects ON DELETE CASCADE,
+    storage_uid     uuid NOT NULL,
+    name            VARCHAR NOT NULL,
+    description     VARCHAR NOT NULL,
+    execution_scope INTEGER NOT NULL,
+    workflow        jsonb NOT NULL,
+    enabled         BOOLEAN NOT NULL,
+    create_time     TIMESTAMP NOT NULL,
+    update_time     TIMESTAMP NOT NULL,
+    revision        INTEGER NOT NULL,
+    CONSTRAINT uq_project_workflow_storage UNIQUE (project_id, storage_uid)
+);
+
+CREATE TABLE IF NOT EXISTS workflow_templates
+(
+    uid             uuid PRIMARY KEY,
+    owner_id        INTEGER NOT NULL REFERENCES users,
+    name            VARCHAR NOT NULL,
+    description     VARCHAR NOT NULL,
+    execution_scope INTEGER NOT NULL,
+    workflow        jsonb NOT NULL,
+    create_time     TIMESTAMP NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subgraphs
+(
+    uid             uuid PRIMARY KEY,
+    owner_id        INTEGER NOT NULL REFERENCES users,
+    name            VARCHAR NOT NULL,
+    description     VARCHAR NOT NULL,
+    execution_scope INTEGER NOT NULL,
+    workflow        jsonb NOT NULL,
+    public          BOOLEAN NOT NULL,
+    create_time     TIMESTAMP NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS workflow_runs
@@ -421,7 +435,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs
     PRIMARY KEY (uid),
     FOREIGN KEY (owner_id) REFERENCES users,
     FOREIGN KEY (project_id) REFERENCES projects ON DELETE CASCADE,
-    FOREIGN KEY (workflow_uid) REFERENCES workflows ON DELETE SET NULL,
+    FOREIGN KEY (workflow_uid) REFERENCES project_workflows ON DELETE SET NULL,
     FOREIGN KEY (sample_uid) REFERENCES samples ON DELETE SET NULL
 );
 

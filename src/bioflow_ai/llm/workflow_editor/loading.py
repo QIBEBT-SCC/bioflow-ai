@@ -1,4 +1,4 @@
-"""Load a persisted workflow template into workflow-editor editing state."""
+"""Load a persisted project workflow into workflow-editor editing state."""
 
 import uuid
 
@@ -141,7 +141,7 @@ def load_workflow_draft(
     preserve_ids: bool = False,
     catalog: dict[str, WorkflowToolDefinition] | None = None,
 ) -> LoadedWorkflowDraft:
-    """Restore a persisted definition as the single active Fix draft."""
+    """Restore a persisted definition as an editable draft."""
     if catalog is None:
         catalog = get_tool_definitions_sync(session, collect_tool_uids(workflow))
     nodes: list[BuildNode] = []
@@ -180,7 +180,7 @@ def load_workflow_draft(
     scope = 'project_level' if execution_scope == ExecutionScope.PROJECT_LEVEL else 'sample_level'
     return LoadedWorkflowDraft(
         draft=WorkflowDraft(
-            draft_id='loaded_template',
+            draft_id='loaded_workflow',
             name=name,
             description=description,
             execution_scope=scope,

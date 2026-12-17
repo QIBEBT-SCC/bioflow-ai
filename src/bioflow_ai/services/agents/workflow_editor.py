@@ -17,26 +17,26 @@ from bioflow_ai.models.workflow import WorkflowRun
 from bioflow_ai.services.agents.project_documents import PLAN_FILENAME, SAMPLES_FILENAME
 from bioflow_ai.services.workflow.diagnosis import load_latest_diagnosis_report
 
-SOURCE_PATH_NOT_FOUND_ERROR = 'The source batch subgraph no longer matches the current workflow template.'
+SOURCE_PATH_NOT_FOUND_ERROR = 'The source batch subgraph no longer matches the current project workflow.'
 
 
-def resolve_template_run(session: Session, source_run: WorkflowRun) -> tuple[WorkflowRun, list[str]]:
-    """Resolve a ForEach invocation to its parent template and embedded path."""
-    template_run = source_run
+def resolve_root_run(session: Session, source_run: WorkflowRun) -> tuple[WorkflowRun, list[str]]:
+    """Resolve a ForEach invocation to its parent workflow and embedded path."""
+    root_run = source_run
     source_subgraph_path: list[str] = []
     if source_run.parent_node_uid is not None:
         parent_node = node_run_crud.get(session, source_run.parent_node_uid)
         parent_run = run_crud.get(session, parent_node.run_uid) if parent_node else None
         if parent_node is None or parent_run is None or parent_node.node_type != 'foreach':
             raise ValueError(SOURCE_PATH_NOT_FOUND_ERROR)
-        template_run = parent_run
+        root_run = parent_run
         runtime_id = parent_node.definition_node_id
         source_subgraph_path = (
             [unquote(part) for part in runtime_id.removeprefix('@subgraph/').split('/')]
             if runtime_id.startswith('@subgraph/')
             else [runtime_id]
         )
-    return template_run, source_subgraph_path
+    return root_run, source_subgraph_path
 
 
 def prepare_editor(
@@ -50,7 +50,7 @@ def prepare_editor(
     *,
     resumed: bool,
 ) -> tuple[WorkflowEditorContext, dict[str, Any] | None]:
-    """Keep run evidence separate from the live template opened by the editor."""
+    """Keep run evidence separate from the live workflow opened by the editor."""
     if run.project_id is None:
         msg = 'Editor requires a project.'
         raise ValueError(msg)
@@ -61,8 +61,8 @@ def prepare_editor(
         msg = 'The selected run is no longer available.'
         raise ValueError(msg)
     if source:
-        template, path = resolve_template_run(session, source)
-        uid = template.workflow_uid
+        workflow, path = resolve_root_run(session, source)
+        uid = workflow.workflow_uid
     context = WorkflowEditorContext(
         user_id=run.agent_session.owner_id,
         language=language,

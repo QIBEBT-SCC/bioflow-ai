@@ -23,15 +23,14 @@ from bioflow_ai.llm.workflow_editor.messages import format_saved_workflows
 from bioflow_ai.llm.workflow_editor.persistence import new_workflow
 from bioflow_ai.llm.workflow_editor.restore import restore_workflow_definition
 from bioflow_ai.llm.workflow_editor.serialization import to_execution_scope
-from bioflow_ai.models.workflow import ProjectWorkflow, Workflow
-from bioflow_ai.schemas.workflow_config import WorkflowType
-from bioflow_ai.services.workflow.catalog import index_edited_workflows
+from bioflow_ai.models.workflow import ProjectWorkflow
+from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.utils.system import utc_now
 
 
 class OpenWorkflow(BaseModel):
-    """Load a project template. Use copy_name only to create a separate copy."""
+    """Load a project workflow. Use copy_name only to create a separate copy."""
 
     model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
     workflow_uid: uuid.UUID
@@ -50,27 +49,28 @@ def _digest(data: Any) -> str:
     return hashlib.sha256(orjson.dumps(data, option=orjson.OPT_SORT_KEYS)).hexdigest()
 
 
-def _version(workflow: Workflow) -> str:
+def _version(workflow: ProjectWorkflow) -> str:
     return _digest(
-        [workflow.name, workflow.description, int(workflow.execution_scope), workflow.workflow.model_dump(mode='json')]
+        [
+            workflow.revision,
+            workflow.name,
+            workflow.description,
+            int(workflow.execution_scope),
+            workflow.workflow.model_dump(mode='json'),
+        ]
     )
 
 
-def _template(session: Session, context: WorkflowEditorContext, uid: uuid.UUID, *, lock: bool) -> Workflow:
-    link = project_workflow.get(session, context.project_id, uid, lock=lock)
-    workflow = session.get(Workflow, uid, with_for_update=lock) if link else None
-    if (
-        workflow is None
-        or workflow.wf_type != WorkflowType.TEMPLATE
-        or (workflow.owner_id != context.user_id and (lock or not workflow.public))
-    ):
-        msg = 'Template unavailable or not editable in this project.'
+def _project_flow(session: Session, context: WorkflowEditorContext, uid: uuid.UUID, *, lock: bool) -> ProjectWorkflow:
+    workflow = project_workflow.get(session, context.project_id, uid, lock=lock)
+    if workflow is None:
+        msg = 'Workflow unavailable in this project.'
         raise ValueError(msg)
     return workflow
 
 
 def open_workflow(params: OpenWorkflow, runtime: ToolRuntime[WorkflowEditorContext]) -> Command:
-    """Open an existing template once, or explicitly make an independent draft."""
+    """Open an existing workflow once, or explicitly make an independent draft."""
     state = runtime.state
     drafts = snapshot_active_workflow(state)
     originals = dict(state.get('editor_originals', {}))
@@ -83,10 +83,7 @@ def open_workflow(params: OpenWorkflow, runtime: ToolRuntime[WorkflowEditorConte
         raise ValueError(msg)
     if draft_id not in drafts:
         with Session(engine) as session:
-            workflow = _template(session, runtime.context, params.workflow_uid, lock=False)
-            if workflow.owner_id != runtime.context.user_id and not params.copy_name:
-                msg = 'This template belongs to another user. Ask before creating a named copy.'
-                raise ValueError(msg)
+            workflow = _project_flow(session, runtime.context, params.workflow_uid, lock=False)
             loaded = load_workflow_draft(
                 workflow.workflow,
                 name=params.copy_name or workflow.name,
@@ -96,13 +93,15 @@ def open_workflow(params: OpenWorkflow, runtime: ToolRuntime[WorkflowEditorConte
             )
             draft = loaded.draft.model_copy(update={'draft_id': draft_id})
             drafts[draft_id] = draft
-            if not params.copy_name:
-                originals[uid] = {
-                    'version': _version(workflow),
-                    'draft': _digest(draft.model_dump(mode='json', exclude={'next_node_index'})),
-                    'panel': _digest(draft.model_dump(mode='json', include={'nodes', 'edges', 'interface'})),
-                    'mapping': loaded.node_id_mapping,
-                }
+            originals[draft_id] = {
+                'draft': _digest(draft.model_dump(mode='json', exclude={'next_node_index'})),
+                'panel': _digest(draft.model_dump(mode='json', include={'nodes', 'edges', 'interface'})),
+                'mapping': loaded.node_id_mapping,
+            }
+            if params.copy_name:
+                originals[draft_id]['snapshot'] = workflow.workflow.model_dump(mode='json')
+            else:
+                originals[draft_id]['version'] = _version(workflow)
     draft = drafts[draft_id]
     mapping = originals.get(draft_id, {}).get('mapping', {})
     translated = {key: value for key, value in mapping.items() if key != value}
@@ -120,40 +119,37 @@ def open_workflow(params: OpenWorkflow, runtime: ToolRuntime[WorkflowEditorConte
     )
 
 
+def _edited_graph(draft: WorkflowDraft, original: WorkflowDefinition, baseline: dict[str, Any]) -> WorkflowDefinition:
+    if _digest(draft.model_dump(mode='json', include={'nodes', 'edges', 'interface'})) == baseline['panel']:
+        return original
+    return restore_workflow_definition(draft.nodes, draft.edges, original, baseline['mapping'])[0]
+
+
 async def _persist(
     session: Session,
     context: WorkflowEditorContext,
     drafts: dict[str, WorkflowDraft],
     originals: dict[str, dict[str, Any]],
-) -> tuple[list[Workflow], list[Workflow]]:
-    created: list[Workflow] = []
-    changed: list[Workflow] = []
-    renamed: list[Workflow] = []
-    redescribed: list[Workflow] = []
+) -> tuple[list[ProjectWorkflow], list[ProjectWorkflow]]:
+    created: list[ProjectWorkflow] = []
+    changed: list[ProjectWorkflow] = []
     now = utc_now()
     # Acquire locks in stable order even when two users opened their drafts in opposite order.
     names: set[str] = set()
     for key in sorted(drafts):
         draft = drafts[key]
         baseline = originals.get(key)
-        if baseline:
+        if baseline and 'version' in baseline:
             if baseline['draft'] == _digest(draft.model_dump(mode='json', exclude={'next_node_index'})):
                 continue
-            workflow = _template(session, context, uuid.UUID(key), lock=True)
+            workflow = _project_flow(session, context, uuid.UUID(key), lock=True)
             if _version(workflow) != baseline['version']:
-                msg = f'Template {key} changed after opening. Discard the stale draft and load it again.'
+                msg = f'Workflow {key} changed after opening. Discard the stale draft and load it again.'
                 raise ValueError(msg)
-            graph = workflow.workflow
-            if _digest(draft.model_dump(mode='json', include={'nodes', 'edges', 'interface'})) != baseline['panel']:
-                graph, _ = restore_workflow_definition(draft.nodes, draft.edges, workflow.workflow, baseline['mapping'])
-            if workflow.description != draft.description:
-                redescribed.append(workflow)
-            elif workflow.name != draft.name:
-                renamed.append(workflow)
             workflow.name = draft.name
             workflow.description = draft.description
             workflow.execution_scope = to_execution_scope(draft.execution_scope)
-            workflow.workflow = graph
+            workflow.workflow = _edited_graph(draft, workflow.workflow, baseline)
             if _version(workflow) == baseline['version']:
                 continue
             changed.append(workflow)
@@ -163,7 +159,9 @@ async def _persist(
                 msg = 'New drafts require unique non-empty names.'
                 raise ValueError(msg)
             names.add(name)
-            workflow = new_workflow(draft, context.user_id, now)
+            snapshot = WorkflowDefinition.model_validate(baseline['snapshot']) if baseline else None
+            graph = _edited_graph(draft, snapshot, baseline) if snapshot and baseline else None
+            workflow = new_workflow(draft, context.project_id, now, graph)
             created.append(workflow)
         state = {
             'active_workflow_id': key,
@@ -183,10 +181,6 @@ async def _persist(
         raise ValueError(msg)
     session.add_all(created)
     session.flush()
-    for workflow in created:
-        session.add(ProjectWorkflow(project_id=context.project_id, workflow_uid=workflow.uid))
-    session.flush()
-    await index_edited_workflows(created, renamed, redescribed)
     return created, changed
 
 
@@ -203,7 +197,7 @@ async def finish_edit(params: FinishEdit, runtime: ToolRuntime[WorkflowEditorCon
         'exist_edges': Overwrite([]),
         'next_node_index': 1,
     }
-    text = 'Discarded drafts. No templates saved.'
+    text = 'Discarded drafts. No workflows saved.'
     if params.mode == 'save':
         drafts = snapshot_active_workflow(state)
         with Session(engine, expire_on_commit=False) as session, session.begin():
@@ -222,5 +216,5 @@ async def finish_edit(params: FinishEdit, runtime: ToolRuntime[WorkflowEditorCon
                 output.write(f'{text}\n\n{params.summary.strip()}\n\n')
             update['update_path'] = relative.as_posix()
         except OSError:
-            text += '\nTemplates saved but UPDATE.md could not be written.'
+            text += '\nWorkflows saved but UPDATE.md could not be written.'
     return Command(update={**update, 'messages': [ToolMessage(content=text, tool_call_id=runtime.tool_call_id)]})

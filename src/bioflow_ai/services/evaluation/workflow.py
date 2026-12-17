@@ -188,45 +188,16 @@ def _parse_workflow_uids(raw_uids: str | None) -> list[str]:
 async def _clean_project_workflows(con: sqlite3.Connection, thread_id: str, project_id: int) -> None:
     from sqlalchemy import select
 
-    import bioflow_ai.crud.workflow as wf_crud
-    import bioflow_ai.services.projects.workflows as proj_wf_service
     from bioflow_ai.infrastructure.database import engine
-    from bioflow_ai.llm.vectorstores import MilvusVectorStore
-    from bioflow_ai.models.workflow import ProjectWorkflow, Workflow
-
-    cursor = con.execute(
-        'SELECT workflow_uid FROM evaluate_results WHERE thread_id = :thread_id',
-        {'thread_id': thread_id},
-    )
-    row = cursor.fetchone()
-    generated_workflow_uids = set(_parse_workflow_uids(row['workflow_uid'] if row else None))
+    from bioflow_ai.models.workflow import ProjectWorkflow
+    from bioflow_ai.services.projects.workflows import remove_workflow_from_project
 
     with Session(engine) as session:
         project_workflow_uids = session.scalars(
-            select(ProjectWorkflow.workflow_uid).where(ProjectWorkflow.project_id == project_id)
+            select(ProjectWorkflow.uid).where(ProjectWorkflow.project_id == project_id)
         ).all()
-
         for workflow_uid in project_workflow_uids:
-            proj_wf_service.remove_workflow_from_project(session, project_id, workflow_uid)
-
-        existing_generated_workflow_uids = session.scalars(
-            select(Workflow.uid).where(Workflow.uid.in_([uuid.UUID(uid) for uid in generated_workflow_uids]))
-        ).all()
-        for workflow_uid in existing_generated_workflow_uids:
-            wf_crud.delete(session, str(workflow_uid))
-        session.commit()
-
-    vectorstore = MilvusVectorStore(
-        collection_name='WorkflowCollection',
-        uri=get_settings().knowledge_base.MILVUS_URL,
-        hybrid=True,
-    )
-    async with vectorstore:
-        for workflow_uid in existing_generated_workflow_uids:
-            await vectorstore.adelete(
-                filter_expression='wf_uid == {uid}',
-                filter_params={'uid': str(workflow_uid)},
-            )
+            remove_workflow_from_project(session, project_id, workflow_uid)
 
     con.execute(
         """
@@ -236,10 +207,7 @@ async def _clean_project_workflows(con: sqlite3.Connection, thread_id: str, proj
         """,
         {'thread_id': thread_id},
     )
-    logger.info(
-        f'Cleaned {len(project_workflow_uids)} project workflow import(s) and '
-        f'{len(existing_generated_workflow_uids)} generated workflow record(s) for project {project_id}.'
-    )
+    logger.info(f'Cleaned {len(project_workflow_uids)} workflows for project {project_id}.')
 
 
 async def _clean_project_contents(con: sqlite3.Connection, thread_id: str, project_id: int) -> None:
