@@ -46,9 +46,8 @@ _SECONDS_PER_MINUTE = 60
 
 _DB_TO_TRAJECTORY_AGENT: dict[str, str] = {
     'project-planner': 'project_planner',
-    'workflow-builder': 'workflow_builder',
+    'workflow-editor': 'workflow_editor',
     'workflow-assistant': 'workflow_assistant',
-    'workflow-fixer': 'workflow_fixer',
     'downstream-builder': 'downstream_builder',
     'tool-generator': 'tool_generator',
 }
@@ -56,12 +55,10 @@ TRACKED_DB_AGENTS: tuple[str, ...] = tuple(_DB_TO_TRAJECTORY_AGENT.keys())
 _AGENT_FILTER_ALIASES: dict[str, tuple[str | None, str | None]] = {
     'project-planner': ('project-planner', 'project_planner'),
     'project_planner': ('project-planner', 'project_planner'),
-    'workflow-builder': ('workflow-builder', 'workflow_builder'),
-    'workflow_builder': ('workflow-builder', 'workflow_builder'),
+    'workflow-editor': ('workflow-editor', 'workflow_editor'),
+    'workflow_editor': ('workflow-editor', 'workflow_editor'),
     'workflow-assistant': ('workflow-assistant', 'workflow_assistant'),
     'workflow_assistant': ('workflow-assistant', 'workflow_assistant'),
-    'workflow-fixer': ('workflow-fixer', 'workflow_fixer'),
-    'workflow_fixer': ('workflow-fixer', 'workflow_fixer'),
     'downstream-builder': ('downstream-builder', 'downstream_builder'),
     'downstream_builder': ('downstream-builder', 'downstream_builder'),
     'tool-generator': ('tool-generator', 'tool_generator'),

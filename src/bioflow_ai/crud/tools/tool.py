@@ -6,10 +6,11 @@ from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.selectable import Subquery
 
 from bioflow_ai.models.project import Project
 from bioflow_ai.models.tools import ToolDefine, ToolImage
-from bioflow_ai.models.workflow import NodeRun, Workflow, WorkflowRun
+from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, Subgraph, WorkflowRun, WorkflowTemplate
 from bioflow_ai.schemas.tools import ToolRunUsage, ToolWorkflowUsage
 from bioflow_ai.utils.identifiers import UUIDLike, as_uuid
 
@@ -242,11 +243,31 @@ def get(session: Session, tool_uid: UUIDLike) -> ToolDefine | None:
     return session.scalar(stmt)
 
 
-def _workflow_reference_predicate(tool_uid: UUIDLike) -> ColumnElement[bool]:
-    """Build a JSONB containment predicate for tool nodes in saved workflows."""
-    return Workflow.workflow.contains(
-        {'nodes': [{'type': 'tool', 'data': {'tool_uid': str(as_uuid(tool_uid))}}]},
-    )
+def _references(tool_uid: UUIDLike) -> Subquery:
+    from sqlalchemy import cast, literal, union_all
+    from sqlalchemy.dialects.postgresql import JSONPATH
+
+    queries = []
+    for model in (ProjectWorkflow, Subgraph, WorkflowTemplate):
+        project = model.project_id if model is ProjectWorkflow else literal(None)
+        public = Subgraph.public if model is Subgraph else literal(model is WorkflowTemplate)
+        queries.append(
+            select(
+                model.uid,
+                model.name,
+                model.description,
+                model.workflow,
+                public.label('public'),
+                project.label('project_id'),
+                literal(model is Subgraph).label('subgraph'),
+            ).where(
+                func.jsonb_path_exists(
+                    model.workflow,
+                    cast('$.** ? (@.type == "tool" && @.data.tool_uid == "' + str(as_uuid(tool_uid)) + '")', JSONPATH),
+                )
+            )
+        )
+    return union_all(*queries).subquery()
 
 
 def get_usage_counts(session: Session, tool_uid: UUIDLike) -> tuple[int, int]:
@@ -254,7 +275,7 @@ def get_usage_counts(session: Session, tool_uid: UUIDLike) -> tuple[int, int]:
     normalized_uid = as_uuid(tool_uid)
     workflow_count = (
         session.scalar(
-            select(func.count()).select_from(Workflow).where(_workflow_reference_predicate(normalized_uid)),
+            select(func.count()).select_from(_references(normalized_uid)),
         )
         or 0
     )
@@ -275,13 +296,10 @@ def get_workflow_usage_page(
 ) -> list[ToolWorkflowUsage]:
     """Return a page of saved workflows that reference a tool."""
     normalized_uid = as_uuid(tool_uid)
-    statement = (
-        select(Workflow)
-        .where(_workflow_reference_predicate(normalized_uid))
-        .order_by(Workflow.name, Workflow.uid)
-        .offset(offset)
-        .limit(limit)
-    )
+    from bioflow_ai.services.workflow.validation.resolution import graph_nodes
+
+    refs = _references(normalized_uid)
+    statement = select(refs).order_by(refs.c.name, refs.c.uid).offset(offset).limit(limit)
     tool_uid_text = str(normalized_uid)
     return [
         ToolWorkflowUsage(
@@ -289,13 +307,15 @@ def get_workflow_usage_page(
             name=workflow.name,
             description=workflow.description,
             public=workflow.public,
+            project_id=workflow.project_id,
+            subgraph=workflow.subgraph,
             node_count=sum(
                 1
-                for node in workflow.workflow.nodes
-                if node.type == 'tool' and node.data.get('tool_uid') == tool_uid_text
+                for node in graph_nodes(workflow.workflow)
+                if node['type'] == 'tool' and node['data'].get('tool_uid') == tool_uid_text
             ),
         )
-        for workflow in session.scalars(statement).all()
+        for workflow in session.execute(statement).all()
     ]
 
 
@@ -315,14 +335,14 @@ def get_run_usage_page(
             WorkflowRun.project_id,
             Project.name.label('project_name'),
             WorkflowRun.workflow_uid,
-            Workflow.name.label('workflow_name'),
+            ProjectWorkflow.name.label('workflow_name'),
             WorkflowRun.status,
             WorkflowRun.create_time,
             task_count,
         )
         .join(NodeRun, NodeRun.run_uid == WorkflowRun.uid)
         .outerjoin(Project, Project.id == WorkflowRun.project_id)
-        .outerjoin(Workflow, Workflow.uid == WorkflowRun.workflow_uid)
+        .outerjoin(ProjectWorkflow, ProjectWorkflow.uid == WorkflowRun.workflow_uid)
         .where(NodeRun.tool_uid == normalized_uid)
         .group_by(
             WorkflowRun.uid,
@@ -330,7 +350,7 @@ def get_run_usage_page(
             WorkflowRun.project_id,
             Project.name,
             WorkflowRun.workflow_uid,
-            Workflow.name,
+            ProjectWorkflow.name,
             WorkflowRun.status,
             WorkflowRun.create_time,
         )

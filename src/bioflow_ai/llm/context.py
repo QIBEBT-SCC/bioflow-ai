@@ -48,11 +48,12 @@ class WorkflowAssistantContext(ProjectContext):
     source_generation: int | None = None
 
 
-class WorkflowFixContext(ProjectContext):
+class WorkflowEditorContext(ProjectContext):
+    """Optional page targets for a project editing turn."""
+
     agent_run_uid: str
-    source_run_uid: str
-    workflow_uid: str
-    diagnosis_run_uid: str | None
+    workflow_uid: str | None = None
+    source_run_uid: str | None = None
     source_generation: int | None = None
 
 

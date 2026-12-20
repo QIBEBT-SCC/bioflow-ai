@@ -14,8 +14,8 @@ Tool Memory 的主要读者是**未来在全新工作流中构建、配置该 To
 ## 适用范围与去重
 
 1. `write_node_memory` 仅支持当前运行中的 Tool 节点，一次提交 1 到 3 条候选。
-2. 定位目标节点时，使用 `workflow_reader` 中的本地 `node_id`；若节点位于普通子图或 ForEach 批量子图中，同时传入对应的 `subgraph_path` 与 `child_run_uid`。
-3. 提交前先用 `workflow_reader(action="node", ...)` 查看目标节点已有的 `memories` 摘要；若已有覆盖相同主题的条目，避免重复写入。
+2. 定位目标节点时，使用 `run_manager` 中的本地 `node_id`；若节点位于普通子图或 ForEach 批量子图中，同时传入对应的 `subgraph_path` 与 `child_run_uid`。
+3. 提交前先用 `run_manager(action="node", params={"node_id": "..."})` 查看目标节点已有的 `memories` 摘要；若已有覆盖相同主题的条目，避免重复写入。
 
 ## 编写规范
 

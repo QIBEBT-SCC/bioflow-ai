@@ -1,23 +1,25 @@
 """Find, delegate creation of, and insert saved subgraph snapshots."""
 
 import uuid
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import orjson
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from bioflow_ai.crud import user as user_crud
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.llm.context import ProjectContext
-from bioflow_ai.llm.states import BuildEdge, BuildNode, SubgraphBuildState, WorkflowDraft
+from bioflow_ai.llm.context import ProjectContext, WorkflowEditorContext
+from bioflow_ai.llm.states import BuildEdge, BuildNode, SubgraphBuildState, WorkflowDraft, WorkflowEditorState
+from bioflow_ai.llm.tools.edit_subgraph import edit_embedded
+from bioflow_ai.llm.tools.managers.actions import parse_action
 from bioflow_ai.llm.tools.managers.subgraph_interface_manager import NamedPort
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.node_ids import allocate_node_id
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.node_ids import allocate_node_id
 from bioflow_ai.schemas.react_flow import SubgraphForeachConfig
 from bioflow_ai.schemas.tools import Handle
 from bioflow_ai.schemas.user_config import UserRole
@@ -27,8 +29,6 @@ from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.utils.formatters import (
     format_interface_ports,
     format_subgraph_info,
-    format_validation_error,
-    manager_help_command,
 )
 from bioflow_ai.utils.llm.artifacts import parent_handoff_request
 from bioflow_ai.utils.llm.session import workflow_thread_id
@@ -63,16 +63,29 @@ class AddSubgraph(BaseModel):
     )
 
 
+class LoadEmbedded(BaseModel, extra='forbid'):
+    node_id: str = Field(min_length=1, description='Subgraph node on the active panel')
+
+
+class SetOutput(BaseModel, extra='forbid'):
+    port_id: str = Field(min_length=1, description='Existing output port ID')
+    source_node: str = Field(min_length=1, description='Internal node supplying this output')
+    source_handle: str = Field(min_length=1, description='Output handle of that node')
+
+
+EMBEDDED_ACTIONS: dict[str, type[BaseModel] | None] = {
+    'load': LoadEmbedded,
+    'view_interface': None,
+    'set_output': SetOutput,
+    'save': None,
+    'cancel': None,
+}
 VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'search': SearchSubgraph,
     'view': ViewSubgraph,
     'create': CreateSubgraph,
     'add': AddSubgraph,
 }
-
-HELP_MESSAGE = (
-    'Specify the action to inspect, for example: subgraph_node_manager(action="help", params={"action": "search"}).'
-)
 
 
 def _message(runtime: ToolRuntime[ProjectContext], content: str, **updates: Any) -> Command:
@@ -81,94 +94,37 @@ def _message(runtime: ToolRuntime[ProjectContext], content: str, **updates: Any)
 
 @tool(parse_docstring=True)
 async def subgraph_node_manager(action: str, params: dict[str, Any], runtime: ToolRuntime[ProjectContext]) -> Command:
-    """Manage reusable subgraph nodes in the current workflow.
+    """Manage reusable subgraphs and edit embedded copies on the current panel.
 
     Args:
-        action: One of search, view, create, add, or help.
+        action: Operation from the system prompt, or help.
         params: Parameters for the selected action.
     """
-    match action:
-        case 'help':
-            return manager_help_command(params, VALID_OPERATES, HELP_MESSAGE, runtime.tool_call_id)
-        case 'search':
-            try:
-                validate_param = SearchSubgraph.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('search', e, SearchSubgraph),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return await _search(validate_param.query, runtime)
-        case 'view':
-            try:
-                validate_param = ViewSubgraph.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('view', e, ViewSubgraph),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _view(validate_param.uid, runtime)
-        case 'create':
-            try:
-                validate_param = CreateSubgraph.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('create', e, CreateSubgraph),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return await _create(
-                validate_param.name,
-                validate_param.description,
-                validate_param.request,
-                validate_param.purpose,
-                validate_param.inputs,
-                validate_param.outputs,
-                runtime,
-            )
-        case 'add':
-            try:
-                validate_param = AddSubgraph.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('add', e, AddSubgraph),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _add(validate_param.uid, validate_param.input_edges, validate_param.foreach, runtime)
-        case _:
-            return Command(
-                update={
-                    'messages': [
-                        ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-builder system prompt for available actions.',
-                            tool_call_id=runtime.tool_call_id,
-                        )
-                    ]
-                }
-            )
+    operations = VALID_OPERATES
+    if isinstance(runtime.context, WorkflowEditorContext) and not runtime.context.delegate_human_requests:
+        operations = {**VALID_OPERATES, **EMBEDDED_ACTIONS}
+    elif runtime.context.delegate_human_requests:
+        operations = {key: value for key, value in VALID_OPERATES.items() if key != 'create'}
+    query = parse_action(action, params, operations, runtime.tool_call_id)
+    if isinstance(query, Command):
+        return query
+    if isinstance(query, SearchSubgraph):
+        return await _search(query.query, runtime)
+    if isinstance(query, ViewSubgraph):
+        return _view(query.uid, runtime)
+    if isinstance(query, CreateSubgraph):
+        return await _create(
+            query.name, query.description, query.request, query.purpose, query.inputs, query.outputs, runtime
+        )
+    if isinstance(query, AddSubgraph):
+        return _add(query.uid, query.input_edges, query.foreach, runtime)
+    if not runtime.state.get('active_workflow_id'):
+        return _message(runtime, 'Open a workflow first.')
+    return edit_embedded(
+        cast('ToolRuntime[WorkflowEditorContext, WorkflowEditorState]', runtime),
+        action,
+        **(query.model_dump() if query else {}),
+    )
 
 
 async def _search(query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
@@ -237,7 +193,7 @@ async def _create(
     active_id = runtime.state.get('active_workflow_id')
     draft = runtime.state.get('workflow_drafts', {}).get(active_id) if active_id else None
     if draft is None:
-        return _message(runtime, 'Select a parent workflow draft before creating a subgraph.')
+        return _message(runtime, 'Select a parent workflow before creating a subgraph.')
     draft = draft if isinstance(draft, WorkflowDraft) else WorkflowDraft.model_validate(draft)
     from bioflow_ai.llm.agents.workflow_agent.subgraph_builder import build_subgraph_builder
 
@@ -312,7 +268,7 @@ def _add(
     active_id = runtime.state.get('active_workflow_id')
     draft = runtime.state.get('workflow_drafts', {}).get(active_id) if active_id else None
     if draft is None:
-        return _message(runtime, 'Select a workflow draft before adding a subgraph.')
+        return _message(runtime, 'Select a workflow before adding a subgraph.')
     existing_nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
     existing_edges: list[BuildEdge] = runtime.state.get('exist_edges', [])
     interface = item.workflow.interface

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from bioflow_ai.models.code import CodeDefine
 from bioflow_ai.models.resource import BioDb, ReferenceGenomes
 from bioflow_ai.models.tools import ToolDefine, ToolGroup, ToolImage, ToolMemory, ToolTag, ToolTagLink
-from bioflow_ai.models.workflow import Workflow
+from bioflow_ai.models.workflow import Subgraph
 from bioflow_ai.schemas.library import (
     LibraryStatsPublic,
     LibraryTaxonomyPublic,
@@ -12,7 +12,6 @@ from bioflow_ai.schemas.library import (
     TaxonomyLinkItem,
     TaxonomyTagItem,
 )
-from bioflow_ai.schemas.workflow_config import WorkflowType
 
 
 def _count(session: Session, column: object) -> int:
@@ -25,9 +24,7 @@ def get_library_stats(session: Session) -> LibraryStatsPublic:
     tool_groups = _count(session, ToolGroup.id)
     images = _count(session, ToolImage.uid)
     codes = _count(session, CodeDefine.uid)
-    subgraphs = int(
-        session.scalar(select(func.count(Workflow.uid)).where(Workflow.wf_type == WorkflowType.SUBMODULE)) or 0
-    )
+    subgraphs = int(_count(session, Subgraph.uid))
     tool_memories = _count(session, ToolMemory.uid)
     bio_dbs = _count(session, BioDb.id)
     reference_genomes = _count(session, ReferenceGenomes.id)

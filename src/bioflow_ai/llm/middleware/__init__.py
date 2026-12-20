@@ -17,7 +17,7 @@ from bioflow_ai.llm.middleware.frontend_progress import (
     ProjectPlannerProgressMiddleware,
     ToolCreationProgressMiddleware,
     ToolProgressMiddleware,
-    WorkflowBuilderProgressMiddleware,
+    WorkflowEditorProgressMiddleware,
 )
 from bioflow_ai.llm.middleware.limit import (
     DisableParallelToolCallsMiddleware,
@@ -29,7 +29,6 @@ from bioflow_ai.llm.middleware.skill import SkillMiddleware
 from bioflow_ai.llm.middleware.statistic import TokenStatisticMiddleware
 from bioflow_ai.llm.middleware.statusbar import StatusBarMiddleware
 from bioflow_ai.llm.middleware.todo import TodoMiddleware
-from bioflow_ai.llm.middleware.workflow_fix import WorkflowFixScopeMiddleware
 
 __all__ = [
     'BioDbProgressMiddleware',
@@ -54,6 +53,5 @@ __all__ = [
     'TokenStatisticMiddleware',
     'ToolCreationProgressMiddleware',
     'ToolProgressMiddleware',
-    'WorkflowBuilderProgressMiddleware',
-    'WorkflowFixScopeMiddleware',
+    'WorkflowEditorProgressMiddleware',
 ]

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bioflow_ai.models.project import ProjectFileMapping
-from bioflow_ai.models.workflow import Workflow
+from bioflow_ai.models.workflow import ProjectWorkflow
 
 
 def insert(session: Session, mapping: ProjectFileMapping) -> ProjectFileMapping:
@@ -70,21 +70,13 @@ def get_dynamic_owned_elsewhere(
         ProjectFileMapping.project_id == project_id,
         ProjectFileMapping.keyword == keyword,
         ProjectFileMapping.is_dynamic.is_(True),
-        ProjectFileMapping.producer_workflow_uid.in_(select(Workflow.uid)),
+        ProjectFileMapping.producer_workflow_uid.in_(
+            select(ProjectWorkflow.uid).where(ProjectWorkflow.project_id == project_id)
+        ),
     )
     if workflow_uid is not None:
         statement = statement.where(ProjectFileMapping.producer_workflow_uid != workflow_uid)
     return session.scalar(statement)
-
-
-def delete_dynamic_by_producer(session: Session, workflow_uid: uuid.UUID) -> None:
-    """Stage deletion of every dynamic project mapping registered by a workflow."""
-    session.execute(
-        sa_delete(ProjectFileMapping).where(
-            ProjectFileMapping.is_dynamic.is_(True),
-            ProjectFileMapping.producer_workflow_uid == workflow_uid,
-        )
-    )
 
 
 def update(

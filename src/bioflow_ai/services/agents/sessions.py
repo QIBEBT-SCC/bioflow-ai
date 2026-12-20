@@ -47,15 +47,12 @@ from bioflow_ai.schemas.agent import (
 )
 from bioflow_ai.schemas.user_config import UserRole
 from bioflow_ai.services._transaction import committing
-from bioflow_ai.services.agents.artifacts import get_project_root
 from bioflow_ai.services.agents.chat_attachment import (
     ImagePreparationError,
     resolve_image,
 )
 from bioflow_ai.services.agents.downstream_builder import has_upstream_dynamic_outputs, missing_upstream_outputs_message
-from bioflow_ai.services.agents.workflow_builder import MISSING_PLAN_ERROR, has_project_plan
 from bioflow_ai.services.documents.pdf_index import PDFNotFoundError, PDFPreparationError, resolve_pdf
-from bioflow_ai.services.projects import workflows as project_workflow_service
 from bioflow_ai.services.workflow.subgraphs import SubgraphError, definition_id, enter_subgraphs
 from bioflow_ai.utils.identifiers import UUIDLike, as_uuid
 from bioflow_ai.utils.jsonable import to_json_object
@@ -63,23 +60,23 @@ from bioflow_ai.utils.system import random_uid, utc_now
 
 WORKFLOW_INPUT_RUN_KEY = 'workflow_input_run_uid'
 MESSAGE_ID_CONFLICT = 'The message ID has already been used for a different request.'
-WORKFLOW_INPUT_ONLY = 'Only workflow-builder runs accept additional input.'
-INPUT_STATUS_ERROR = 'Additional input requires a queued or running workflow build.'
-INPUT_CLOSED_ERROR = 'This workflow build is finishing and no longer accepts input.'
+WORKFLOW_INPUT_ONLY = 'Only workflow-editor runs accept additional input.'
+INPUT_STATUS_ERROR = 'Additional input requires a queued or running workflow edit.'
+INPUT_CLOSED_ERROR = 'This workflow edit is finishing and no longer accepts input.'
 
 ACTIVE_DELETE_ERROR = 'An active run must be cancelled before deleting the session.'
 GLOBAL_SCOPE_ERROR = 'Global sessions only support tool-generator.'
 ACTIVE_RUN_ERROR = 'This session already has an active run.'
 ACTIVE_RUN_CONSTRAINT = 'uq_agent_runs_one_active_per_session'
-WORKFLOW_RUN_TARGET_REQUIRED_ERROR = 'workflow-assistant and workflow-fixer require source_run_uid.'
-WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR = 'source_run_uid is only valid for workflow-assistant and workflow-fixer.'
+WORKFLOW_RUN_TARGET_REQUIRED_ERROR = 'workflow-assistant requires source_run_uid.'
+WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR = 'source_run_uid is only valid for auto, workflow-assistant and workflow-editor.'
 DOWNSTREAM_TARGET_NOT_ALLOWED_ERROR = 'downstream_workflow_uid is only valid for auto and downstream-builder.'
 DOWNSTREAM_NOT_FOUND_ERROR = 'Downstream workflow not found.'
 DOWNSTREAM_ACTIVE_RUN_ERROR = (
     'The target downstream workflow currently has an active run. '
     'Please wait for it to finish or cancel it before starting the downstream agent.'
 )
-NODE_AGENT_ERROR = 'Node attachments are only supported by workflow-assistant and workflow-fixer.'
+NODE_AGENT_ERROR = 'Node attachments are only supported by auto, workflow-assistant and workflow-editor.'
 NODE_STALE_ERROR = 'The workflow run has been re-executed. Remove the old node attachment and add it again.'
 PROJECT_NOT_FOUND_ERROR = 'Project not found.'
 AGENT_RESOURCE_NOT_FOUND_ERROR = 'Agent resource not found.'
@@ -209,6 +206,7 @@ def create_run(
     text: str = '',
     *,
     retry_of_uid: uuid.UUID | None = None,
+    workflow_uid: uuid.UUID | None = None,
     source_run_uid: uuid.UUID | None = None,
     downstream_workflow_uid: uuid.UUID | None = None,
     images: list[ImageMessagePart] | None = None,
@@ -224,23 +222,32 @@ def create_run(
         raise AgentServiceError(message, status_code=422)
     if node is not None and agent_name not in NODE_SUPPORTED_AGENTS:
         raise AgentServiceError(NODE_AGENT_ERROR, status_code=422)
+    if agent_session.project_id is not None:
+        _require_owned_project(session, agent_session.project_id, agent_session.owner_id)
     if agent_session.project_id is None and agent_name != AgentName.TOOL_GENERATOR:
         raise AgentServiceError(GLOBAL_SCOPE_ERROR, status_code=422)
     if source_run_uid is not None and downstream_workflow_uid is not None:
         message = 'source_run_uid and downstream_workflow_uid cannot both be provided.'
         raise AgentServiceError(message, status_code=422)
+    if workflow_uid is not None:
+        if (
+            agent_name not in {AgentName.AUTO, AgentName.WORKFLOW_EDITOR}
+            or source_run_uid is not None
+            or downstream_workflow_uid is not None
+            or agent_session.project_id is None
+        ):
+            message = 'workflow_uid requires auto or workflow-editor without another target.'
+            raise AgentServiceError(message, status_code=422)
+        if not project_workflow_crud.exists(session, agent_session.project_id, workflow_uid):
+            raise AgentServiceError(PROJECT_NOT_FOUND_ERROR, status_code=404)
     prepared_node = None
-    requires_target = agent_name in {AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER} or node is not None
-    allows_target = requires_target or agent_name == AgentName.AUTO
+    requires_target = agent_name == AgentName.WORKFLOW_ASSISTANT or node is not None
+    allows_target = requires_target or agent_name in {AgentName.AUTO, AgentName.WORKFLOW_EDITOR}
     if source_run_uid is not None:
         if not allows_target:
             raise AgentServiceError(WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR, status_code=422)
         source_run = run_crud.get(session, source_run_uid)
-        if (
-            source_run is None
-            or (source_run.owner_id != agent_session.owner_id and not _is_admin_actor(session, agent_session.owner_id))
-            or source_run.project_id != agent_session.project_id
-        ):
+        if source_run is None or agent_session.project_id is None or source_run.project_id != agent_session.project_id:
             raise AgentServiceError(PROJECT_NOT_FOUND_ERROR, status_code=404)
         if node is not None:
             prepared_node = _resolve_node(session, source_run, node)
@@ -258,12 +265,6 @@ def create_run(
             raise AgentServiceError(DOWNSTREAM_NOT_FOUND_ERROR, status_code=404)
         if downstream_crud.get_active_run(session, ds_wf.uid) is not None:
             raise AgentServiceError(DOWNSTREAM_ACTIVE_RUN_ERROR, status_code=409)
-    if (
-        agent_name == AgentName.WORKFLOW_BUILDER
-        and agent_session.project_id is not None
-        and not has_project_plan(get_project_root(agent_session.project_id))
-    ):
-        raise AgentServiceError(MISSING_PLAN_ERROR, status_code=422)
     if (
         agent_name == AgentName.DOWNSTREAM_BUILDER
         and agent_session.project_id is not None
@@ -312,7 +313,7 @@ def create_run(
     event = AgentEvent(
         run_uid=run_uid,
         event_type=AgentEventType.QUEUED.value,
-        payload={'agent_name': agent_name.value},
+        payload={'agent_name': agent_name.value, **({'workflow_uid': str(workflow_uid)} if workflow_uid else {})},
         create_time=now,
     )
     target = (
@@ -517,7 +518,7 @@ def queue_input(session: Session, run: AgentRun, data: AgentRunInput) -> AgentMe
             session.commit()
             return existing
         raise AgentServiceError(MESSAGE_ID_CONFLICT, status_code=409)
-    if run.agent_name != AgentName.WORKFLOW_BUILDER.value:
+    if run.agent_name != AgentName.WORKFLOW_EDITOR.value:
         raise AgentServiceError(WORKFLOW_INPUT_ONLY, status_code=409)
     if run.status not in {AgentRunStatus.QUEUED.value, AgentRunStatus.RUNNING.value} or run.cancel_requested:
         raise AgentServiceError(INPUT_STATUS_ERROR, status_code=409)
@@ -613,22 +614,6 @@ def close_inputs(run_uid: uuid.UUID, cursor: int) -> list[QueuedAgentInput]:
                 AgentEvent(run_uid=run_uid, event_type=AgentEventType.INPUT_CLOSED.value, payload={}),
             )
         return []
-
-
-def import_generated_workflows(session: Session, run: AgentRun, values: dict[str, Any]) -> None:
-    """Import workflows produced by a workflow-builder run into its project."""
-    if run.agent_name != AgentName.WORKFLOW_BUILDER.value or run.project_id is None:
-        return
-
-    for value in values.get('workflow_uids') or []:
-        workflow_uid = as_uuid(value)
-        if project_workflow_crud.exists(session, run.project_id, workflow_uid):
-            continue
-        try:
-            project_workflow_service.add_workflow_to_project(session, run.project_id, workflow_uid)
-        except (project_workflow_service.ProjectWorkflowConflictError, IntegrityError):
-            # Another project-scoped run may have imported the same workflow concurrently.
-            continue
 
 
 def update_heartbeat(session: Session, run: AgentRun) -> bool:

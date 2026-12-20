@@ -123,7 +123,7 @@ def write_node_memory(
     Feedback requesting edits is not approval; revise the proposal and request approval again.
 
     Args:
-        memories: One to three proposed memories targeting Tool nodes from ``workflow_reader``,
+        memories: One to three proposed memories targeting Tool nodes from ``run_manager``,
             with concise topic/usage descriptions (<=120 chars) and generalizable Markdown guidance.
     """
     if not 1 <= len(memories) <= MAX_MEMORY_PROPOSALS:

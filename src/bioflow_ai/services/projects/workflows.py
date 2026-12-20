@@ -1,96 +1,187 @@
-"""Project workflow orchestration services."""
+"""Project-owned graphs and explicit snapshot transfer."""
 
+import re
 import uuid
+from typing import TYPE_CHECKING, cast
 
 from sqlalchemy.orm import Session
 
-from bioflow_ai.crud import project_workflow as project_workflow_crud
-from bioflow_ai.crud import workflow as wf_crud
+from bioflow_ai.crud import project_workflow as crud
 from bioflow_ai.crud import workflow_run as run_crud
-from bioflow_ai.models.workflow import ProjectWorkflow
-from bioflow_ai.schemas.project_workflow import ProjectWorkflowPublic
+from bioflow_ai.models.workflow import ProjectWorkflow, WorkflowTemplate
+from bioflow_ai.schemas.project_workflow import ProjectWorkflowCreate, ProjectWorkflowPublic, ProjectWorkflowUpdate
+from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.services._transaction import committing
+from bioflow_ai.services.workflow import catalog, runs
+from bioflow_ai.services.workflow.validation import validate_workflow
+from bioflow_ai.services.workflow.validation.resolution import graph_nodes, resolve_workflow
 
-_WORKFLOW_NOT_FOUND = 'Workflow not found'
-_WORKFLOW_CONFLICT = 'Workflow already exists in this project'
-_PROJECT_WORKFLOW_NOT_FOUND = 'Workflow not found in this project'
-
-
-class ProjectWorkflowError(Exception):
-    """Base exception for project-workflow application services."""
+if TYPE_CHECKING:
+    from bioflow_ai.services.workflow.validation.types import ExecutionScopeName
 
 
-class ProjectWorkflowNotFoundError(ProjectWorkflowError):
-    """A requested workflow or project association does not exist."""
+class InvalidWorkflowError(ValueError):
+    """A graph cannot be saved or published."""
 
 
-class ProjectWorkflowConflictError(ProjectWorkflowError):
-    """A workflow is already associated with the project."""
+def get_workflow(session: Session, project_id: int, uid: uuid.UUID, revision: int | None = None) -> ProjectWorkflow:
+    """Read the project record, locking and comparing the reviewed revision on writes."""
+    row = crud.get(session, project_id, uid, lock=revision is not None)
+    if row is None:
+        msg = 'Workflow not found in this project'
+        raise runs.WorkflowRunNotFoundError(msg)
+    if revision is not None and revision != row.revision:
+        msg = 'Workflow changed. Reload before saving or sharing.'
+        raise runs.WorkflowRunConflictError(msg)
+    return row
 
 
-def add_workflow_to_project(
-    session: Session,
-    project_id: int,
-    workflow_uid: uuid.UUID,
-) -> ProjectWorkflowPublic:
-    """Associate an existing workflow template with a project."""
-    workflow = wf_crud.get(session, workflow_uid)
-    if workflow is None:
-        raise ProjectWorkflowNotFoundError(_WORKFLOW_NOT_FOUND)
-    if project_workflow_crud.exists(session, project_id, workflow_uid):
-        raise ProjectWorkflowConflictError(_WORKFLOW_CONFLICT)
-
-    with committing(session):
-        association = project_workflow_crud.insert(
+def _validate(session: Session, row: ProjectWorkflow) -> None:
+    result = validate_workflow(
+        resolve_workflow(
+            row.workflow,
             session,
-            ProjectWorkflow(project_id=project_id, workflow_uid=workflow_uid),
+            project_id=row.project_id,
+            workflow_uid=row.uid,
+            execution_scope=cast('ExecutionScopeName', row.execution_scope.name.lower()),
+            fresh=True,
         )
-
-    return ProjectWorkflowPublic(
-        workflow_uid=workflow.uid,
-        workflow_name=workflow.name,
-        execution_scope=workflow.execution_scope,
-        import_time=association.import_time,
-        enabled=association.enabled,
     )
+    if not result.valid:
+        raise InvalidWorkflowError(result.message)
+
+
+def create_workflow(session: Session, project_id: int, data: ProjectWorkflowCreate) -> ProjectWorkflow:
+    """Save a new project graph without indexing it."""
+    with committing(session):
+        row = ProjectWorkflow(
+            project_id=project_id,
+            name=data.name.strip(),
+            description=data.description,
+            execution_scope=data.execution_scope,
+            workflow=data.workflow.model_copy(deep=True),
+        )
+        _validate(session, row)
+        crud.insert(session, row)
+    return row
+
+
+def update_workflow(session: Session, project_id: int, uid: uuid.UUID, data: ProjectWorkflowUpdate) -> ProjectWorkflow:
+    """Apply a revision-checked edit to one project workflow."""
+    with committing(session):
+        row = get_workflow(session, project_id, uid, data.revision)
+        for key in data.model_fields_set - {'revision'}:
+            if (value := getattr(data, key)) is not None:
+                setattr(row, key, value)
+        if data.model_fields_set - {'revision', 'enabled'}:
+            _validate(session, row)
+    return row
+
+
+def import_template(session: Session, project_id: int, uid: uuid.UUID) -> ProjectWorkflow:
+    """Only a shared snapshot can supply an import."""
+    template = session.get(WorkflowTemplate, uid, with_for_update={'read': True})
+    if template is None:
+        msg = 'Shared template not found'
+        raise runs.WorkflowRunNotFoundError(msg)
+    return create_workflow(session, project_id, ProjectWorkflowCreate.model_validate(template, from_attributes=True))
+
+
+_PRIVATE_KEYS = {
+    'project_id',
+    'sample_uid',
+    'sample_name',
+    'run_uid',
+    'workflow_uid',
+    'base_dir',
+    'output_dir',
+    'token',
+    'password',
+    'secret',
+    'api_key',
+    'access_key',
+    'authorization',
+}
+_PRIVATE_VALUE = re.compile(
+    r'(?i)(?:file://|(?:^|[\s="\x27])(?:/[^/\s]|~/|[a-z]:[\\/])|(?:password|secret|api[_-]?key|token)\s*[:=]|bearer\s+\S+|://[^/\s]+:[^/\s]+@)'
+)
+
+
+def _check_content(value: object) -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key.lower() in _PRIVATE_KEYS and child:
+                msg = f'Remove private field {key} before sharing.'
+                raise InvalidWorkflowError(msg)
+            _check_content(child)
+    elif isinstance(value, list):
+        for child in value:
+            _check_content(child)
+    elif isinstance(value, str) and _PRIVATE_VALUE.search(value):
+        msg = 'Remove local paths or credentials before sharing.'
+        raise InvalidWorkflowError(msg)
+
+
+async def share_workflow(
+    session: Session, project_id: int, uid: uuid.UUID, revision: int, user_id: int
+) -> WorkflowTemplate:
+    """Publish exactly the reviewed persisted graph, with detached embedded snapshots."""
+    row = get_workflow(session, project_id, uid, revision)
+    _validate(session, row)
+    graph = row.workflow.model_dump(mode='json')
+    _check_content([row.name, row.description, graph])
+    for node in graph_nodes(graph):
+        data = node['data']
+        refs = [data.get(k) for k in ('file_path', 'r1', 'r2') if data.get(k)]
+        if node['type'] in {'resource_db', 'resource_frozen_path'} or any(
+            not re.fullmatch(r'(sample|proj):[\w.-]+', str(ref)) for ref in refs
+        ):
+            msg = f'Node {node["id"]} requires a local resource. Use a logical sample or project binding.'
+            raise InvalidWorkflowError(msg)
+
+    def detach(value: object) -> None:
+        if isinstance(value, dict):
+            if value.get('type') in ('subgraph', 'foreach') and isinstance(value.get('data'), dict):
+                value['data'].pop('source_uid', None)
+            for child in value.values():
+                detach(child)
+        elif isinstance(value, list):
+            for child in value:
+                detach(child)
+
+    detach(graph)
+    template = WorkflowTemplate(
+        owner_id=user_id,
+        name=row.name,
+        description=row.description,
+        execution_scope=row.execution_scope,
+        workflow=WorkflowDefinition.model_validate(graph),
+    )
+    return await catalog.create_workflow(session, template)
 
 
 def list_project_workflows(
-    session: Session,
-    project_id: int,
-    limit: int = 20,
-    offset: int = 0,
+    session: Session, project_id: int, limit: int = 20, offset: int = 0
 ) -> list[ProjectWorkflowPublic]:
-    """Return workflow templates imported into a project."""
-    rows = project_workflow_crud.list_with_workflows(
-        session,
-        project_id,
-        limit,
-        offset,
-    )
-    active_counts = run_crud.count_active_by_workflow(
-        session,
-        project_id,
-        [association.workflow_uid for association, _ in rows],
-    )
+    """Return project summaries and generation activity."""
+    rows = crud.list_for_project(session, project_id, limit, offset)
+    counts = run_crud.count_active_by_workflow(session, project_id, [row.uid for row in rows])
     return [
         ProjectWorkflowPublic(
-            workflow_uid=association.workflow_uid,
-            workflow_name=workflow.name,
-            execution_scope=workflow.execution_scope,
-            import_time=association.import_time,
-            enabled=association.enabled,
-            active_run_count=active_counts.get(association.workflow_uid, (0, 0))[0],
-            cancelling_run_count=active_counts.get(association.workflow_uid, (0, 0))[1],
+            workflow_uid=row.uid,
+            workflow_name=row.name,
+            execution_scope=row.execution_scope,
+            create_time=row.create_time,
+            update_time=row.update_time,
+            revision=row.revision,
+            enabled=row.enabled,
+            active_run_count=counts.get(row.uid, (0, 0))[0],
+            cancelling_run_count=counts.get(row.uid, (0, 0))[1],
         )
-        for association, workflow in rows
+        for row in rows
     ]
 
 
 def remove_workflow_from_project(session: Session, project_id: int, workflow_uid: uuid.UUID) -> None:
-    """Remove a workflow from a project and clean up its run data."""
-    with committing(session):
-        if project_workflow_crud.get(session, project_id, workflow_uid, lock=True) is None:
-            raise ProjectWorkflowNotFoundError(_PROJECT_WORKFLOW_NOT_FOUND)
-        run_crud.delete_for_workflow(session, project_id, workflow_uid)
-        project_workflow_crud.delete(session, project_id, workflow_uid)
+    """Remove a settled workflow and its project-local outputs under one lock."""
+    runs.reset_project_workflow_runs(session, project_id, workflow_uid, delete_definition=True)

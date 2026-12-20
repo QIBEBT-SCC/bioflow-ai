@@ -22,14 +22,18 @@ from bioflow_ai.llm.context import (
     DownstreamBuilderContext,
     ProjectContext,
     WorkflowAssistantContext,
-    WorkflowFixContext,
 )
 from bioflow_ai.models.agent import AgentRun, AgentRunDownstreamTarget
 from bioflow_ai.models.downstream import DownstreamRun
 from bioflow_ai.models.workflow import WorkflowRun
 from bioflow_ai.runtime.celery_app import celery_app
 from bioflow_ai.runtime.worker_loop import run_in_worker_loop
-from bioflow_ai.schemas.agent import TERMINAL_AGENT_RUN_STATUSES, AgentEventType, AgentName, AgentRunStatus
+from bioflow_ai.schemas.agent import (
+    TERMINAL_AGENT_RUN_STATUSES,
+    AgentEventType,
+    AgentName,
+    AgentRunStatus,
+)
 from bioflow_ai.schemas.downstream import (
     DownstreamRunStatus,
     DownstreamTriggerMode,
@@ -45,13 +49,12 @@ from bioflow_ai.services.agents.progress import ProgressScopes, result_payload
 from bioflow_ai.services.agents.router import RoutingContext, prepare_routing_context, resolve_route_decision
 from bioflow_ai.services.agents.sessions import WORKFLOW_INPUT_RUN_KEY
 from bioflow_ai.services.agents.workflow_assistant import prepare_workflow_assistant_input
-from bioflow_ai.services.agents.workflow_builder import prepare_workflow_builder_input
+from bioflow_ai.services.agents.workflow_editor import prepare_editor
 from bioflow_ai.services.downstream import workflow as downstream_service
 from bioflow_ai.services.downstream.events import publish_downstream_event, publish_workspace_changed
 from bioflow_ai.services.downstream.execution import finalize_agent_step_run
 from bioflow_ai.services.downstream.workspace import list_available_inputs
 from bioflow_ai.services.notification.events import format_duration, notify
-from bioflow_ai.services.workflow import fix as workflow_fix_service
 from bioflow_ai.services.workflow.diagnosis import load_latest_diagnosis_report
 from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
 from bioflow_ai.utils.system import utc_now
@@ -60,9 +63,9 @@ HEARTBEAT_INTERVAL_SECONDS = 10
 MISSING_WORKFLOW_RUN_TARGET_ERROR = 'Workflow assistant or fix target is missing.'
 MISSING_WORKFLOW_RUN_SOURCE_ERROR = 'Workflow assistant or fix source run no longer exists.'
 RUN_NOTIFICATIONS = {
-    (AgentName.WORKFLOW_BUILDER, AgentRunStatus.COMPLETED): NotificationEventType.WORKFLOW_BUILD_SUCCEEDED,
-    (AgentName.WORKFLOW_BUILDER, AgentRunStatus.WAITING_INPUT): NotificationEventType.WORKFLOW_BUILD_INTERRUPTED,
-    (AgentName.WORKFLOW_BUILDER, AgentRunStatus.FAILED): NotificationEventType.WORKFLOW_BUILD_FAILED,
+    (AgentName.WORKFLOW_EDITOR, AgentRunStatus.COMPLETED): NotificationEventType.WORKFLOW_BUILD_SUCCEEDED,
+    (AgentName.WORKFLOW_EDITOR, AgentRunStatus.WAITING_INPUT): NotificationEventType.WORKFLOW_BUILD_INTERRUPTED,
+    (AgentName.WORKFLOW_EDITOR, AgentRunStatus.FAILED): NotificationEventType.WORKFLOW_BUILD_FAILED,
     (AgentName.TOOL_GENERATOR, AgentRunStatus.COMPLETED): NotificationEventType.TOOL_CREATE_SUCCEEDED,
     (AgentName.TOOL_GENERATOR, AgentRunStatus.WAITING_INPUT): NotificationEventType.TOOL_CREATE_INTERRUPTED,
     (AgentName.TOOL_GENERATOR, AgentRunStatus.FAILED): NotificationEventType.TOOL_CREATE_FAILED,
@@ -159,22 +162,23 @@ async def _transition(
 
 async def _notify_run_finished(run: AgentRun, event_type: NotificationEventType, subject: str) -> None:
     status = AgentRunStatus(run.status)
-    is_builder = run.agent_name == AgentName.WORKFLOW_BUILDER.value
+    is_editor = run.agent_name == AgentName.WORKFLOW_EDITOR.value
     result = run.result_payload or {}
-    fields: dict[str, object] = {'Project' if is_builder else 'Session': f'**{subject or "-"}**', 'Run': f'`{run.uid}`'}
+    fields: dict[str, object] = {'Project' if is_editor else 'Session': f'**{subject or "-"}**', 'Run': f'`{run.uid}`'}
     if run.start_time is not None:
         fields['Duration'] = format_duration((run.end_time or utc_now()) - run.start_time)
     note = None
     if status == AgentRunStatus.COMPLETED:
-        if is_builder:
-            fields['Workflows'] = len(result.get('workflow_uids') or [])
+        if is_editor:
+            fields['Created'] = len(result.get('workflow_uids') or [])
+            fields['Updated'] = len(result.get('changed_workflow_uids') or [])
         elif node_name := result.get('name'):
             fields['Node name'] = f'`{node_name}`'
     elif status == AgentRunStatus.WAITING_INPUT:
         note = f'Interrupt: {run.interrupt_payload}'
     else:
         note = f'Error: {run.error_code}: {run.error_message}'
-    title = f'{"workflow build" if is_builder else "tool creation"} {NOTIFICATION_STATUS_WORDS[status]}'
+    title = f'{"workflow edit" if is_editor else "tool creation"} {NOTIFICATION_STATUS_WORDS[status]}'
     await notify(event_type, source=f'agent.{run.agent_name}', title=title, fields=fields, note=note)
 
 
@@ -353,11 +357,15 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             source_workflow_uid: uuid.UUID | None = None
             source_generation: int | None = None
             routing_ctx: RoutingContext | None = None
-            if agent_name in {AgentName.AUTO, AgentName.WORKFLOW_ASSISTANT, AgentName.WORKFLOW_FIXER}:
+            if agent_name in {
+                AgentName.AUTO,
+                AgentName.WORKFLOW_ASSISTANT,
+                AgentName.WORKFLOW_EDITOR,
+            }:
                 target = agent_crud.get_run_target(session, run.uid)
                 source_run: WorkflowRun | None = None
                 if target is None:
-                    if agent_name != AgentName.AUTO:
+                    if agent_name not in {AgentName.AUTO, AgentName.WORKFLOW_EDITOR}:
                         raise ValueError(MISSING_WORKFLOW_RUN_TARGET_ERROR)  # noqa: TRY301
                 else:
                     source_run = session.get(WorkflowRun, target.source_run_uid)
@@ -449,7 +457,7 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             config = RunnableConfig(
                 configurable={
                     'thread_id': checkpoint_thread_id,
-                    **({WORKFLOW_INPUT_RUN_KEY: str(run_uid)} if agent_name == AgentName.WORKFLOW_BUILDER else {}),
+                    **({WORKFLOW_INPUT_RUN_KEY: str(run_uid)} if agent_name == AgentName.WORKFLOW_EDITOR else {}),
                 },
                 recursion_limit=2**31 - 1,
             )
@@ -475,18 +483,14 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
 
             project_path: Path | None = None
             if agent_name == AgentName.TOOL_GENERATOR:
-                context: (
-                    CreateToolContext
-                    | ProjectContext
-                    | WorkflowAssistantContext
-                    | WorkflowFixContext
-                    | DownstreamBuilderContext
-                ) = CreateToolContext(
-                    user_id=owner_id,
-                    language=language,
-                    skip_search=True,
-                    auto_save=True,
-                    test_run_id=str(run_uid),
+                context: CreateToolContext | ProjectContext | WorkflowAssistantContext | DownstreamBuilderContext = (
+                    CreateToolContext(
+                        user_id=owner_id,
+                        language=language,
+                        skip_search=True,
+                        auto_save=True,
+                        test_run_id=str(run_uid),
+                    )
                 )
             else:
                 if project_id is None:
@@ -519,6 +523,23 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                     )
                     if prepared_ds_input is not None:
                         agent_input = prepared_ds_input
+                elif agent_name == AgentName.WORKFLOW_EDITOR:
+                    with Session(engine) as session:
+                        editor_run = agent_crud.get_run(session, run_uid)
+                        if editor_run is None:
+                            return
+                        context, prepared_editor = prepare_editor(
+                            session,
+                            editor_run,
+                            source_run_uid,
+                            Path(resolved_project_path),
+                            language,
+                            history,
+                            current_message,
+                            resumed=bool(resume_payload),
+                        )
+                    if prepared_editor is not None:
+                        agent_input = prepared_editor
                 elif agent_name == AgentName.WORKFLOW_ASSISTANT:
                     if source_run_uid is None:
                         raise ValueError(MISSING_WORKFLOW_RUN_TARGET_ERROR)  # noqa: TRY301
@@ -542,95 +563,6 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                                 project_root=project_path,
                             )
                         agent_input = prepare_workflow_assistant_input(history, current_message, context, diagnosis)
-                elif agent_name == AgentName.WORKFLOW_FIXER:
-                    if source_run_uid is None:
-                        raise ValueError(MISSING_WORKFLOW_RUN_TARGET_ERROR)  # noqa: TRY301
-                    with Session(engine) as session:
-                        fix_run = agent_crud.get_run(session, run_uid)
-                        source_run = session.get(WorkflowRun, source_run_uid)
-                        if fix_run is None or source_run is None:
-                            raise ValueError(MISSING_WORKFLOW_RUN_SOURCE_ERROR)  # noqa: TRY301
-                        prepared = workflow_fix_service.prepare_workflow_fix(
-                            session,
-                            fix_run=fix_run,
-                            source_run=source_run,
-                            project_root=project_path.resolve().expanduser(),
-                        )
-                    context = WorkflowFixContext(
-                        user_id=owner_id,
-                        language=language,
-                        project_id=project_id,
-                        workdir=resolved_project_path,
-                        agent_run_uid=str(run_uid),
-                        source_run_uid=str(source_run_uid),
-                        workflow_uid=str(prepared.workflow_uid),
-                        diagnosis_run_uid=str(prepared.diagnosis_run_uid) if prepared.diagnosis_run_uid else None,
-                        source_generation=source_generation,
-                    )
-                    if not resume_payload:
-                        fix_messages = history
-                        if prepared.diagnosis_report is not None:
-                            changed_node_ids = {
-                                original_id: editing_id
-                                for original_id, editing_id in prepared.node_id_mapping.items()
-                                if original_id != editing_id
-                            }
-                            node_id_mapping_message = ''
-                            if changed_node_ids:
-                                mapping_lines = '\n'.join(
-                                    f'{original_id} -> {editing_id}'
-                                    for original_id, editing_id in sorted(changed_node_ids.items())
-                                )
-                                node_id_mapping_message = (
-                                    '<workflow_node_id_mapping>\n'
-                                    'The loaded workflow had non-canonical node IDs and was normalized for this editing '
-                                    'session. Diagnosis report IDs on the left must be translated to the current panel IDs '
-                                    'on the right:\n'
-                                    f'{mapping_lines}\n'
-                                    '</workflow_node_id_mapping>\n'
-                                )
-                            diagnosis_message = HumanMessage(
-                                content=(
-                                    '<workflow_diagnosis_report>\n'
-                                    f'{prepared.diagnosis_report}\n'
-                                    '</workflow_diagnosis_report>\n'
-                                    f'{node_id_mapping_message}'
-                                    'Treat this report as guidance. Inspect the currently loaded workflow before deciding '
-                                    'which changes, if any, remain necessary.'
-                                )
-                            )
-                            fix_messages = [*history[:-1], diagnosis_message, current_message]
-                        if prepared.source_subgraph_path:
-                            source_path = prepared.source_subgraph_path
-                            root_id = prepared.node_id_mapping.get(source_path[0], source_path[0])
-                            fix_messages = [
-                                *fix_messages[:-1],
-                                HumanMessage(
-                                    content=(
-                                        '<source_subgraph_path>\n'
-                                        f'{[root_id, *source_path[1:]]}\n'
-                                        'The selected failed run is a ForEach child. The main template is loaded. '
-                                        'Enter this subgraph path to repair its source definition; do not copy '
-                                        'bound paths from the child run into the template.\n'
-                                        '</source_subgraph_path>'
-                                    )
-                                ),
-                                current_message,
-                            ]
-                        if attached_node := current_message.additional_kwargs.get('workflow_node'):
-                            fix_messages = [
-                                *[message for message in fix_messages if message is not current_message],
-                                HumanMessage(
-                                    content=workflow_fix_service.format_fixer_node_reference(
-                                        attached_node, prepared.node_id_mapping
-                                    )
-                                ),
-                                current_message,
-                            ]
-                        agent_input = {
-                            **prepared.state,
-                            'messages': fix_messages,
-                        }
                 else:
                     context = ProjectContext(
                         user_id=owner_id,
@@ -638,9 +570,6 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                         project_id=project_id,
                         workdir=resolved_project_path,
                     )
-
-            if agent_name == AgentName.WORKFLOW_BUILDER and not resume_payload and project_path is not None:
-                agent_input = prepare_workflow_builder_input(history, current_message, project_path)
 
             scopes = ProgressScopes()
 
@@ -699,7 +628,6 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                 run = agent_crud.get_run(session, run_uid)
                 if run is None:
                     return
-                agent_service.import_generated_workflows(session, run, execution.values)
                 if final_text:
                     agent_service.add_assistant_message(session, run, final_text)
                 result, changes = result_payload(run, execution.values, context)

@@ -165,21 +165,17 @@ class SubgraphBuildState(BuildState, total=False):
     subgraph_purpose: Literal['ordinary', 'foreach']
 
 
-class WorkflowFixState(BuildState, total=False):
-    target_workflow_uid: str
-    original_workflow: dict[str, Any]
-    original_node_id_mapping: dict[str, str]
+class WorkflowEditorState(BuildState, total=False):
+    """Original database snapshots keyed by the UID of each opened draft."""
+
+    editor_originals: dict[str, dict[str, Any]]
     subgraph_stack: list[dict[str, Any]]
-    subgraph_source_baselines: dict[str, dict[str, Any]]
-    changed_subgraph_paths: list[list[str]]
     changed_workflow_uids: list[str]
-    fix_completed: bool
-    workflow_changed: bool
+    edit_completed: bool
     update_path: str | None
     updated: bool
 
 
-# =====================bio db creator state==========================
 class BioDbShellSession(TypedDict):
     """Metadata for a detached container shell session that yielded due to a stall."""
 

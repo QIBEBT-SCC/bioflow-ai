@@ -7,16 +7,14 @@ from pathlib import Path as FilePath
 from typing import TYPE_CHECKING, Any
 
 from anyio import Path
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from loguru import logger
 from sqlalchemy.orm import Session
 
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.services.agents.execution import consume_agent_graph
-from bioflow_ai.services.agents.workflow_builder import plan_handoff_messages
 from bioflow_ai.services.progress import ProgressCallback, emit_progress
-from bioflow_ai.utils.identifiers import as_uuid
 from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
 
 if TYPE_CHECKING:
@@ -83,7 +81,7 @@ def _prepare_workflow_stream_input(
     *,
     resume: str | None,
 ) -> Any:
-    """Choose a safe input for a new workflow-builder stream.
+    """Choose a safe input for a new workflow-editor stream.
 
     LangGraph checkpoints the model response before executing its tool calls. If a process
     stops at that boundary, appending fresh human messages leaves the old tool call without a
@@ -95,29 +93,29 @@ def _prepare_workflow_stream_input(
     if resume is not None:
         interrupts = state.interrupts
         if interrupts:
-            logger.info(f'Resuming workflow builder from {len(interrupts)} interrupt(s).')
+            logger.info(f'Resuming workflow editor from {len(interrupts)} interrupt(s).')
             return Command(resume=resume)
 
         if state.next:
-            logger.info(f'Resuming incomplete workflow builder checkpoint at: {", ".join(state.next)}.')
+            logger.info(f'Resuming incomplete workflow editor checkpoint at: {", ".join(state.next)}.')
             return None
 
         message = (
-            'The workflow builder checkpoint has no pending work to resume. '
+            'The workflow editor checkpoint has no pending work to resume. '
             'Run without --resume to start normally, or use --clean-checkpoint to rebuild it.'
         )
         raise RuntimeError(message)
 
     if state.interrupts:
         message = (
-            f'The workflow builder checkpoint is paused at {len(state.interrupts)} interrupt(s) and cannot accept '
+            f'The workflow editor checkpoint is paused at {len(state.interrupts)} interrupt(s) and cannot accept '
             'new input safely. Use --resume MESSAGE to respond to it, or --clean-checkpoint to discard the '
             'checkpoint and rebuild the workflow.'
         )
         raise RuntimeError(message)
 
     if state.next:
-        logger.info(f'Automatically resuming incomplete workflow builder checkpoint at: {", ".join(state.next)}.')
+        logger.info(f'Automatically resuming incomplete workflow editor checkpoint at: {", ".join(state.next)}.')
         return None
 
     return agent_input
@@ -190,45 +188,16 @@ def _parse_workflow_uids(raw_uids: str | None) -> list[str]:
 async def _clean_project_workflows(con: sqlite3.Connection, thread_id: str, project_id: int) -> None:
     from sqlalchemy import select
 
-    import bioflow_ai.crud.workflow as wf_crud
-    import bioflow_ai.services.projects.workflows as proj_wf_service
     from bioflow_ai.infrastructure.database import engine
-    from bioflow_ai.llm.vectorstores import MilvusVectorStore
-    from bioflow_ai.models.workflow import ProjectWorkflow, Workflow
-
-    cursor = con.execute(
-        'SELECT workflow_uid FROM evaluate_results WHERE thread_id = :thread_id',
-        {'thread_id': thread_id},
-    )
-    row = cursor.fetchone()
-    generated_workflow_uids = set(_parse_workflow_uids(row['workflow_uid'] if row else None))
+    from bioflow_ai.models.workflow import ProjectWorkflow
+    from bioflow_ai.services.projects.workflows import remove_workflow_from_project
 
     with Session(engine) as session:
         project_workflow_uids = session.scalars(
-            select(ProjectWorkflow.workflow_uid).where(ProjectWorkflow.project_id == project_id)
+            select(ProjectWorkflow.uid).where(ProjectWorkflow.project_id == project_id)
         ).all()
-
         for workflow_uid in project_workflow_uids:
-            proj_wf_service.remove_workflow_from_project(session, project_id, workflow_uid)
-
-        existing_generated_workflow_uids = session.scalars(
-            select(Workflow.uid).where(Workflow.uid.in_([uuid.UUID(uid) for uid in generated_workflow_uids]))
-        ).all()
-        for workflow_uid in existing_generated_workflow_uids:
-            wf_crud.delete(session, str(workflow_uid))
-        session.commit()
-
-    vectorstore = MilvusVectorStore(
-        collection_name='WorkflowCollection',
-        uri=get_settings().knowledge_base.MILVUS_URL,
-        hybrid=True,
-    )
-    async with vectorstore:
-        for workflow_uid in existing_generated_workflow_uids:
-            await vectorstore.adelete(
-                filter_expression='wf_uid == {uid}',
-                filter_params={'uid': str(workflow_uid)},
-            )
+            remove_workflow_from_project(session, project_id, workflow_uid)
 
     con.execute(
         """
@@ -238,10 +207,7 @@ async def _clean_project_workflows(con: sqlite3.Connection, thread_id: str, proj
         """,
         {'thread_id': thread_id},
     )
-    logger.info(
-        f'Cleaned {len(project_workflow_uids)} project workflow import(s) and '
-        f'{len(existing_generated_workflow_uids)} generated workflow record(s) for project {project_id}.'
-    )
+    logger.info(f'Cleaned {len(project_workflow_uids)} workflows for project {project_id}.')
 
 
 async def _clean_project_contents(con: sqlite3.Connection, thread_id: str, project_id: int) -> None:
@@ -446,11 +412,11 @@ async def _generate_workflow(
 ) -> 'BuildState':
     from langchain_core.runnables import RunnableConfig
 
-    from bioflow_ai.llm.agents.workflow_agent.workflow_builder import build_workflow_builder
-    from bioflow_ai.llm.context import ProjectContext
+    from bioflow_ai.llm.agents.workflow_agent.workflow_editor import build_workflow_editor
+    from bioflow_ai.llm.context import WorkflowEditorContext
     from bioflow_ai.utils.llm.session import delete_checkpoint
 
-    agent = build_workflow_builder(checkpointer=checkpoint)
+    agent = build_workflow_editor(checkpointer=checkpoint)
     config = RunnableConfig(configurable={'thread_id': thread_id}, recursion_limit=sys.maxsize)
     agent_input = {'messages': human_input}
 
@@ -475,13 +441,14 @@ async def _generate_workflow(
             agent,
             stream_input,
             config,
-            context=ProjectContext(
+            context=WorkflowEditorContext(
+                agent_run_uid=str(uuid.uuid5(uuid.NAMESPACE_URL, thread_id)),
                 user_id=2,
                 project_id=project_id,
                 workdir=workdir,
                 auto_approve=True,
             ),
-            execution_log=AgentRunLogger('workflow-builder', thread_id, thread_id=thread_id),
+            execution_log=AgentRunLogger('workflow-editor', thread_id, thread_id=thread_id),
             on_chunk=lambda chunk: emit_progress(on_event, 'chunk', chunk),
             resumed=stream_input is None or resume is not None,
         )
@@ -544,17 +511,12 @@ def _log_created_records(state: 'BuildState') -> None:
             logger.success(f'Created databases recorded: {", ".join(db_labels)}')
 
 
-def _send_run_task(
+def _record_workflows(
     con: sqlite3.Connection,
     thread_id: str,
-    project_id: int,
     state: 'BuildState',
     output_dir: str,
 ) -> None:
-    import bioflow_ai.crud.project_workflow as proj_wf_crud
-    import bioflow_ai.services.projects.workflows as proj_wf_service
-    from bioflow_ai.infrastructure.database import engine
-
     con.execute(
         """
         UPDATE evaluate_results
@@ -569,14 +531,6 @@ def _send_run_task(
         },
     )
     _log_created_records(state)
-
-    with Session(engine) as session:
-        for uid in state.get('workflow_uids') or []:
-            workflow_uid = as_uuid(uid)
-            if proj_wf_crud.exists(session, project_id, workflow_uid):
-                logger.info(f'Workflow {workflow_uid} is already imported into project {project_id}; skipping.')
-                continue
-            proj_wf_service.add_workflow_to_project(session, project_id, workflow_uid)
 
 
 async def wf_eval(
@@ -618,7 +572,11 @@ async def wf_eval(
                 user_input, project_id, workdir, checkpoint, on_event=on_event
             )
 
-            agent_input = [user_input, *plan_handoff_messages(sample_info, standard_plan)]
+            agent_input = [
+                user_input,
+                AIMessage(content=f'<SampleInfo>\n{sample_info}\n</SampleInfo>\n<Plan>\n{standard_plan}\n</Plan>'),
+                HumanMessage(content='Build the workflows from the sample information and analysis plan.'),
+            ]
             workflow_state = await _generate_workflow(
                 con,
                 agent_input,
@@ -630,7 +588,7 @@ async def wf_eval(
                 resume=resume,
                 on_event=on_event,
             )
-        _send_run_task(con, thread_id, project_id, workflow_state, '')
+        _record_workflows(con, thread_id, workflow_state, '')
     finally:
         logger.info(f'Evaluate project: {project_name} (ID: {project_id}).')
         con.close()

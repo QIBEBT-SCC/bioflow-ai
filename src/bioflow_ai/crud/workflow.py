@@ -1,77 +1,28 @@
 from collections.abc import Sequence
 
-from sqlalchemy import and_, func, or_, select, true
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
-from sqlalchemy.sql.elements import SQLColumnExpression
 
-from bioflow_ai.models.workflow import Workflow
-from bioflow_ai.schemas.workflow import WorkflowUpdate
+from bioflow_ai.models.workflow import Subgraph, WorkflowTemplate
 from bioflow_ai.schemas.workflow_config import WorkflowType
 from bioflow_ai.utils.identifiers import UUIDLike, as_uuid
 
-
-def insert(session: Session, workflow: Workflow) -> Workflow:
-    """Insert a new workflow into the database."""
-    session.add(workflow)
-    session.flush()
-    session.refresh(workflow)
-    return workflow
+type CatalogItem = Subgraph | WorkflowTemplate
 
 
-def update(session: Session, uid: UUIDLike, data: WorkflowUpdate) -> Workflow | None:
-    """Update an existing workflow with new data."""
-    db_flow = get(session, uid)
-    if db_flow is None:
-        return None
-
-    if data.name is not None:
-        db_flow.name = data.name
-    if data.workflow is not None:
-        db_flow.workflow = data.workflow
-    for field in ('description', 'public', 'execution_scope'):
-        if getattr(data, field) is not None:
-            setattr(db_flow, field, getattr(data, field))
-    session.add(db_flow)
-    session.flush()
-    session.refresh(db_flow)
-    return db_flow
+def get(session: Session, uid: UUIDLike) -> CatalogItem | None:
+    """Resolve a catalog ID without ever consulting project data."""
+    key = as_uuid(uid)
+    return session.get(WorkflowTemplate, key) or session.get(Subgraph, key)
 
 
-def delete(session: Session, uid: UUIDLike) -> bool:
-    """Delete a workflow by its uid."""
-    db_flow = get(session, uid)
-    if db_flow is None:
-        return False
-    session.delete(db_flow)
-    session.flush()
-    return True
-
-
-def workflow_name_exists(session: Session, name: str) -> bool:
-    """Return True if a workflow with the given name already exists."""
-    statement = select(Workflow).where(Workflow.name == name)
-    return session.scalar(statement) is not None
-
-
-def _visibility_condition(
-    user_id: int,
-    *,
-    include_private: bool,
-    include_owned: bool,
-) -> SQLColumnExpression[bool]:
-    if include_private:
-        return true()
-    if include_owned:
-        return or_(Workflow.public, Workflow.owner_id == user_id)
-    return Workflow.public
-
-
-def to_simple(workflow: Workflow) -> dict:
+def to_simple(workflow: CatalogItem) -> dict:
     """Return the list/search projection for one workflow."""
     interface = workflow.workflow.interface
     return {
         'uid': workflow.uid,
         'name': workflow.name,
+        'owner_id': workflow.owner_id,
         'description': workflow.description,
         'execution_scope': workflow.execution_scope,
         'wf_type': workflow.wf_type,
@@ -84,29 +35,30 @@ def to_simple(workflow: Workflow) -> dict:
     }
 
 
+def _visible(
+    wf_type: WorkflowType, user_id: int, *, include_private: bool, include_owned: bool
+) -> tuple[type[Subgraph] | type[WorkflowTemplate], Select]:
+    model = Subgraph if wf_type == WorkflowType.SUBMODULE else WorkflowTemplate
+    stmt = select(model)
+    if model is Subgraph and not include_private:
+        stmt = stmt.where(or_(Subgraph.public, Subgraph.owner_id == user_id) if include_owned else Subgraph.public)
+    return model, stmt
+
+
 def get_all_by_uid(
     session: Session,
     uids: Sequence[UUIDLike],
     user_id: int,
     *,
-    include_private: bool = False,
-    include_owned: bool = True,
-    wf_type: WorkflowType | None = None,
-) -> list[Workflow]:
-    """Return accessible workflows in the same relevance order as the requested UIDs."""
-    if not uids:
-        return []
-    normalized_uids = list(dict.fromkeys(as_uuid(uid) for uid in uids))
-    condition = _visibility_condition(
-        user_id,
-        include_private=include_private,
-        include_owned=include_owned,
-    )
-    if wf_type is not None:
-        condition = and_(condition, Workflow.wf_type == wf_type)
-    statement = select(Workflow).where(condition, Workflow.uid.in_(normalized_uids))
-    workflows = {workflow.uid: workflow for workflow in session.scalars(statement).all()}
-    return [workflows[uid] for uid in normalized_uids if uid in workflows]
+    include_private: bool,
+    include_owned: bool,
+    wf_type: WorkflowType,
+) -> list[CatalogItem]:
+    """Hydrate search matches from authorized rows in relevance order."""
+    model, stmt = _visible(wf_type, user_id, include_private=include_private, include_owned=include_owned)
+    keys = list(dict.fromkeys(as_uuid(uid) for uid in uids))
+    rows = {item.uid: item for item in session.scalars(stmt.where(model.uid.in_(keys)))}
+    return [rows[key] for key in keys if key in rows]
 
 
 def get_page(
@@ -115,63 +67,17 @@ def get_page(
     offset: int,
     user_id: int,
     *,
-    include_private: bool = False,
-    include_owned: bool = True,
-    wf_type: WorkflowType | None = None,
+    wf_type: WorkflowType,
+    include_private: bool,
+    include_owned: bool,
     q: str = '',
 ) -> tuple[list[dict], int]:
-    """Return a page of workflows accessible to a user together with the total count."""
-    condition = _visibility_condition(
-        user_id,
-        include_private=include_private,
-        include_owned=include_owned,
-    )
-    if wf_type is not None:
-        condition = and_(condition, Workflow.wf_type == wf_type)
-    normalized_query = q.strip()
-    if normalized_query:
-        escaped_query = normalized_query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-        condition = and_(condition, Workflow.name.ilike(f'%{escaped_query}%', escape='\\'))
-    columns = (
-        Workflow.uid,
-        Workflow.name,
-        Workflow.description,
-        Workflow.execution_scope,
-        Workflow.wf_type,
-    )
-    include_interface = wf_type == WorkflowType.SUBMODULE
-    page_stmt = select(*columns, *((Workflow.workflow,) if include_interface else ())).where(condition)
-    page_stmt = page_stmt.order_by(Workflow.uid.desc()).offset(offset).limit(limit)
-    count_stmt = select(func.count()).select_from(Workflow).where(condition)
-
-    result = session.execute(page_stmt).all()
-    data = []
-    for row in result:
-        uid, name, description, execution_scope, workflow_type = row[:5]
-        interface = row[5].interface if include_interface else None
-        data.append(
-            {
-                'uid': uid,
-                'name': name,
-                'description': description,
-                'execution_scope': execution_scope,
-                'wf_type': workflow_type,
-                'inputs': (
-                    [{'id': port.id, 'name': port.name, 'description': port.description} for port in interface.inputs]
-                    if interface is not None
-                    else []
-                ),
-                'outputs': (
-                    [{'id': port.id, 'name': port.name, 'description': port.description} for port in interface.outputs]
-                    if interface is not None
-                    else []
-                ),
-            }
+    """Search one catalog by name or description."""
+    model, stmt = _visible(wf_type, user_id, include_private=include_private, include_owned=include_owned)
+    if query := q.strip():
+        stmt = stmt.where(
+            or_(model.name.icontains(query, autoescape=True), model.description.icontains(query, autoescape=True))
         )
-    return data, session.scalar(count_stmt) or 0
-
-
-def get(session: Session, wf_uid: UUIDLike) -> Workflow | None:
-    """Return a workflow by its uid."""
-    statement = select(Workflow).where(Workflow.uid == as_uuid(wf_uid))
-    return session.scalar(statement)
+    total = session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = session.scalars(stmt.order_by(model.create_time.desc(), model.uid.desc()).offset(offset).limit(limit))
+    return [to_simple(row) for row in rows], total

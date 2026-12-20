@@ -8,7 +8,7 @@ from sqlalchemy.sql import Select
 
 from bioflow_ai.models.project import Project
 from bioflow_ai.models.resource import Sample, SampleFiles
-from bioflow_ai.models.workflow import Workflow
+from bioflow_ai.models.workflow import ProjectWorkflow
 from bioflow_ai.schemas.resource import SampleGroupSummary, SampleListItem, SampleUpdate
 from bioflow_ai.utils.identifiers import UUIDLike, as_uuid
 
@@ -259,15 +259,14 @@ def delete_dynamic_files_for_workflow(
 
 
 def delete_dynamic_files_by_producer(
-    session: Session, workflow_uid: uuid.UUID, *, project_id: int | None = None
+    session: Session, workflow_uid: uuid.UUID, *, project_id: int
 ) -> list[tuple[int, str, str, uuid.UUID]]:
     """Stage deletion of dynamic sample files registered by a workflow and return removed collection keys."""
     filters = [
         SampleFiles.is_dynamic.is_(True),
         SampleFiles.producer_workflow_uid == workflow_uid,
     ]
-    if project_id is not None:
-        filters.append(SampleFiles.sample_uid.in_(select(Sample.uid).where(Sample.project_id == project_id)))
+    filters.append(SampleFiles.sample_uid.in_(select(Sample.uid).where(Sample.project_id == project_id)))
 
     removed = [
         (row_project_id, tag, sample_name, uid)
@@ -298,7 +297,9 @@ def get_dynamic_files_owned_elsewhere(
             Sample.project_id == project_id,
             SampleFiles.tag == tag,
             SampleFiles.is_dynamic.is_(True),
-            SampleFiles.producer_workflow_uid.in_(select(Workflow.uid)),
+            SampleFiles.producer_workflow_uid.in_(
+                select(ProjectWorkflow.uid).where(ProjectWorkflow.project_id == project_id)
+            ),
         )
         .order_by(Sample.sample_name)
     )

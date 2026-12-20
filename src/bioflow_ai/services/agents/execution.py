@@ -10,14 +10,12 @@ from bioflow_ai.llm.agents.fs_agent.downstream_builder import build_downstream_b
 from bioflow_ai.llm.agents.fs_agent.project_planner import build_project_planner
 from bioflow_ai.llm.agents.tool_agent import CreateToolAgent
 from bioflow_ai.llm.agents.workflow_agent.workflow_assistant import build_workflow_assistant
-from bioflow_ai.llm.agents.workflow_agent.workflow_builder import build_workflow_builder
-from bioflow_ai.llm.agents.workflow_agent.workflow_fixer import build_workflow_fixer
+from bioflow_ai.llm.agents.workflow_agent.workflow_editor import build_workflow_editor
 from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
 
 RouteTask = Literal[
-    'workflow-builder',
+    'workflow-editor',
     'workflow-assistant',
-    'workflow-fixer',
     'downstream-builder',
     'project-planner',
     'tool-generator',
@@ -41,17 +39,13 @@ class AgentSpec(BaseModel):
 
 
 AGENTS: dict[RouteTask, AgentSpec] = {
-    'workflow-builder': AgentSpec(
-        description="Build node workflows on the canvas from the project planner's samples and approved plan.",
-        factory=build_workflow_builder,
+    'workflow-editor': AgentSpec(
+        description='Create, edit and repair upstream project workflows.',
+        factory=build_workflow_editor,
     ),
     'workflow-assistant': AgentSpec(
         description='Answer questions about one workflow run and diagnose failures when requested.',
         factory=build_workflow_assistant,
-    ),
-    'workflow-fixer': AgentSpec(
-        description='Repair the current workflow template from the user request and any available diagnosis.',
-        factory=build_workflow_fixer,
     ),
     'downstream-builder': AgentSpec(
         description='Build, run, and visually verify downstream Python/Polars analysis and plotting workflows.',

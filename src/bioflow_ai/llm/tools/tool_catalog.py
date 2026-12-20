@@ -1,4 +1,4 @@
-"""Catalog search shared by the workflow builder and the tool generator."""
+"""Catalog search shared by the workflow editor and the tool generator."""
 
 import uuid
 

@@ -251,7 +251,11 @@ class ToolPublic(BaseModel):
 
 
 class ToolWorkflowUsage(BaseModel):
-    """A saved workflow template that currently references a tool."""
+    """A saved graph that currently references a tool."""
+
+    subgraph: bool
+
+    project_id: int | None
 
     uid: uuid.UUID
     name: str

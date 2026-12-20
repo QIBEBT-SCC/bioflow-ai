@@ -23,7 +23,7 @@ from bioflow_ai.services.agents.downstream_builder import (
     has_upstream_dynamic_outputs,
     missing_upstream_outputs_message,
 )
-from bioflow_ai.services.agents.workflow_builder import has_project_plan
+from bioflow_ai.services.agents.project_documents import has_project_plan
 from bioflow_ai.services.workflow.diagnosis import load_latest_diagnosis_report
 from bioflow_ai.utils.observability.token_usage import store_token_usage
 
@@ -46,39 +46,27 @@ REDIRECT_NO_RUNS_EN = (
     'then open that run instance to ask questions or request fixes.'
 )
 
-_PROJECT_ROOT_WITH_PLAN_SYSTEM_PROMPT = """You are a fast routing classifier for a bioinformatics workflow platform.
-The user is chatting from the project root where both SAMPLES.md and PLAN.md already exist.
-Classify the user's latest message into one of four routes and output valid JSON matching {"route": "<choice>"}:
+_PROJECT_SYSTEM_PROMPT = """Classify the latest project chat request. Use recent conversation to resolve confirmations.
+Return exactly one JSON field "route" with one of the following values:
 
-1. "workflow-builder": The user clearly instructs or confirms to start building/generating the upstream CLI workflow(s) from the plan (e.g., "开始构建工作流", "build the workflow now", "好的，开始搭建吧", "generate the pipeline").
-2. "downstream-builder": The user asks to start or iterate on downstream statistical analysis, Python/Polars data analysis, differential expression/enrichment/clustering tables, or scientific plotting/visualization on completed upstream outputs (e.g., "上游跑完了，开始写下游分析", "做差异分析并画火山图", "start downstream analysis", "plot heatmap").
-3. "workflow-run-help": The user is asking about a specific upstream workflow execution/run, runtime errors, logs, results, or asking to inspect/debug/fix an existing upstream workflow run (e.g., "帮我修复这个工作流", "为什么运行失败了", "看看运行结果", "fix the failed workflow").
-4. "project-planner": The user is asking general questions about the project, samples, plan details, wants to adjust/discuss the plan or samples, or anything else that does not fit the routes above.
+- "workflow-editor": Create or change upstream project workflows, including confirming a build from the approved plan, copying a workflow, changing parameters, nodes, code or connections, or applying a known fix. A plan is optional for explicit workflow requests. On a workflow page, also use this route for questions about the selected graph itself.
+- "workflow-run-help": The user needs a specific execution to inspect logs, results or a failure, including vague requests to diagnose and repair a failed run. A selected workflow is not a run. Concrete edits that need no run evidence go to workflow-editor.
+- "downstream-builder": Perform downstream analysis, statistics or plotting on upstream results.
+- "project-planner": Register samples, discuss or change an analysis plan, answer general questions, or plan a broad analysis without a concrete workflow request. Use this route when uncertain."""
 
-Respond strictly in JSON with a single field "route"."""
-
-_PROJECT_ROOT_NO_PLAN_WITH_RUNS_SYSTEM_PROMPT = """You are a fast routing classifier for a bioinformatics workflow platform.
-The user is chatting from the project root. PLAN.md/SAMPLES.md are not complete yet, and this project already has workflow run records or upstream outputs.
-Classify the user's latest message into one of three routes and output valid JSON matching {"route": "<choice>"}:
-
-1. "downstream-builder": The user asks to run or build downstream statistical analysis, Python/Polars data processing, or scientific plotting/visualization on upstream results.
-2. "workflow-run-help": The user is asking about a specific upstream workflow execution/run, runtime errors, logs, results, or asking to inspect/debug/fix a workflow run.
-3. "project-planner": The user wants to plan an analysis, register samples, discuss bioinformatics methods, or ask general project questions.
-
-Respond strictly in JSON with a single field "route"."""
 
 _WORKFLOW_RUN_SYSTEM_PROMPT = """You are a fast routing classifier inside a specific workflow run instance page.
 Two agents are available:
 - "workflow-assistant": Read-only assistant that answers questions about the workflow/run, inspects logs/outputs, diagnoses problems, and writes a diagnosis report.
-- "workflow-fixer": Editing agent that modifies the workflow template (parameters, nodes, edges, code, subgraphs).
+- "workflow-editor": Editing agent that modifies the project workflow (parameters, nodes, edges, code, subgraphs).
 
 Decide which agent should handle the user's latest request and output valid JSON matching {"route": "<choice>"}:
 
 1. Choose "workflow-assistant" if:
    - The user is only asking questions, seeking explanations, inspecting nodes/logs/outputs, or does NOT express intent to modify the workflow.
    - OR the user asks vaguely to "check what is wrong and fix it" / "看看哪里有问题并帮我改" WITHOUT giving concrete modification instructions, AND `has_diagnosis_report` is false AND the recent conversation for this run does NOT already contain an AI diagnosis or concrete modification proposal.
-2. Choose "workflow-fixer" if:
-   - The user gives concrete modification instructions (e.g., change a parameter/threads/memory, add/remove/replace a node, update code, fix an edge/connection, apply a specific change), OR
+2. Choose "workflow-editor" if:
+   - The user asks to create or copy an upstream workflow, or gives concrete modification instructions (e.g., change a parameter/threads/memory, add/remove/replace a node, update code, fix an edge/connection, apply a specific change), OR
    - The user asks to apply/perform a fix AND (`has_diagnosis_report` is true OR the recent conversation for this run already contains an AI diagnosis or concrete modification suggestions).
 
 Respond strictly in JSON with a single field "route"."""
@@ -93,22 +81,16 @@ class RouteDecision(BaseModel):
     direct_reply: str | None = None
 
 
-class ProjectRootWithPlanChoice(BaseModel):
-    """Structured output for project root routing when plan and samples exist."""
+class ProjectChoice(BaseModel):
+    """Routes available at the project root and on a workflow page."""
 
-    route: Literal['project-planner', 'workflow-builder', 'downstream-builder', 'workflow-run-help']
-
-
-class ProjectRootNoPlanWithRunsChoice(BaseModel):
-    """Structured output for project root routing when plan is missing but runs exist."""
-
-    route: Literal['project-planner', 'downstream-builder', 'workflow-run-help']
+    route: Literal['project-planner', 'workflow-editor', 'downstream-builder', 'workflow-run-help']
 
 
 class WorkflowRunChoice(BaseModel):
     """Structured output for routing inside a workflow run instance."""
 
-    route: Literal['workflow-assistant', 'workflow-fixer']
+    route: Literal['workflow-assistant', 'workflow-editor']
 
 
 class RoutingContext(BaseModel):
@@ -120,6 +102,7 @@ class RoutingContext(BaseModel):
     owner_id: int
     language: str | None = None
     is_run_instance: bool
+    workflow_uid: uuid.UUID | None = None
     has_plan: bool
     has_runs: bool
     has_diagnosis_report: bool
@@ -242,16 +225,14 @@ def prepare_routing_context(
     has_runs = run_crud.has_project_runs(session, run.project_id)
     has_downstream_target = agent_crud.get_run_downstream_target(session, run.uid) is not None
     has_dynamic_outputs = has_upstream_dynamic_outputs(session, run.project_id)
-    raw_history = (
-        ()
-        if not has_plan and not has_runs and not has_dynamic_outputs
-        else agent_crud.list_recent_session_messages(session, run.session_uid, exclude_run_uid=run.uid)
-    )
+    workflow_uid = agent_crud.editor_target(session, run.uid)
+    raw_history = agent_crud.list_recent_session_messages(session, run.session_uid, exclude_run_uid=run.uid)
     return RoutingContext(
         run_uid=run.uid,
         owner_id=run.agent_session.owner_id,
         language=language,
         is_run_instance=False,
+        workflow_uid=workflow_uid,
         has_plan=has_plan,
         has_runs=has_runs,
         has_diagnosis_report=False,
@@ -313,6 +294,7 @@ async def _classify[T: BaseModel](
 def _build_project_root_prompt(ctx: RoutingContext) -> str:
     history_block = '\n'.join(ctx.history_lines) if ctx.history_lines else '(none)'
     return (
+        f'selected_workflow_uid: {ctx.workflow_uid or "(none)"}\n'
         f'has_plan_and_samples: {str(ctx.has_plan).lower()}\n'
         f'has_workflow_runs: {str(ctx.has_runs).lower()}\n'
         f'has_upstream_dynamic_outputs: {str(ctx.has_upstream_dynamic_outputs).lower()}\n'
@@ -344,33 +326,11 @@ async def resolve_route_decision(ctx: RoutingContext) -> RouteDecision:
     if not ctx.is_run_instance:
         if ctx.has_downstream_workflow_target:
             return _route_downstream_with_gate(ctx)
-        if not ctx.has_plan and not ctx.has_runs and not ctx.has_upstream_dynamic_outputs:
-            return RouteDecision(target_agent=AgentName.PROJECT_PLANNER)
-
-        user_prompt = _build_project_root_prompt(ctx)
-        if not ctx.has_plan:
-            try:
-                choice = await _classify(
-                    ProjectRootNoPlanWithRunsChoice,
-                    _PROJECT_ROOT_NO_PLAN_WITH_RUNS_SYSTEM_PROMPT,
-                    user_prompt,
-                    owner_id=ctx.owner_id,
-                    run_uid=ctx.run_uid,
-                )
-            except Exception as error:
-                logger.warning('Agent router fallback to project-planner for run {}: {}', ctx.run_uid, error)
-                return RouteDecision(target_agent=AgentName.PROJECT_PLANNER)
-            if choice is not None and choice.route == 'downstream-builder':
-                return _route_downstream_with_gate(ctx)
-            if choice is not None and choice.route == 'workflow-run-help':
-                return RouteDecision(direct_reply=redirect_message(has_runs=ctx.has_runs, language=ctx.language))
-            return RouteDecision(target_agent=AgentName.PROJECT_PLANNER)
-
         try:
             choice = await _classify(
-                ProjectRootWithPlanChoice,
-                _PROJECT_ROOT_WITH_PLAN_SYSTEM_PROMPT,
-                user_prompt,
+                ProjectChoice,
+                _PROJECT_SYSTEM_PROMPT,
+                _build_project_root_prompt(ctx),
                 owner_id=ctx.owner_id,
                 run_uid=ctx.run_uid,
             )
@@ -379,8 +339,8 @@ async def resolve_route_decision(ctx: RoutingContext) -> RouteDecision:
             return RouteDecision(target_agent=AgentName.PROJECT_PLANNER)
         if choice is None or choice.route == 'project-planner':
             return RouteDecision(target_agent=AgentName.PROJECT_PLANNER)
-        if choice.route == 'workflow-builder':
-            return RouteDecision(target_agent=AgentName.WORKFLOW_BUILDER)
+        if choice.route == 'workflow-editor':
+            return RouteDecision(target_agent=AgentName.WORKFLOW_EDITOR)
         if choice.route == 'downstream-builder':
             return _route_downstream_with_gate(ctx)
         return RouteDecision(direct_reply=redirect_message(has_runs=ctx.has_runs, language=ctx.language))
@@ -396,8 +356,8 @@ async def resolve_route_decision(ctx: RoutingContext) -> RouteDecision:
     except Exception as error:
         logger.warning('Agent router fallback to workflow-assistant for run {}: {}', ctx.run_uid, error)
         return RouteDecision(target_agent=AgentName.WORKFLOW_ASSISTANT)
-    if choice is not None and choice.route == 'workflow-fixer':
-        return RouteDecision(target_agent=AgentName.WORKFLOW_FIXER)
+    if choice is not None and choice.route == 'workflow-editor':
+        return RouteDecision(target_agent=AgentName.WORKFLOW_EDITOR)
     return RouteDecision(target_agent=AgentName.WORKFLOW_ASSISTANT)
 
 
