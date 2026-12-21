@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 import bioflow_ai.crud.agent as agent_crud
 from bioflow_ai.llm.models import get_long_context_model
 from bioflow_ai.models.agent import AgentEvent, AgentRun
-from bioflow_ai.schemas.agent import AgentEventType, ImageMessagePart, WorkflowNodeMessagePart
+from bioflow_ai.schemas.agent import AgentEventType, AgentRunStatus, ImageMessagePart, WorkflowNodeMessagePart
 from bioflow_ai.services.agents.chat_attachment import image_reference_content
 from bioflow_ai.utils.observability.token_usage import store_token_usage
 
@@ -37,8 +37,11 @@ def excluded_input_messages(session: Session, run: AgentRun, events: Sequence[Ag
     retried: set[uuid.UUID] = set()
     retry_of_uid = run.retry_of_uid
     while retry_of_uid is not None and retry_of_uid not in retried:
+        previous = session.get(AgentRun, retry_of_uid)
+        if previous is None or previous.status == AgentRunStatus.CANCELLED.value:
+            break
         retried.add(retry_of_uid)
-        retry_of_uid = getattr(session.get(AgentRun, retry_of_uid), 'retry_of_uid', None)
+        retry_of_uid = previous.retry_of_uid
     applied = {event.payload['message_uid'] for event in events if event.event_type == AgentEventType.INPUT_APPLIED}
     return {
         event.payload['message_uid']
@@ -102,10 +105,18 @@ def load_langchain_messages(session: Session, run: AgentRun) -> tuple[list[BaseM
     current: HumanMessage | None = None
     events = agent_crud.list_session_events(session, run.session_uid, HISTORY_EVENT_TYPES)
     excluded = excluded_input_messages(session, run, events)
-    questions = deque(event for event in events if event.event_type == AgentEventType.INTERRUPTED)
-    retried = {item.retry_of_uid for item in agent_crud.list_runs(session, run.session_uid) if item.retry_of_uid}
+    runs = agent_crud.list_runs(session, run.session_uid)
+    retried = {item.retry_of_uid for item in runs if item.retry_of_uid}
+    replaced_cancelled = {
+        item.uid for item in runs if item.uid in retried and item.status == AgentRunStatus.CANCELLED.value
+    }
+    questions = deque(
+        event for event in events if event.event_type == AgentEventType.INTERRUPTED and event.run_uid not in retried
+    )
     started: set[uuid.UUID] = set()
     for message in agent_crud.list_messages(session, run.session_uid):
+        if message.run_uid in replaced_cancelled:
+            continue
         while questions and questions[0].create_time <= message.create_time:
             question = questions.popleft()
             history.append(

@@ -187,6 +187,7 @@ def prepare_routing_context(
     """Collect all DB and filesystem facts needed to route a run without holding a DB session across awaits."""
     current_text = _truncate(_extract_langchain_text(current_message), MAX_CURRENT_TEXT_CHARS)
     node_summary = _format_node_summary(current_message)
+    retried = {item.retry_of_uid for item in agent_crud.list_runs(session, run.session_uid) if item.retry_of_uid}
 
     if source_run is not None:
         has_diagnosis_report = (
@@ -198,12 +199,16 @@ def prepare_routing_context(
             )
             is not None
         )
-        raw_history = agent_crud.list_target_messages(
-            session,
-            run.session_uid,
-            source_run.uid,
-            exclude_run_uid=run.uid,
-        )
+        raw_history = [
+            item
+            for item in agent_crud.list_target_messages(
+                session,
+                run.session_uid,
+                source_run.uid,
+                exclude_run_uid=run.uid,
+            )
+            if item[0].run_uid not in retried
+        ]
         return RoutingContext(
             run_uid=run.uid,
             owner_id=run.agent_session.owner_id,
@@ -226,7 +231,11 @@ def prepare_routing_context(
     has_downstream_target = agent_crud.get_run_downstream_target(session, run.uid) is not None
     has_dynamic_outputs = has_upstream_dynamic_outputs(session, run.project_id)
     workflow_uid = agent_crud.editor_target(session, run.uid)
-    raw_history = agent_crud.list_recent_session_messages(session, run.session_uid, exclude_run_uid=run.uid)
+    raw_history = [
+        item
+        for item in agent_crud.list_recent_session_messages(session, run.session_uid, exclude_run_uid=run.uid)
+        if item[0].run_uid not in retried
+    ]
     return RoutingContext(
         run_uid=run.uid,
         owner_id=run.agent_session.owner_id,

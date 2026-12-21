@@ -67,6 +67,9 @@ INPUT_CLOSED_ERROR = 'This workflow edit is finishing and no longer accepts inpu
 ACTIVE_DELETE_ERROR = 'An active run must be cancelled before deleting the session.'
 GLOBAL_SCOPE_ERROR = 'Global sessions only support tool-generator.'
 ACTIVE_RUN_ERROR = 'This session already has an active run.'
+RETRY_ALREADY_EXISTS_ERROR = 'This run has already been retried.'
+RETRY_TARGET_NOT_FOUND_ERROR = 'The run being replaced does not exist in this session.'
+RETRY_TARGET_STATUS_ERROR = 'Only failed or cancelled runs can be retried.'
 ACTIVE_RUN_CONSTRAINT = 'uq_agent_runs_one_active_per_session'
 WORKFLOW_RUN_TARGET_REQUIRED_ERROR = 'workflow-assistant requires source_run_uid.'
 WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR = 'source_run_uid is only valid for auto, workflow-assistant and workflow-editor.'
@@ -271,6 +274,15 @@ def create_run(
         and not has_upstream_dynamic_outputs(session, agent_session.project_id)
     ):
         raise AgentServiceError(missing_upstream_outputs_message(language), status_code=422)
+
+    if retry_of_uid is not None:
+        previous = agent_crud.get_run(session, retry_of_uid)
+        if previous is None or previous.session_uid != agent_session.uid:
+            raise AgentServiceError(RETRY_TARGET_NOT_FOUND_ERROR, status_code=404)
+        if AgentRunStatus(previous.status) not in {AgentRunStatus.FAILED, AgentRunStatus.CANCELLED}:
+            raise AgentServiceError(RETRY_TARGET_STATUS_ERROR, status_code=409)
+        if agent_crud.has_retry(session, previous.uid):
+            raise AgentServiceError(RETRY_ALREADY_EXISTS_ERROR, status_code=409)
 
     active = agent_crud.get_active_run(session, agent_session.uid)
     if active is not None:
