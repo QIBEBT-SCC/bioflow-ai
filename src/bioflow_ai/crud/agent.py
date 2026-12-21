@@ -102,6 +102,11 @@ def list_runs(session: Session, session_uid: uuid.UUID) -> Sequence[AgentRun]:
     return session.scalars(statement).all()
 
 
+def has_retry(session: Session, run_uid: uuid.UUID) -> bool:
+    statement = select(AgentRun.uid).where(AgentRun.retry_of_uid == run_uid).limit(1)
+    return session.scalar(statement) is not None
+
+
 def get_active_run(session: Session, session_uid: uuid.UUID) -> AgentRun | None:
     statement = (
         select(AgentRun)

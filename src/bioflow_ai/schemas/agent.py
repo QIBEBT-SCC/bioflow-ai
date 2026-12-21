@@ -197,6 +197,7 @@ class AgentRunCreate(AgentLanguagePreference):
     workflow_uid: uuid.UUID | None = None
     source_run_uid: uuid.UUID | None = None
     downstream_workflow_uid: uuid.UUID | None = None
+    retry_of_uid: uuid.UUID | None = None
 
     @field_validator('agent_name', mode='before')
     @classmethod
