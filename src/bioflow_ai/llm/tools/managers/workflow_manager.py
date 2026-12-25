@@ -10,6 +10,7 @@ from langgraph.types import Command, Overwrite
 from pydantic import BaseModel, ConfigDict, Field
 
 from bioflow_ai.llm.context import ProjectContext, WorkflowAssistantContext, WorkflowEditorContext
+from bioflow_ai.llm.middleware.frontend_progress import SUBJECT_KEY, node_card_title
 from bioflow_ai.llm.states import BuildEdge, BuildNode
 from bioflow_ai.llm.tools.managers.actions import parse_action
 from bioflow_ai.llm.tools.node_memory import node_memory_hint
@@ -156,8 +157,23 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
 }
 
 
-def _message(runtime: ToolRuntime[ProjectContext], content: str) -> Command:
-    return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
+def _message(
+    runtime: ToolRuntime[ProjectContext],
+    content: str,
+    *,
+    artifact: dict[str, Any] | None = None,
+) -> Command:
+    return Command(
+        update={
+            'messages': [
+                ToolMessage(
+                    content=content,
+                    tool_call_id=runtime.tool_call_id,
+                    **({'artifact': artifact} if artifact else {}),
+                )
+            ]
+        }
+    )
 
 
 @tool
@@ -187,7 +203,12 @@ async def workflow_manager(action: str, params: dict[str, Any], runtime: ToolRun
                 {'workflow_uid': key, 'name': item.name, 'execution_scope': item.execution_scope}
                 for key, item in get_workflow_drafts(runtime.state).items()
             ]
-        return _message(runtime, orjson.dumps(result).decode())
+        artifact: dict[str, Any] | None = None
+        if action == 'view_node' and isinstance(result.get('nodes'), list) and result['nodes']:
+            title = node_card_title(result['nodes'][0])
+            if title:
+                artifact = {SUBJECT_KEY: title}
+        return _message(runtime, orjson.dumps(result).decode(), artifact=artifact)
     if runtime.state.get('subgraph_stack') and action not in PANEL_ACTIONS:
         return _message(runtime, 'Return to the main panel with subgraph_node_manager save or cancel first.')
     if (
@@ -311,6 +332,7 @@ def _discard_workflow(draft_id: str, runtime: ToolRuntime[ProjectContext]) -> Co
             ToolMessage(
                 content=f'Discarded changes to workflow {draft_id} ("{target.name}"). Open workflows: {remaining}.',
                 tool_call_id=runtime.tool_call_id,
+                artifact={SUBJECT_KEY: target.name},
             )
         ],
     }
@@ -412,6 +434,7 @@ def _update_workflow_metadata(
                 ToolMessage(
                     content=f'Updated metadata for workflow {active_workflow_id}.',
                     tool_call_id=runtime.tool_call_id,
+                    artifact={SUBJECT_KEY: drafts[active_workflow_id].name},
                 )
             ],
         }
@@ -452,7 +475,18 @@ def _view_node(node_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
             content = node_formatter(n, heading=f'Node `{n.id}`', include_code=False)
             if n.type == 'tool':
                 content += node_memory_hint(str(n.data['tool_uid']))
-            return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)]})
+            title = node_card_title(n)
+            return Command(
+                update={
+                    'messages': [
+                        ToolMessage(
+                            content=content,
+                            tool_call_id=runtime.tool_call_id,
+                            **({'artifact': {SUBJECT_KEY: title}} if title else {}),
+                        )
+                    ]
+                }
+            )
 
     return Command(
         update={
@@ -525,10 +559,17 @@ def _delete_node(node_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
         'Remaining node IDs were preserved.'
     )
 
+    title = node_card_title(target_node)
     update: dict[str, Any] = {
         'exist_nodes': Overwrite(remaining_nodes),
         'exist_edges': Overwrite(remaining_edges),
-        'messages': [ToolMessage(content=msg, tool_call_id=runtime.tool_call_id)],
+        'messages': [
+            ToolMessage(
+                content=msg,
+                tool_call_id=runtime.tool_call_id,
+                **({'artifact': {SUBJECT_KEY: title}} if title else {}),
+            )
+        ],
     }
     if 'subgraph_outputs' in runtime.state:
         kept_outputs = [output for output in runtime.state['subgraph_outputs'] if output['source_node'] != node_id]

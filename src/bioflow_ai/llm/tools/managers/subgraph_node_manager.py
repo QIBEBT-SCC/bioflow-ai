@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from bioflow_ai.crud import user as user_crud
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import ProjectContext, WorkflowEditorContext
+from bioflow_ai.llm.middleware.frontend_progress import SUBJECT_KEY
 from bioflow_ai.llm.states import BuildEdge, BuildNode, SubgraphBuildState, WorkflowDraft, WorkflowEditorState
 from bioflow_ai.llm.tools.edit_subgraph import edit_embedded
 from bioflow_ai.llm.tools.managers.actions import parse_action
@@ -88,8 +89,25 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
 }
 
 
-def _message(runtime: ToolRuntime[ProjectContext], content: str, **updates: Any) -> Command:
-    return Command(update={'messages': [ToolMessage(content=content, tool_call_id=runtime.tool_call_id)], **updates})
+def _message(
+    runtime: ToolRuntime[ProjectContext],
+    content: str,
+    *,
+    artifact: dict[str, Any] | None = None,
+    **updates: Any,
+) -> Command:
+    return Command(
+        update={
+            'messages': [
+                ToolMessage(
+                    content=content,
+                    tool_call_id=runtime.tool_call_id,
+                    **({'artifact': artifact} if artifact else {}),
+                )
+            ],
+            **updates,
+        }
+    )
 
 
 @tool(parse_docstring=True)
@@ -178,7 +196,7 @@ def _view(uid: uuid.UUID, runtime: ToolRuntime[ProjectContext]) -> Command:
             heading='Subgraph Info',
             include_ports=True,
         )
-    return _message(runtime, content)
+    return _message(runtime, content, artifact={SUBJECT_KEY: item.name})
 
 
 async def _create(
@@ -249,6 +267,7 @@ async def _create(
     return _message(
         runtime,
         content,
+        artifact={SUBJECT_KEY: item.name},
         new_subgraphs=[item.uid],
         new_tools=response.get('new_tools', []),
         new_dbs=response.get('new_dbs', []),
@@ -326,6 +345,7 @@ def _add(
     return _message(
         runtime,
         '\n'.join(lines),
+        artifact={SUBJECT_KEY: item.name},
         exist_nodes=[node],
         exist_edges=candidate_edges,
         next_node_index=next_index,

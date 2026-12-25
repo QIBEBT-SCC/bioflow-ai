@@ -16,7 +16,7 @@ from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.infrastructure.redis.operations import catalog_generation_lock
 from bioflow_ai.llm.agents.tool_agent import CreateToolAgent
 from bioflow_ai.llm.context import CreateToolContext, ProjectContext
-from bioflow_ai.llm.middleware.frontend_progress import ProgressStatus
+from bioflow_ai.llm.middleware.frontend_progress import SUBJECT_KEY, ProgressStatus, node_card_title
 from bioflow_ai.llm.middleware.limit import MaxRetriesError
 from bioflow_ai.llm.states import BuildEdge, BuildNode, CreateToolState
 from bioflow_ai.llm.tools.managers.actions import parse_action
@@ -209,6 +209,7 @@ async def _create_tool(params: CreateToolSchema, runtime: ToolRuntime[ProjectCon
                 ToolMessage(
                     content=f'## Created Tool Node\n\n{search_nodes_formatter([tool_node], merged_mapper)}',
                     tool_call_id=runtime.tool_call_id,
+                    artifact={SUBJECT_KEY: tool_node.name},
                 )
             ],
         }
@@ -427,6 +428,7 @@ def _add_tool_node(
                 ToolMessage(
                     content=node_formatter(new_node, heading='Added Tool Node') + node_memory_hint(tool_uid),
                     tool_call_id=runtime.tool_call_id,
+                    artifact={SUBJECT_KEY: new_node.name},
                 )
             ],
         }
@@ -520,6 +522,7 @@ async def _update_tool_node(node_id: str, new_args: str, reason: str, runtime: T
                 update={'messages': [ToolMessage(content=result.message, tool_call_id=runtime.tool_call_id)]}
             )
 
+        title = node_card_title(tool_node)
         return Command(
             update={
                 'exist_nodes': Overwrite(new_nodes),
@@ -527,6 +530,7 @@ async def _update_tool_node(node_id: str, new_args: str, reason: str, runtime: T
                     ToolMessage(
                         content=f'## Updated Tool Node `{node_id}`\n- args_editable: `{new_args}`\n- command: `{new_command}`',
                         tool_call_id=runtime.tool_call_id,
+                        **({'artifact': {SUBJECT_KEY: title}} if title else {}),
                     )
                 ],
             }
