@@ -32,6 +32,7 @@ from bioflow_ai.llm.middleware import (
     ChatAttachmentMiddleware,
     EndLoopMiddleware,
     RequireToolCallMiddleware,
+    SaveMessagesMiddleware,
     TokenStatisticMiddleware,
     ToolCreationProgressMiddleware,
 )
@@ -142,6 +143,7 @@ class CreateToolAgent:
             system_prompt=SELECT_GROUP_SYSTEM,
             middleware=[
                 ToolCreationProgressMiddleware(),
+                SaveMessagesMiddleware('select_group'),
                 ChatAttachmentMiddleware(),
                 RequireToolCallMiddleware(
                     'Before concluding the task, call `select_classification` with valid group_id and tag_ids.'
@@ -177,6 +179,7 @@ class CreateToolAgent:
                     user_id=runtime.context.user_id,
                     language=runtime.context.language,
                     delegate_human_requests=runtime.context.delegate_human_requests,
+                    save_message=runtime.context.save_message,
                 ),
             )
 
@@ -218,7 +221,10 @@ class CreateToolAgent:
                 'messages': state['messages'],
                 'image_uid': state['image_uid'],
             },
-            context=BaseContext(user_id=runtime.context.user_id),
+            context=BaseContext(
+                user_id=runtime.context.user_id,
+                save_message=runtime.context.save_message,
+            ),
         )
         selected = latest_tool_artifact(pre_search_result.get('messages', []), 'tool_uid')
         selected_tool_uid = selected['tool_uid'] if selected is not None else None
@@ -286,7 +292,10 @@ class CreateToolAgent:
         """为工具选择主功能及 Function/Domain 标签."""
         response = await self.select_group_agent.ainvoke(
             {'messages': state['messages']},
-            context=BaseContext(user_id=runtime.context.user_id),
+            context=BaseContext(
+                user_id=runtime.context.user_id,
+                save_message=runtime.context.save_message,
+            ),
         )
 
         selected = latest_tool_artifact(response.get('messages', []), 'group_id', 'tag_ids')

@@ -1,29 +1,40 @@
+# ruff: noqa: RUF001
+import asyncio
+import shutil
+from contextlib import suppress
 from typing import Any, Optional
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from anyio import Path as AsyncPath
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
+from langgraph.errors import GraphBubbleUp
 from langgraph.prebuilt import ToolRuntime
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.resource.bio_db as db_crud
+from bioflow_ai.core.config import get_settings
 from bioflow_ai.crud import project_file_mapping as project_file_mapping_crud
 from bioflow_ai.crud.resource import sample as sample_crud
+from bioflow_ai.infrastructure.containers import remove_containers_by_label
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.llm.context import BaseContext, ProjectContext
+from bioflow_ai.llm.context import BioDbCreatorContext, ProjectContext
+from bioflow_ai.llm.middleware.frontend_progress import SUBJECT_KEY, node_card_title
 from bioflow_ai.llm.states import BuildEdge, BuildNode
-from bioflow_ai.llm.workflow_builder.drafts import snapshot_active_workflow
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.node_ids import allocate_node_id
+from bioflow_ai.llm.tools.bio_db import BIODB_SESSION_LABEL_KEY
+from bioflow_ai.llm.tools.managers.actions import parse_action
+from bioflow_ai.llm.workflow_editor.drafts import snapshot_active_workflow
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.node_ids import allocate_node_id
 from bioflow_ai.schemas.workflow_nodes import RESOURCES
 from bioflow_ai.services.resource import bio_db as db_service
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation.adapters import bind_candidate_edges
+from bioflow_ai.utils.file.paths import to_safe_path_segment
 from bioflow_ai.utils.formatters import (
     format_marker_registry,
     format_validation_error,
-    manager_help_command,
     node_formatter,
 )
 from bioflow_ai.utils.llm.artifacts import latest_tool_artifact
@@ -67,10 +78,6 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'add': AddResourceSchema,
 }
 
-HELP_MESSAGE = (
-    'Specify the action to inspect, e.g.: resource_node_manager(action="help", params={"action": "add"}).'
-)
-
 
 @tool(parse_docstring=True)
 async def resource_node_manager(action: str, params: dict[str, Any], runtime: ToolRuntime[ProjectContext]) -> Command:
@@ -94,83 +101,24 @@ async def resource_node_manager(action: str, params: dict[str, Any], runtime: To
         action: One of view_marks, search_db, create_db, add, or help.
         params: Parameters used in the action.
     """
-    match action:
-        case 'help':
-            return manager_help_command(params, VALID_OPERATES, HELP_MESSAGE, runtime.tool_call_id)
-
-        case 'view_marks':
-            return _view_marks(runtime)
-
-        case 'search_db':
-            try:
-                validate_param = SearchDbSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('search_db', e, SearchDbSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _search_db(validate_param.query, runtime)
-
-        case 'create_db':
-            try:
-                validate_param = CreateDbSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('create_db', e, CreateDbSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return await _create_db(validate_param.name, validate_param.description, validate_param.query, runtime)
-
-        case 'add':
-            try:
-                validate_param = AddResourceSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('add', e, AddResourceSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _add_resource(
-                validate_param.resource_type,
-                validate_param.input_edges,
-                runtime,
-                validate_param.arguments,
-            )
-
-        case _:
-            return Command(
-                update={
-                    'messages': [
-                        ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-builder system prompt for available actions.',
-                            tool_call_id=runtime.tool_call_id,
-                        )
-                    ]
-                }
-            )
+    query = parse_action(action, params, VALID_OPERATES, runtime.tool_call_id)
+    if isinstance(query, Command):
+        return query
+    if action == 'view_marks':
+        return _view_marks(runtime)
+    if isinstance(query, SearchDbSchema):
+        return _search_db(query.query, runtime)
+    if isinstance(query, CreateDbSchema):
+        return await _create_db(query.name, query.description, query.query, runtime)
+    if isinstance(query, AddResourceSchema):
+        return _add_resource(query.resource_type, query.input_edges, runtime, query.arguments)
+    raise AssertionError(action)
 
 
 def _view_marks(
     runtime: ToolRuntime[ProjectContext],
 ) -> Command:
-    """Read persisted markers and markers planned by every builder draft."""
+    """Read persisted markers and markers planned by every editor draft."""
     with Session(engine) as session:
         project_marks = project_file_mapping_crud.get_all_by_project(
             session,
@@ -196,10 +144,9 @@ def _search_db(query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
             lines = [f'### [{db.id}] {db.name}']
             if db.description and db.description.strip():
                 lines.append(f'- description: {db.description.strip()}')
-            if db.path:
-                lines.append(f'- path: `{db.path}`')
-            else:
-                lines.append(f'- download_command: `{db.download_command}`')
+            lines.append(f'- path: `{db.path}`')
+            if db.size:
+                lines.append(f'- size: {db.size}')
             db_blocks.append('\n'.join(lines))
         content = f'## Matching Biological Databases ({len(exist_dbs)})\n\n' + '\n\n'.join(db_blocks)
     else:
@@ -221,38 +168,80 @@ def _search_db(query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
 async def _create_db(name: str, description: str, query: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     from bioflow_ai.llm.agents.workflow_agent.bio_db_creater import build_bio_db_creator
 
+    question_lines = [query.strip()] if query.strip() else []
+    question_lines.append(f'- 名称：{name}')
+    if description.strip():
+        question_lines.append(f'- 数据库描述：{description.strip()}')
+    question_text = '\n'.join(question_lines)
+
+    if runtime.context.auto_approve:
+        user_response = '搜索并下载数据库'
+    else:
+        raw = interrupt(
+            {
+                'kind': 'biodb_acquisition_choice',
+                'name': name,
+                'description': description,
+                'query': query,
+            }
+        )
+        user_response = str(raw or '').strip()
+
+    bio_db_root = await (await AsyncPath(get_settings().persistent.storage.BIO_DB_PATH).expanduser()).resolve()
+    session_label = f'{to_safe_path_segment(runtime.tool_call_id or "biodb")}_{to_safe_path_segment(name)}'
+    staging_dir = str(bio_db_root / '.staging' / session_label)
+
+    interrupted = False
     try:
-        response = await build_bio_db_creator().ainvoke(
+        res = await build_bio_db_creator().ainvoke(
             {
                 'messages': [
-                    HumanMessage(
-                        content=f'Create a new database with:\n'
-                        f'name: {name}\n'
-                        f'description: {description}\n'
-                        f'User query: {query}'
+                    AIMessage(content=question_text),
+                    HumanMessage(content=user_response),
+                ],
+                'local_mount_path': '',
+                'download_approved': False,
+                'planned_description': '',
+                'default_image': '',
+                'shell_sessions': {},
+            },
+            context=BioDbCreatorContext(
+                user_id=runtime.context.user_id,
+                language=runtime.context.language,
+                auto_approve=runtime.context.auto_approve,
+                save_message=runtime.context.save_message,
+                staging_dir=staging_dir,
+                session_label=session_label,
+            ),
+        )
+    except GraphBubbleUp:
+        interrupted = True
+        raise
+    except Exception as exc:
+        return Command(
+            update={
+                'messages': [
+                    ToolMessage(
+                        content=f'Failed to acquire biological database "{name}": {exc}',
+                        tool_call_id=runtime.tool_call_id,
                     )
                 ]
-            },
-            context=BaseContext(user_id=runtime.context.user_id, language=runtime.context.language),
+            }
         )
-        content = response['messages'][-1].content
-        artifact = latest_tool_artifact(response.get('messages', []), 'db_id')
-        db_id = artifact['db_id'] if artifact is not None else None
-        new_db = db_id if isinstance(db_id, int) and not isinstance(db_id, bool) else None
-    except Exception as exc:
-        new_db = None
-        content = f'Failed to create biological database "{name}": {exc}'
+    finally:
+        if not interrupted:
+            with suppress(Exception):
+                await asyncio.to_thread(remove_containers_by_label, BIODB_SESSION_LABEL_KEY, session_label)
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
-    update: dict[str, Any] = {
-        'messages': [
-            ToolMessage(
-                content=content,
-                tool_call_id=runtime.tool_call_id,
-            )
-        ],
-    }
-    if new_db is not None:
-        update['new_dbs'] = [new_db]
+    msgs = res.get('messages', [])
+    final_msg = str(msgs[-1].content) if msgs else f'Finished processing "{name}".'
+    update: dict[str, Any] = {'messages': [ToolMessage(content=final_msg, tool_call_id=runtime.tool_call_id)]}
+
+    if (db_art := latest_tool_artifact(msgs, 'db_id')) is not None:
+        db_id = db_art['db_id']
+        if isinstance(db_id, int) and not isinstance(db_id, bool):
+            update['new_dbs'] = [db_id]
 
     return Command(update=update)
 
@@ -339,6 +328,7 @@ def _add_resource(
                 }
             )
 
+    title = node_card_title(new_node)
     return Command(
         update={
             'exist_nodes': [new_node],
@@ -348,6 +338,7 @@ def _add_resource(
                 ToolMessage(
                     content=node_formatter(new_node, heading='Added Resource Node'),
                     tool_call_id=runtime.tool_call_id,
+                    **({'artifact': {SUBJECT_KEY: title}} if title else {}),
                 )
             ],
         }

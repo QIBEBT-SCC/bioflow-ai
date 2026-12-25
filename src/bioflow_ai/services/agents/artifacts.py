@@ -28,7 +28,7 @@ PROJECT_DOCUMENTS: Final = {
 }
 RUN_ARTIFACT_FIELDS: Final = {
     AgentArtifactKind.DIAGNOSIS: ('workflow-assistant', 'diagnosis_path', 'DIAGNOSIS.md'),
-    AgentArtifactKind.UPDATE: ('workflow-fixer', 'update_path', 'UPDATE.md'),
+    AgentArtifactKind.UPDATE: ('workflow-editor', 'update_path', 'UPDATE.md'),
 }
 
 
@@ -221,7 +221,7 @@ def list_run_artifacts(session: Session, run: AgentRun, owner_id: int) -> list[A
         kinds = [AgentArtifactKind.PLAN, AgentArtifactKind.SAMPLES]
     elif run.agent_name == 'workflow-assistant':
         kinds = [AgentArtifactKind.DIAGNOSIS]
-    elif run.agent_name == 'workflow-fixer':
+    elif run.agent_name == 'workflow-editor':
         kinds = [AgentArtifactKind.UPDATE]
     else:
         return []

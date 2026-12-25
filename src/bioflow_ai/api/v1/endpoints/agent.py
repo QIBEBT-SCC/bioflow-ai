@@ -64,13 +64,14 @@ CANCEL_STATUS_ERROR = 'A terminal run cannot be cancelled.'
 def _interrupt_requires_feedback(payload: dict[str, object] | None) -> bool:
     if not isinstance(payload, dict):
         return False
-    if payload.get('kind') == 'questions':
+    if payload.get('kind') in {'questions', 'biodb_acquisition_choice'}:
         return True
     question = payload.get('question')
     return isinstance(question, str) and bool(question.strip())
 
 
 RETRY_STATUS_ERROR = 'Only failed runs can be retried.'
+REPLACE_CANCELLED_ERROR = 'Only the latest cancelled run can be edited and resent.'
 RETRY_INPUT_ERROR = 'The original run input is unavailable.'
 
 
@@ -276,11 +277,21 @@ def create_agent_run(
 ) -> AgentRunPublic:
     try:
         agent_session = agent_service.get_owned_session(session, session_uid, current_user.id)
+        if data.retry_of_uid is not None:
+            latest = agent_crud.get_latest_run(session, agent_session.uid)
+            if (
+                latest is None
+                or latest.uid != data.retry_of_uid
+                or AgentRunStatus(latest.status) != AgentRunStatus.CANCELLED
+            ):
+                raise HTTPException(status_code=409, detail=REPLACE_CANCELLED_ERROR)
         run = agent_service.create_run(
             session,
             agent_session,
             data.agent_name,
             data.text,
+            retry_of_uid=data.retry_of_uid,
+            workflow_uid=data.workflow_uid,
             source_run_uid=data.source_run_uid,
             downstream_workflow_uid=data.downstream_workflow_uid,
             images=data.images,
@@ -450,6 +461,9 @@ def retry_agent_run(
             AgentName(old_run.agent_name),
             text,
             retry_of_uid=old_run.uid,
+            workflow_uid=agent_crud.editor_target(session, old_run.uid)
+            if old_run.agent_name in {AgentName.WORKFLOW_EDITOR, AgentName.AUTO}
+            else None,
             source_run_uid=target.source_run_uid if target is not None else None,
             downstream_workflow_uid=ds_target.downstream_workflow_uid if ds_target is not None else None,
             images=images,

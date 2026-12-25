@@ -42,14 +42,14 @@ class ToolMemoryFields(BaseModel):
 class NodeMemoryDraft(ToolMemoryFields):
     """One proposed memory targeting a Tool node in the selected workflow run."""
 
-    node_id: str = Field(min_length=1, description='Local Tool node ID from workflow_reader in the selected run')
+    node_id: str = Field(min_length=1, description='Local Tool node ID from run_manager in the selected run')
     subgraph_path: list[str] | None = Field(
         default=None,
         description='Nested ordinary subgraph node IDs when the target Tool node is inside a subgraph',
     )
     child_run_uid: str | None = Field(
         default=None,
-        description='ForEach child run UID from workflow_reader(action="children") when targeting a batch child run',
+        description='ForEach child run UID from run_manager(action="children") when targeting a batch child run',
     )
 
 

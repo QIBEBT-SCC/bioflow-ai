@@ -9,7 +9,7 @@ from langgraph.runtime import Runtime
 from langgraph.typing import ContextT
 from loguru import logger
 
-from bioflow_ai.llm.context import FolderContext
+from bioflow_ai.llm.context import FolderContext, ProjectContext
 from bioflow_ai.llm.middleware.limit import MaxRetriesError
 
 
@@ -146,7 +146,7 @@ class CheckStateExistMiddleware(AgentMiddleware[AgentState[Any], Any]):
 class RequireToolCallMiddleware(AgentMiddleware[AgentState[Any], Any]):
     """拦截不带工具调用的纯文本回复.
 
-    适用于只能通过工具 (如 confirm_plan 触发结束循环) 结束的智能体: 正常流程中模型不会直接输出纯文本,
+    适用于只能通过工具 (如通过工具触发结束循环) 结束的智能体: 正常流程中模型不会直接输出纯文本,
     一旦出现即说明它试图跳过流程提前结束, 此时附上提醒打回模型. 连续失败超过 ``max_retries`` 次时抛出 MaxCheckError.
     """
 
@@ -171,4 +171,55 @@ class RequireToolCallMiddleware(AgentMiddleware[AgentState[Any], Any]):
 
     @hook_config(can_jump_to=['model'])
     async def aafter_model(self, state: CheckState, runtime: Runtime) -> dict[str, Any] | None:  # noqa: D102
+        return self.after_model(state, runtime)
+
+
+class CheckProjectFilesMiddleware(AgentMiddleware[AgentState[Any], ProjectContext]):
+    """Ensure required project deliverables exist before allowing the agent to finish."""
+
+    state_schema = CheckState
+
+    def __init__(
+        self,
+        required_files: tuple[str, ...] = ('SAMPLES.md', 'PLAN.md'),
+        *,
+        allow_human_input: bool = True,
+        max_retries: int = 3,
+    ) -> None:
+        super().__init__()
+        self.required_files = required_files
+        self.allow_human_input = allow_human_input
+        self.max_retries = max_retries
+
+    @hook_config(can_jump_to=['model'])
+    def after_model(self, state: CheckState, runtime: Runtime[ProjectContext]) -> dict[str, Any] | None:  # noqa: D102
+        last_message = state['messages'][-1]
+        check_failed_count = state.get('check_failed_count', 0)
+
+        if getattr(last_message, 'tool_calls', None):
+            return {'check_failed_count': 0} if check_failed_count else None
+
+        workdir = Path(runtime.context.workdir)
+        missing = [name for name in self.required_files if not (workdir / name).is_file()]
+        if not missing:
+            return {'check_failed_count': 0} if check_failed_count else None
+
+        missing_list = ', '.join(f'`{name}`' for name in missing)
+        reminder = (
+            f'Missing required file(s) in `/work`: {missing_list}. '
+            'Complete the corresponding work and write the missing file(s) before finishing.'
+        )
+        if self.allow_human_input:
+            reminder += (
+                " If you are missing the user's data path or analysis requirements, "
+                'call `ask_human` to ask the user instead of finishing now.'
+            )
+
+        logger.warning('Project files check failed; missing {}', missing_list)
+        return _handle_check_failed(check_failed_count, [HumanMessage(content=reminder)], self.max_retries)
+
+    @hook_config(can_jump_to=['model'])
+    async def aafter_model(  # noqa: D102
+        self, state: CheckState, runtime: Runtime[ProjectContext]
+    ) -> dict[str, Any] | None:
         return self.after_model(state, runtime)

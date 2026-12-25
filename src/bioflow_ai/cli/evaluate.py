@@ -23,7 +23,7 @@ def cli() -> None:
     '--clean-checkpoint',
     is_flag=True,
     default=False,
-    help='Drop the workflow builder checkpoint and remove workflows imported into the evaluate project.',
+    help='Drop the workflow editor checkpoint and remove workflows imported into the evaluate project.',
 )
 @click.option(
     '--clean-all',
@@ -32,14 +32,11 @@ def cli() -> None:
     help='Clear plans, samples, workflows, runs, and project files while retaining the existing project ID.',
 )
 @click.option(
-    '--langsmith-tracing', is_flag=True, default=False, help='Enable LangSmith tracing (disabled by default).'
-)
-@click.option(
     '--resume',
     type=str,
     default=None,
     metavar='MESSAGE',
-    help='Continue the workflow builder checkpoint and respond to any pending interrupt with MESSAGE.',
+    help='Continue the workflow editor checkpoint and respond to any pending interrupt with MESSAGE.',
 )
 @agent_logging_to_console(enabled=False)
 def wf_cmd(
@@ -49,7 +46,6 @@ def wf_cmd(
     db_index: int | None,
     clean_checkpoint: bool,  # noqa: FBT001
     clean_all: bool,  # noqa: FBT001
-    langsmith_tracing: bool,  # noqa: FBT001
     resume: str | None,
 ) -> None:
     """Run the workflow design evaluation on TASK_FILE."""
@@ -65,7 +61,6 @@ def wf_cmd(
                 clean_all=clean_all,
                 resume=resume,
                 db_index=db_index,
-                langsmith_tracing=langsmith_tracing,
                 on_event=create_progress_renderer(),
             )
         )

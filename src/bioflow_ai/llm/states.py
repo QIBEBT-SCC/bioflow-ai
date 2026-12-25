@@ -1,6 +1,6 @@
 import operator
 import uuid
-from typing import Annotated, Any, Literal, NotRequired, Optional
+from typing import Annotated, Any, Literal, NotRequired, Optional, TypedDict
 
 from langchain.agents import AgentState
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -165,15 +165,32 @@ class SubgraphBuildState(BuildState, total=False):
     subgraph_purpose: Literal['ordinary', 'foreach']
 
 
-class WorkflowFixState(BuildState, total=False):
-    target_workflow_uid: str
-    original_workflow: dict[str, Any]
-    original_node_id_mapping: dict[str, str]
+class WorkflowEditorState(BuildState, total=False):
+    """Original database snapshots keyed by the UID of each opened draft."""
+
+    editor_originals: dict[str, dict[str, Any]]
     subgraph_stack: list[dict[str, Any]]
-    subgraph_source_baselines: dict[str, dict[str, Any]]
-    changed_subgraph_paths: list[list[str]]
     changed_workflow_uids: list[str]
-    fix_completed: bool
-    workflow_changed: bool
+    edit_completed: bool
     update_path: str | None
     updated: bool
+
+
+class BioDbShellSession(TypedDict):
+    """Metadata for a detached container shell session that yielded due to a stall."""
+
+    container_id: str
+    command: str
+    image: str
+    started_at: float
+
+
+class BioDbAgentState(AgentState, total=False):
+    """Agent state tracking read-only local mount, approval, and active container shells."""
+
+    local_mount_path: str
+    download_approved: bool
+    planned_description: str
+    default_image: str
+    shell_sessions: dict[str, BioDbShellSession]
+    web_refs: Annotated[dict[str, dict], operator.or_]

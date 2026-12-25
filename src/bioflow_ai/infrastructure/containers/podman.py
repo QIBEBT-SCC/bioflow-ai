@@ -10,12 +10,14 @@ import psutil
 from loguru import logger
 from podman import PodmanClient
 from podman.domain.containers import Container
-from podman.errors import APIError, ImageNotFound
+from podman.errors import APIError, ImageNotFound, NotFound
 
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.infrastructure.containers._general import (
     CONTAINER_ROOT_USER,
+    ContainerCancelledError,
     ContainerCommandTimeoutError,
+    ContainerRunSnapshot,
     _strip_ansi_escape_sequences,
 )
 from bioflow_ai.schemas.tool_config import ImageConfig
@@ -65,10 +67,22 @@ def _get_gpu_devices() -> list[str]:
     return [f'nvidia.com/gpu={gpu_id}' for gpu_id in settings.GPU_DEVICES.split(',')]
 
 
-def _read_container_logs(container: Container) -> str:
+def _read_container_logs(container: Container, *, ensure_ascii: bool = False) -> str:
     raw_logs = container.logs()
     log = raw_logs if isinstance(raw_logs, bytes) else b''.join(raw_logs)
-    return log.decode('utf-8', errors='replace').rstrip()
+    text = log.decode('utf-8', errors='replace').rstrip()
+    return _strip_ansi_escape_sequences(text) if ensure_ascii else text
+
+
+def _read_container_log_tail(container: Container, *, tail: int = 40, ensure_ascii: bool = True) -> str:
+    try:
+        raw_logs = container.logs(tail=tail)
+        log = raw_logs if isinstance(raw_logs, bytes) else b''.join(raw_logs)
+        text = log.decode('utf-8', errors='replace').rstrip()
+    except TypeError:
+        lines = _read_container_logs(container).splitlines()
+        text = '\n'.join(lines[-tail:])
+    return _strip_ansi_escape_sequences(text) if ensure_ascii else text
 
 
 def run_podman(
@@ -167,6 +181,114 @@ def run_podman(
                     container.remove(force=True)
 
 
+def start_podman_command_container(
+    image_cfg: ImageConfig,
+    command: str,
+    mounts: list[dict],
+    workdir: Optional[str] = None,
+    *,
+    user: str | None = CONTAINER_ROOT_USER,
+    labels: dict[str, str] | None = None,
+    **kwargs: Any,
+) -> str:
+    """Start a detached Podman command container without waiting for completion and return its ID."""
+    with PodmanClient() as client:
+        if not client.ping():
+            raise RuntimeError
+
+        _check_runtime_mode()
+        _check_image(client, image_cfg)
+        if user is not None:
+            kwargs['user'] = user
+        if labels is not None:
+            kwargs['labels'] = labels
+
+        run_result = client.containers.run(
+            image_cfg.get_image(),
+            command,
+            mounts=mounts,
+            entrypoint=['/bin/sh', '-c'],
+            remove=False,
+            detach=True,
+            workdir=workdir,
+            devices=_get_gpu_devices(),
+            **kwargs,
+        )
+        if not isinstance(run_result, Container):
+            raise TypeError
+        return str(run_result.id)
+
+
+def inspect_podman_command_container(
+    container_id: str,
+    *,
+    tail: int = 40,
+    ensure_ascii: bool = True,
+) -> ContainerRunSnapshot:
+    """Inspect a detached Podman command container and return its status and logs."""
+    with PodmanClient() as client:
+        if not client.ping():
+            raise RuntimeError
+        try:
+            container = client.containers.get(container_id)
+            container.reload()
+        except NotFound:
+            return ContainerRunSnapshot(status='missing')
+
+        if container.status in {'exited', 'stopped', 'dead'}:
+            try:
+                status_code = container.wait()
+                logs = _read_container_logs(container, ensure_ascii=ensure_ascii)
+            except NotFound:
+                return ContainerRunSnapshot(status='missing')
+            return ContainerRunSnapshot(status='exited', exit_code=status_code, log_tail=logs)
+
+        try:
+            log_tail = _read_container_log_tail(container, tail=tail, ensure_ascii=ensure_ascii)
+        except NotFound:
+            return ContainerRunSnapshot(status='missing')
+        return ContainerRunSnapshot(status='running', log_tail=log_tail)
+
+
+def stop_podman_command_container(
+    container_id: str,
+    *,
+    ensure_ascii: bool = True,
+) -> str:
+    """Kill and remove a detached Podman command container, returning its captured logs."""
+    with PodmanClient() as client:
+        if not client.ping():
+            raise RuntimeError
+        try:
+            container = client.containers.get(container_id)
+        except NotFound:
+            return ''
+
+        with suppress(NotFound, APIError):
+            container.reload()
+            if container.status not in {'exited', 'stopped', 'dead'}:
+                container.kill()
+        logs = ''
+        with suppress(NotFound, APIError):
+            logs = _read_container_logs(container, ensure_ascii=ensure_ascii)
+        with suppress(NotFound, APIError):
+            container.remove(force=True)
+        return logs
+
+
+def remove_podman_containers_by_label(label_key: str, label_value: str) -> int:
+    """Force-remove all Podman containers matching ``label_key=label_value``."""
+    with PodmanClient() as client:
+        if not client.ping():
+            raise RuntimeError
+        removed = 0
+        for container in client.containers.list(all=True, filters={'label': f'{label_key}={label_value}'}):
+            with suppress(NotFound, APIError):
+                container.remove(force=True)
+                removed += 1
+        return removed
+
+
 def run_podman_background(
     image_cfg: ImageConfig,
     command: str,
@@ -175,6 +297,7 @@ def run_podman_background(
     workdir: Optional[str] = None,
     *,
     user: str | None = CONTAINER_ROOT_USER,
+    cancel_event: threading.Event | None = None,
     **kwargs: Any,
 ) -> Generator[dict[str, Any] | None]:
     """后台运行podman容器, 并实时返回容器资源占用信息.
@@ -188,12 +311,14 @@ def run_podman_background(
         mounts: 文件挂载列表
         interval: 资源采样间隔 (s), 默认1.0秒
         workdir: 命令运行的工作目录
+        cancel_event: 可选取消事件; 置位后会立即终止并清理容器
         **kwargs: 其他容器参数
 
     Yields:
         dict[str, Any] | None: 当前时刻容器的资源占用信息, 容器在采样时已停止则返回 None
 
     Raises:
+        ContainerCancelledError: 收到取消信号终止容器时抛出
         RuntimeError: 容器命令以非零退出码结束时抛出
         podman.errors.ImageNotFound: 镜像不存在且拉取失败时抛出
     """
@@ -203,7 +328,11 @@ def run_podman_background(
 
         _check_runtime_mode()
         _check_image(client, image_cfg)
+        if cancel_event is not None and cancel_event.is_set():
+            msg = 'Container execution cancelled'
+            raise ContainerCancelledError(msg)
         container: Container | None = None
+        cancelled = False
 
         if user is not None:
             kwargs['user'] = user
@@ -229,6 +358,12 @@ def run_podman_background(
             pid = container_info['State']['Pid']
 
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    with suppress(APIError, NotFound):
+                        container.kill()
+                    msg = 'Container execution cancelled'
+                    raise ContainerCancelledError(msg)
                 container.reload()
                 if container.status == 'exited':
                     break
@@ -239,23 +374,28 @@ def run_podman_background(
                     yield None
                 else:
                     yield calculate_podman_stats(stat, start_time, pid) if isinstance(stat, dict) else None
-                time.sleep(interval)
+                if cancel_event is not None:
+                    cancel_event.wait(interval)
+                else:
+                    time.sleep(interval)
             exit_code = container.wait()
             if exit_code != 0:
                 err_msg = f'Container command exited with code {exit_code}: {command}'
                 raise RuntimeError(err_msg)
         finally:
-            timestamp = datetime.datetime.now(datetime.UTC)
-            yield {
-                'cpu_usage': 0.0,
-                'mem_usage': 0.0,
-                'mem_used': 0.0,
-                'io_in': 0.0,
-                'io_out': 0.0,
-                'time': timestamp.strftime('%Y-%m-%dT%H:%M:%S.%f') + '000Z',
-            }
+            if not cancelled:
+                timestamp = datetime.datetime.now(datetime.UTC)
+                yield {
+                    'cpu_usage': 0.0,
+                    'mem_usage': 0.0,
+                    'mem_used': 0.0,
+                    'io_in': 0.0,
+                    'io_out': 0.0,
+                    'time': timestamp.strftime('%Y-%m-%dT%H:%M:%S.%f') + '000Z',
+                }
             if container:
-                container.remove()
+                with suppress(APIError, NotFound):
+                    container.remove(force=True)
 
 
 def create_container(

@@ -9,6 +9,8 @@ if TYPE_CHECKING:
     from bioflow_ai.llm.middleware.todo import Todo
     from bioflow_ai.schemas.tool_config import ImageConfig
 
+_MAX_SHELL_CMD_LEN = 40
+
 
 class StatusBarMiddleware(AgentMiddleware[AgentState[Any], Any]):
     """Append the current status to the last message sent to the model.
@@ -16,7 +18,8 @@ class StatusBarMiddleware(AgentMiddleware[AgentState[Any], Any]):
     A complete status bar looks like this, wrapped here for readability:
 
         [image: docker.io/library/python:3.13; todo: <todo index=1>Review inputs</todo>;
-        base_path: "/workspace"; default: /work; draft: <workflow id="wf1" scope="sample_level">QC</workflow>; lang: en]
+        base_path: "/workspace"; default: /work; active: <workflow id="wf1" scope="sample_level">QC</workflow>;
+        running_shells: ab12cd34: "aria2c -x 8 https://example.org/db.tar..."; lang: en]
 
     The first unfinished item uses ``todo`` when in progress or ``next_todo`` when pending.
     Fields without a value are omitted.
@@ -64,8 +67,16 @@ class StatusBarMiddleware(AgentMiddleware[AgentState[Any], Any]):
                 else getattr(active_draft, 'execution_scope', 'sample_level')
             )
             status.append(
-                f'draft: <workflow id="{active_workflow_id}" scope="{workflow_scope}">{workflow_name}</workflow>'
+                f'active: <workflow id="{active_workflow_id}" scope="{workflow_scope}">{workflow_name}</workflow>'
             )
+
+        if isinstance(shell_sessions := state.get('shell_sessions'), dict) and shell_sessions:
+            entries = []
+            for sid, info in shell_sessions.items():
+                cmd = ' '.join(str(info.get('command', '') if isinstance(info, dict) else '').split())
+                short_cmd = f'{cmd[: _MAX_SHELL_CMD_LEN - 3]}...' if len(cmd) > _MAX_SHELL_CMD_LEN else cmd
+                entries.append(f'{sid}: "{short_cmd}"')
+            status.append(f'running_shells: {", ".join(entries)}')
 
         if language := getattr(request.runtime.context, 'language', None):
             status.append(f'lang: {language}')

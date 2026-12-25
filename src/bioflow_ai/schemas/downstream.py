@@ -353,6 +353,9 @@ class DownstreamNodeLogResponse(BaseModel):
     log_path: str
     content: str
     offset: int
+    start_offset: int = 0
+    total_bytes: int = 0
+    truncated: bool = False
 
 
 class DownstreamTableQueryRequest(BaseModel):

@@ -8,27 +8,27 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command, Overwrite
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import ProjectContext
-from bioflow_ai.llm.workflow_builder.drafts import snapshot_active_workflow
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.serialization import to_execution_scope
-from bioflow_ai.llm.workflow_builder.subgraphs import (
+from bioflow_ai.llm.tools.managers.actions import parse_action
+from bioflow_ai.llm.workflow_editor.drafts import snapshot_active_workflow
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.serialization import to_execution_scope
+from bioflow_ai.llm.workflow_editor.subgraphs import (
     INPUT_NODE_ID,
     build_subgraph_definition,
     input_ports,
     input_source,
 )
-from bioflow_ai.models.workflow import Workflow
-from bioflow_ai.schemas.workflow_config import WorkflowType
+from bioflow_ai.models.workflow import Subgraph
 from bioflow_ai.services.workflow import catalog as workflow_catalog
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation.adapters import build_graph, subgraph_graph
 from bioflow_ai.services.workflow.validation.resolution import extract_draft_marks, resolve_workflow
-from bioflow_ai.utils.formatters import format_interface_ports, format_validation_error, manager_help_command
+from bioflow_ai.utils.formatters import format_interface_ports
 
 if TYPE_CHECKING:
     from bioflow_ai.llm.states import BuildNode
@@ -79,15 +79,9 @@ async def subgraph_interface_manager(
         action: One of add_subgraph_inputs, remove_subgraph_inputs, set_subgraph_outputs, save_subgraph, or help.
         params: Parameters for the selected action.
     """
-    if action == 'help':
-        return manager_help_command(params, SCHEMAS, 'Inspect one subgraph interface action.', runtime.tool_call_id)
-    schema = SCHEMAS.get(action)
-    if action not in SCHEMAS:
-        return _message(runtime, f'Unknown subgraph interface action {action!r}')
-    try:
-        values = schema.model_validate(params) if schema is not None else None
-    except ValidationError as error:
-        return _message(runtime, format_validation_error(action, error, schema))
+    values = parse_action(action, params, SCHEMAS, runtime.tool_call_id)
+    if isinstance(values, Command):
+        return values
     if isinstance(values, AddInputs):
         return _add_inputs(values, runtime)
     if isinstance(values, RemoveInputs):
@@ -233,7 +227,7 @@ def _format_saved_subgraph(uid: uuid.UUID, interface: Any) -> str:
 async def _save_subgraph(runtime: ToolRuntime[ProjectContext]) -> Command:
     if runtime.state.get('subgraph_uid'):
         with Session(engine) as session:
-            saved = session.get(Workflow, runtime.state['subgraph_uid'])
+            saved = session.get(Subgraph, runtime.state['subgraph_uid'])
             if saved is None or saved.owner_id != runtime.context.user_id:
                 return _message(runtime, 'Previously saved subgraph is unavailable.')
             return _message(runtime, _format_saved_subgraph(saved.uid, saved.workflow.interface))
@@ -266,23 +260,22 @@ async def _save_subgraph(runtime: ToolRuntime[ProjectContext]) -> Command:
     uid = uuid.uuid5(uuid.NAMESPACE_URL, f'bioflow-subgraph:{creation_id}')
     now = datetime.datetime.now(datetime.UTC)
     with Session(engine) as session:
-        existing = session.get(Workflow, uid)
+        existing = session.get(Subgraph, uid)
         if existing is not None:
-            if existing.owner_id != runtime.context.user_id or existing.wf_type != WorkflowType.SUBMODULE:
+            if existing.owner_id != runtime.context.user_id:
                 return _message(runtime, 'Subgraph creation ID conflicts with an inaccessible record.')
             saved = existing
         else:
             saved = await workflow_catalog.create_workflow(
                 session,
-                Workflow(
+                Subgraph(
                     uid=uid,
                     name=f'{now:%y%m%d}_{draft.name}(AI)',
                     description=draft.description,
                     owner_id=runtime.context.user_id,
-                    wf_type=WorkflowType.SUBMODULE,
                     execution_scope=to_execution_scope(draft.execution_scope),
                     workflow=definition,
-                    public=True,
+                    public=False,
                 ),
             )
     return _message(

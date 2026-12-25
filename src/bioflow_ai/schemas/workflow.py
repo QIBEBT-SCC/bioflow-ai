@@ -24,6 +24,7 @@ class WorkflowPortSimple(BaseModel):
 class WorkflowSimple(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    owner_id: int
     uid: str | uuid.UUID
     name: str
     description: str

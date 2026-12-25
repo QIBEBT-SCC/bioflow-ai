@@ -8,22 +8,25 @@ from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.workflow as workflow_crud
 from bioflow_ai.core.config import get_settings
-from bioflow_ai.crud import project_file_mapping as project_file_mapping_crud
 from bioflow_ai.crud import user as user_crud
-from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.crud.tools import tool as tool_crud
+from bioflow_ai.crud.workflow import CatalogItem
 from bioflow_ai.llm.models import qwen3_embedding
 from bioflow_ai.llm.vectorstores import MilvusVectorStore
-from bioflow_ai.models.workflow import Workflow
+from bioflow_ai.models.workflow import Subgraph
 from bioflow_ai.schemas.user_config import UserRole
 from bioflow_ai.schemas.workflow import WorkflowUpdate
 from bioflow_ai.schemas.workflow_config import WorkflowType
 from bioflow_ai.services._transaction import committing
-from bioflow_ai.services.resource.collections import remove_sample_collection_entries
-from bioflow_ai.utils.identifiers import UUIDLike
+from bioflow_ai.utils.identifiers import UUIDLike, as_uuid
 
 _WORKFLOW_NOT_FOUND = 'Workflow not found'
 WORKFLOW_COLLECTION = 'WorkflowCollection'
+TEMPLATE_COLLECTION = 'WorkflowTemplateCollection'
+
+
+def _collection(kind: WorkflowType) -> str:
+    return TEMPLATE_COLLECTION if kind == WorkflowType.TEMPLATE else WORKFLOW_COLLECTION
 
 
 class WorkflowCatalogError(Exception):
@@ -42,7 +45,7 @@ async def search_subgraphs(
     include_private: bool = False,
     include_owned: bool = True,
     limit: int = 20,
-) -> list[Workflow]:
+) -> list[Subgraph]:
     """Find accessible saved subgraphs by description-vector similarity."""
     return [
         workflow
@@ -55,10 +58,11 @@ async def search_subgraphs(
             wf_type=WorkflowType.SUBMODULE,
             limit=limit,
         )
+        if isinstance(workflow, Subgraph)
     ]
 
 
-def get_accessible_subgraph(session: Session, uid: UUIDLike, user_id: int) -> Workflow | None:
+def get_accessible_subgraph(session: Session, uid: UUIDLike, user_id: int) -> Subgraph | None:
     """Return a single saved subgraph accessible to the active user, or None."""
     user = user_crud.get_by_id(session, user_id)
     if user is None or not user.is_active:
@@ -71,10 +75,10 @@ def get_accessible_subgraph(session: Session, uid: UUIDLike, user_id: int) -> Wo
         include_owned=user.role >= UserRole.MEMBER,
         wf_type=WorkflowType.SUBMODULE,
     )
-    return items[0] if items else None
+    return items[0] if items and isinstance(items[0], Subgraph) else None
 
 
-def workflow_tool_image_names(session: Session, workflows: Sequence[Workflow]) -> dict[UUID, list[str]]:
+def workflow_tool_image_names(session: Session, workflows: Sequence[Subgraph]) -> dict[UUID, list[str]]:
     """Map each workflow UID to the deduplicated names of tool images used by its tool nodes."""
     uids_by_workflow: dict[UUID, list[UUID]] = {}
     all_tool_uids: list[UUID] = []
@@ -119,18 +123,18 @@ async def search_workflows(
     *,
     include_private: bool = False,
     include_owned: bool = True,
-    wf_type: WorkflowType | None = None,
+    wf_type: WorkflowType,
     limit: int = 20,
-) -> list[tuple[Workflow, float]]:
+) -> list[tuple[CatalogItem, float]]:
     """Find accessible workflows and retain their vector relevance scores."""
     normalized_query = query.strip()
     if not normalized_query:
         return []
-    filters = [f'wf_type == {int(wf_type)}'] if wf_type is not None else []
+    filters = [f'wf_type == {int(wf_type)}']
     if not include_private:
         filters.append(f'(public == true or owner_id == {user_id})' if include_owned else 'public == true')
     vectorstore = MilvusVectorStore(
-        collection_name=WORKFLOW_COLLECTION,
+        collection_name=_collection(wf_type),
         embedding_function=qwen3_embedding(),
         uri=get_settings().knowledge_base.MILVUS_URL,
         hybrid=True,
@@ -162,39 +166,27 @@ async def search_workflows(
     return [(workflow, scores[workflow.uid]) for workflow in workflows]
 
 
-async def create_workflow(session: Session, workflow: Workflow) -> Workflow:
+async def create_workflow[T: CatalogItem](session: Session, workflow: T) -> T:
     """Persist and index one workflow template."""
     with committing(session):
-        workflow_crud.insert(session, workflow)
+        session.add(workflow)
+        session.flush()
         await _index_workflow(workflow)
     session.refresh(workflow)
     return workflow
 
 
-async def create_workflows(session: Session, workflows: Sequence[Workflow]) -> list[Workflow]:
-    """Persist and index a batch before committing the database transaction."""
-    with committing(session):
-        saved_workflows = [workflow_crud.insert(session, workflow) for workflow in workflows]
-        for workflow in saved_workflows:
-            await _index_workflow(workflow)
-    for workflow in saved_workflows:
-        session.refresh(workflow)
-    return saved_workflows
-
-
-async def update_workflow(session: Session, uid: UUIDLike, data: WorkflowUpdate) -> Workflow:
+async def update_workflow(session: Session, uid: UUIDLike, data: WorkflowUpdate) -> Subgraph:
     """Update a workflow and only recompute vectors when its description changes."""
     with committing(session):
-        existing = workflow_crud.get(session, uid)
-        if existing is None:
-            raise WorkflowCatalogNotFoundError(_WORKFLOW_NOT_FOUND)
-        description_changed = data.description is not None and data.description != existing.description
-        metadata_changed = (data.name is not None and data.name != existing.name) or (
-            data.public is not None and data.public != existing.public
-        )
-        workflow = workflow_crud.update(session, uid, data)
+        workflow = session.get(Subgraph, as_uuid(uid), with_for_update=True)
         if workflow is None:
             raise WorkflowCatalogNotFoundError(_WORKFLOW_NOT_FOUND)
+        description_changed = data.description is not None and data.description != workflow.description
+        metadata_changed = data.name is not None or data.public is not None
+        for key in data.model_dump(exclude_none=True):
+            setattr(workflow, key, getattr(data, key))
+        session.flush()
         if description_changed:
             await _index_workflow(workflow, replace=True)
         elif metadata_changed:
@@ -205,36 +197,32 @@ async def update_workflow(session: Session, uid: UUIDLike, data: WorkflowUpdate)
 
 async def delete_workflow(session: Session, uid: UUIDLike) -> None:
     """Delete a workflow and its vector projection before committing."""
-    removed_collections: list[tuple[int, str, str, UUID]] = []
     with committing(session):
         workflow = workflow_crud.get(session, uid)
         if workflow is None:
             raise WorkflowCatalogNotFoundError(_WORKFLOW_NOT_FOUND)
-        # Dynamic marks are owned by their producer workflow; drop them so the names can be reused.
-        removed_collections = sample_crud.delete_dynamic_files_by_producer(session, workflow.uid)
-        project_file_mapping_crud.delete_dynamic_by_producer(session, workflow.uid)
-        workflow_crud.delete(session, uid)
+        session.delete(workflow)
+        session.flush()
 
         vectorstore = MilvusVectorStore(
-            collection_name=WORKFLOW_COLLECTION,
+            collection_name=_collection(workflow.wf_type),
             uri=get_settings().knowledge_base.MILVUS_URL,
             hybrid=True,
         )
         async with vectorstore:
             await vectorstore.adelete(filter_expression='wf_uid == {uid}', filter_params={'uid': str(workflow.uid)})
-    remove_sample_collection_entries(removed_collections)
 
 
-async def _index_workflow(workflow: Workflow, *, replace: bool = False) -> None:
+async def _index_workflow(workflow: CatalogItem, *, replace: bool = False) -> None:
     """Write the description before removing an existing projection."""
     vectorstore = MilvusVectorStore(
-        collection_name=WORKFLOW_COLLECTION,
+        collection_name=_collection(workflow.wf_type),
         embedding_function=qwen3_embedding(),
         uri=get_settings().knowledge_base.MILVUS_URL,
         hybrid=True,
     )
     document = Document(
-        page_content=workflow.description,
+        page_content=workflow.description or workflow.name,
         metadata={
             'wf_uid': str(workflow.uid),
             'name': workflow.name,
@@ -264,10 +252,10 @@ async def _index_workflow(workflow: Workflow, *, replace: bool = False) -> None:
                 raise
 
 
-async def _update_workflow_metadata(workflow: Workflow) -> None:
+async def _update_workflow_metadata(workflow: CatalogItem) -> None:
     """Keep vector metadata current without embedding an unchanged description."""
     vectorstore = MilvusVectorStore(
-        collection_name=WORKFLOW_COLLECTION,
+        collection_name=_collection(workflow.wf_type),
         uri=get_settings().knowledge_base.MILVUS_URL,
         hybrid=True,
     )

@@ -1,5 +1,7 @@
 import asyncio
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -11,7 +13,6 @@ from bioflow_ai.core.auth import AdminDep, MemberDep, UserDep
 from bioflow_ai.crud import project as project_crud
 from bioflow_ai.crud import project_file_mapping as project_file_mapping_crud
 from bioflow_ai.crud import projetc_tag as tag_crud
-from bioflow_ai.crud import workflow as wf_crud
 from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.infrastructure.database import SessionDep
 from bioflow_ai.models.resource import Sample, SampleFiles
@@ -30,7 +31,14 @@ from bioflow_ai.schemas.project import (
     TagProp,
     TagWithCount,
 )
-from bioflow_ai.schemas.project_workflow import ProjectWorkflowAdd, ProjectWorkflowPublic
+from bioflow_ai.schemas.project_workflow import (
+    ProjectWorkflowCreate,
+    ProjectWorkflowDetail,
+    ProjectWorkflowImport,
+    ProjectWorkflowPublic,
+    ProjectWorkflowUpdate,
+    Revision,
+)
 from bioflow_ai.schemas.resource import (
     SampleBatchImportResult,
     SampleCreate,
@@ -47,6 +55,7 @@ from bioflow_ai.services.projects import file_mapping as project_file_mapping_se
 from bioflow_ai.services.projects import project as project_service
 from bioflow_ai.services.projects import workflows as project_workflow_service
 from bioflow_ai.services.resource import sample as sample_service
+from bioflow_ai.services.workflow import runs
 from bioflow_ai.utils.file.hash import calculate_file_md5
 
 router = APIRouter()
@@ -541,37 +550,60 @@ async def get_project_sample_files(
 # ==================== Workflow Management Endpoints (Under Project) ====================
 
 
-@router.post('/{project_id}/workflows')
-async def add_workflow_to_project(
-    project_id: int,
-    workflow_add: ProjectWorkflowAdd,
-    session: SessionDep,
-    current_user: UserDep,
-) -> ProjectWorkflowPublic:
-    """Add a workflow template to the project.
-
-    Args:
-        project_id: Project ID
-        workflow_add: Request body containing workflow_uid
-
-    Returns:
-        ProjectWorkflowPublic: The added workflow information.
-    """
-    workflow = wf_crud.get(session, workflow_add.workflow_uid)
-    if workflow is None or not (
-        workflow.public or workflow.owner_id == current_user.id or current_user.role == UserRole.ADMIN
-    ):
-        raise HTTPException(HTTP_404_NOT_FOUND, 'Workflow not found')
+@contextmanager
+def _workflow_errors() -> Iterator[None]:
     try:
-        return project_workflow_service.add_workflow_to_project(
-            session,
-            project_id,
-            workflow_add.workflow_uid,
+        yield
+    except runs.WorkflowRunNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except runs.WorkflowRunConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    except project_workflow_service.InvalidWorkflowError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@router.post('/{project_id}/workflows')
+def create_project_workflow(project_id: int, data: ProjectWorkflowCreate, session: SessionDep) -> uuid.UUID:
+    """Create a project-owned graph."""
+    with _workflow_errors():
+        return project_workflow_service.create_workflow(session, project_id, data).uid
+
+
+@router.post('/{project_id}/workflows/import')
+def import_template(project_id: int, data: ProjectWorkflowImport, session: SessionDep) -> uuid.UUID:
+    """Copy a published snapshot."""
+    with _workflow_errors():
+        return project_workflow_service.import_template(session, project_id, data.template_uid).uid
+
+
+@router.get('/{project_id}/workflows/{workflow_uid}')
+def get_project_workflow(project_id: int, workflow_uid: uuid.UUID, session: SessionDep) -> ProjectWorkflowDetail:
+    """Load the current project graph."""
+    with _workflow_errors():
+        return ProjectWorkflowDetail.model_validate(
+            project_workflow_service.get_workflow(session, project_id, workflow_uid)
         )
-    except project_workflow_service.ProjectWorkflowNotFoundError as error:
-        raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
-    except project_workflow_service.ProjectWorkflowConflictError as error:
-        raise HTTPException(HTTP_409_CONFLICT, str(error)) from error
+
+
+@router.patch('/{project_id}/workflows/{workflow_uid}')
+def edit_project_workflow(
+    project_id: int, workflow_uid: uuid.UUID, data: ProjectWorkflowUpdate, session: SessionDep
+) -> int:
+    """Save an edit and return the new revision."""
+    with _workflow_errors():
+        return project_workflow_service.update_workflow(session, project_id, workflow_uid, data).revision
+
+
+@router.post('/{project_id}/workflows/{workflow_uid}/share')
+async def share_workflow(
+    project_id: int, workflow_uid: uuid.UUID, data: Revision, session: SessionDep, current_user: MemberDep
+) -> uuid.UUID:
+    """Publish an immutable snapshot of a reviewed revision."""
+    with _workflow_errors():
+        template = await project_workflow_service.share_workflow(
+            session, project_id, workflow_uid, data.revision, current_user.id
+        )
+        return template.uid
 
 
 @router.get('/{project_id}/workflows')
@@ -582,7 +614,7 @@ async def get_project_workflows(
     offset: int = 0,
     limit: Annotated[int, Query(le=100)] = 20,
 ) -> list[ProjectWorkflowPublic]:
-    """Get all workflow templates in the project.
+    """Get all workflows in the project.
 
     Args:
         project_id: Project ID
@@ -602,19 +634,9 @@ async def remove_workflow_from_project(
     session: SessionDep,
     _current_user: UserDep,
 ) -> dict:
-    """Remove a workflow template from the project.
-
-    Args:
-        project_id: Project ID
-        workflow_uid: Workflow template UID
-
-    Returns:
-        Success message.
-    """
-    try:
+    """Remove the project definition and settled runs."""
+    with _workflow_errors():
         project_workflow_service.remove_workflow_from_project(session, project_id, workflow_uid)
-    except project_workflow_service.ProjectWorkflowNotFoundError as error:
-        raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
     return {'message': 'Workflow removed successfully'}
 
 

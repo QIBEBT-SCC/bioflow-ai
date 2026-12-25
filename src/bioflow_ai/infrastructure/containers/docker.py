@@ -15,7 +15,9 @@ from loguru import logger
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.infrastructure.containers._general import (
     CONTAINER_ROOT_USER,
+    ContainerCancelledError,
     ContainerCommandTimeoutError,
+    ContainerRunSnapshot,
     _strip_ansi_escape_sequences,
 )
 from bioflow_ai.schemas.tool_config import ImageConfig
@@ -55,6 +57,26 @@ def _read_container_logs(container: Any, *, ensure_ascii: bool) -> str:
     if ensure_ascii:
         return _strip_ansi_escape_sequences(text)
     return text
+
+
+def _read_container_log_tail(container: Any, *, tail: int = 40, ensure_ascii: bool = True) -> str:
+    raw_logs = container.logs(stderr=True, tail=tail)
+    text = (
+        raw_logs.decode('utf-8', errors='replace').rstrip() if isinstance(raw_logs, bytes) else str(raw_logs).rstrip()
+    )
+    if ensure_ascii:
+        return _strip_ansi_escape_sequences(text)
+    return text
+
+
+def _get_gpu_device_requests() -> list[DeviceRequest] | None:
+    if not settings.ENABLE_GPU:
+        return None
+    gpu_count = -1 if settings.GPU_DEVICES == 'all' else len(settings.GPU_DEVICES.split(','))
+    device_requests = [DeviceRequest(count=gpu_count, capabilities=[['gpu']])]
+    if settings.GPU_DEVICES != 'all':
+        device_requests[0]['device_ids'] = settings.GPU_DEVICES.split(',')
+    return device_requests
 
 
 def run_docker(
@@ -101,12 +123,7 @@ def run_docker(
         return -1, ''
 
     # 处理 GPU 配置
-    device_requests = None
-    if settings.ENABLE_GPU:
-        gpu_count = -1 if settings.GPU_DEVICES == 'all' else len(settings.GPU_DEVICES.split(','))
-        device_requests = [DeviceRequest(count=gpu_count, capabilities=[['gpu']])]
-        if settings.GPU_DEVICES != 'all':
-            device_requests[0]['device_ids'] = settings.GPU_DEVICES.split(',')
+    device_requests = _get_gpu_device_requests()
     if user is not None:
         kwargs['user'] = user
 
@@ -155,6 +172,102 @@ def run_docker(
                 container.remove(force=True)
 
 
+def start_docker_command_container(
+    image_cfg: ImageConfig,
+    command: str,
+    mounts: list[Mount],
+    workdir: Optional[str] = None,
+    *,
+    user: str | None = CONTAINER_ROOT_USER,
+    labels: dict[str, str] | None = None,
+    **kwargs: Any,
+) -> str:
+    """Start a detached command container without waiting for completion and return its container ID."""
+    _check_runtime_mode()
+    _check_image(image_cfg)
+
+    device_requests = _get_gpu_device_requests()
+    if user is not None:
+        kwargs['user'] = user
+    if labels is not None:
+        kwargs['labels'] = labels
+
+    container = client.containers.run(
+        image_cfg.get_image(),
+        [command],
+        stderr=True,
+        entrypoint=['/bin/sh', '-c'],
+        working_dir=workdir,
+        auto_remove=False,
+        detach=True,
+        mounts=mounts,
+        device_requests=device_requests,
+        **kwargs,
+    )
+    return str(container.id)
+
+
+def inspect_docker_command_container(
+    container_id: str,
+    *,
+    tail: int = 40,
+    ensure_ascii: bool = True,
+) -> ContainerRunSnapshot:
+    """Inspect a detached command container and return its current status and logs."""
+    try:
+        container = client.containers.get(container_id)
+        container.reload()
+    except NotFound:
+        return ContainerRunSnapshot(status='missing')
+
+    if container.status in {'exited', 'dead'}:
+        try:
+            status_code = container.wait()['StatusCode']
+            logs = _read_container_logs(container, ensure_ascii=ensure_ascii)
+        except NotFound:
+            return ContainerRunSnapshot(status='missing')
+        return ContainerRunSnapshot(status='exited', exit_code=status_code, log_tail=logs)
+
+    try:
+        log_tail = _read_container_log_tail(container, tail=tail, ensure_ascii=ensure_ascii)
+    except NotFound:
+        return ContainerRunSnapshot(status='missing')
+    return ContainerRunSnapshot(status='running', log_tail=log_tail)
+
+
+def stop_docker_command_container(
+    container_id: str,
+    *,
+    ensure_ascii: bool = True,
+) -> str:
+    """Kill and remove a detached command container, returning its captured logs."""
+    try:
+        container = client.containers.get(container_id)
+    except NotFound:
+        return ''
+
+    with suppress(NotFound, APIError):
+        container.reload()
+        if container.status not in {'exited', 'dead'}:
+            container.kill()
+    logs = ''
+    with suppress(NotFound, APIError):
+        logs = _read_container_logs(container, ensure_ascii=ensure_ascii)
+    with suppress(NotFound, APIError):
+        container.remove(force=True)
+    return logs
+
+
+def remove_docker_containers_by_label(label_key: str, label_value: str) -> int:
+    """Force-remove all Docker containers matching ``label_key=label_value``."""
+    removed = 0
+    for container in client.containers.list(all=True, filters={'label': f'{label_key}={label_value}'}):
+        with suppress(NotFound, APIError):
+            container.remove(force=True)
+            removed += 1
+    return removed
+
+
 def run_docker_background(
     image_cfg: ImageConfig,
     command: str,
@@ -163,6 +276,7 @@ def run_docker_background(
     interval: float = 1.0,
     *,
     user: str | None = CONTAINER_ROOT_USER,
+    cancel_event: threading.Event | None = None,
     **kwargs: Any,
 ) -> Generator[dict[str, Any] | None]:
     """后台运行docker容器, 并实时返回容器资源占用信息.
@@ -176,18 +290,24 @@ def run_docker_background(
         mounts: 文件挂载列表
         working_dir: 工作目录
         interval: 资源采样间隔 (秒), 默认1.0秒
+        cancel_event: 可选取消事件; 置位后会立即终止并清理容器
         **kwargs: 其他容器参数
 
     Yields:
         dict[str, Any]: 当前时刻容器的资源占用信息 (如CPU、内存等)
 
     Raises:
+        ContainerCancelledError: 收到取消信号终止容器时抛出
         RuntimeError: 容器命令以非零退出码结束时抛出
         docker.errors.ImageNotFound: 镜像不存在且拉取失败时抛出
     """
     _check_runtime_mode()
     _check_image(image_cfg)
+    if cancel_event is not None and cancel_event.is_set():
+        msg = 'Container execution cancelled'
+        raise ContainerCancelledError(msg)
     container = None
+    cancelled = False
 
     # 处理 GPU 配置
     device_requests = None
@@ -213,12 +333,21 @@ def run_docker_background(
         )
 
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                with suppress(APIError, NotFound):
+                    container.kill()
+                msg = 'Container execution cancelled'
+                raise ContainerCancelledError(msg)
             container.reload()
             if container.status == 'exited':
                 break
             stats = container.stats(stream=False)
             yield calculate_docker_stats(stats)  # ty: ignore[invalid-argument-type]
-            time.sleep(interval)
+            if cancel_event is not None:
+                cancel_event.wait(interval)
+            else:
+                time.sleep(interval)
 
         exit_code = container.wait()['StatusCode']
         if exit_code != 0:
@@ -226,17 +355,19 @@ def run_docker_background(
             raise RuntimeError(err_msg)
 
     finally:
-        timestamp = datetime.datetime.now(datetime.UTC)
-        yield {
-            'cpu_usage': 0.0,
-            'mem_usage': 0.0,
-            'mem_used': 0.0,
-            'io_in': 0.0,
-            'io_out': 0.0,
-            'time': timestamp.strftime('%Y-%m-%dT%H:%M:%S.%f') + '000Z',
-        }
+        if not cancelled:
+            timestamp = datetime.datetime.now(datetime.UTC)
+            yield {
+                'cpu_usage': 0.0,
+                'mem_usage': 0.0,
+                'mem_used': 0.0,
+                'io_in': 0.0,
+                'io_out': 0.0,
+                'time': timestamp.strftime('%Y-%m-%dT%H:%M:%S.%f') + '000Z',
+            }
         if container:
-            container.remove(force=True)
+            with suppress(APIError, NotFound):
+                container.remove(force=True)
 
 
 def create_container(image_cfg: ImageConfig, mounts: list[Mount | dict], **kwargs: int) -> str:

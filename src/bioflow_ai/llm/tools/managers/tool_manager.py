@@ -8,7 +8,7 @@ from langgraph.config import get_stream_writer
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command, Overwrite
 from loguru import logger
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.tools.tool as tool_crud
@@ -16,21 +16,20 @@ from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.infrastructure.redis.operations import catalog_generation_lock
 from bioflow_ai.llm.agents.tool_agent import CreateToolAgent
 from bioflow_ai.llm.context import CreateToolContext, ProjectContext
-from bioflow_ai.llm.middleware.frontend_progress import ProgressStatus
+from bioflow_ai.llm.middleware.frontend_progress import SUBJECT_KEY, ProgressStatus, node_card_title
 from bioflow_ai.llm.middleware.limit import MaxRetriesError
 from bioflow_ai.llm.states import BuildEdge, BuildNode, CreateToolState
+from bioflow_ai.llm.tools.managers.actions import parse_action
 from bioflow_ai.llm.tools.node_memory import node_memory_hint, node_memory_message
 from bioflow_ai.llm.tools.tool_catalog import SEARCH_RESULT_LIMIT, SearchToolSchema, search_catalog_nodes
-from bioflow_ai.llm.workflow_builder.graphs import workflow_document
-from bioflow_ai.llm.workflow_builder.node_ids import allocate_node_id
+from bioflow_ai.llm.workflow_editor.graphs import workflow_document
+from bioflow_ai.llm.workflow_editor.node_ids import allocate_node_id
 from bioflow_ai.schemas.tools import ToolNodePublic
 from bioflow_ai.services.tools.catalog import check_update_args
 from bioflow_ai.services.tools.input_format import build_container_command_preview
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation.adapters import bind_candidate_edges
 from bioflow_ai.utils.formatters import (
-    format_validation_error,
-    manager_help_command,
     node_formatter,
     search_nodes_formatter,
 )
@@ -115,10 +114,6 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'create': CreateToolSchema,
 }
 
-HELP_MESSAGE = (
-    'Specify the action to inspect, for example: tool_node_manager(action="help", params={"action": "search"}).'
-)
-
 
 @tool(parse_docstring=True)
 async def tool_node_manager(action: str, params: dict[str, Any], runtime: ToolRuntime[ProjectContext]) -> Command:
@@ -128,109 +123,20 @@ async def tool_node_manager(action: str, params: dict[str, Any], runtime: ToolRu
         action: Action to be performed
         params: Parameters used in the action
     """
-    match action:
-        case 'help':
-            return manager_help_command(params, VALID_OPERATES, HELP_MESSAGE, runtime.tool_call_id)
-        case 'search':
-            try:
-                validate_param = SearchToolSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('search_tool', e, SearchToolSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return await _search_tool(validate_param.patterns, runtime)
-
-        case 'add':
-            try:
-                validate_param = AddToolSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('add', e, AddToolSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return _add_tool_node(
-                validate_param.selected_id,
-                validate_param.input_edges,
-                runtime,
-            )
-
-        case 'read_node_memory':
-            try:
-                validate_param = ReadNodeMemorySchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('read_node_memory', e, ReadNodeMemorySchema),
-                                tool_call_id=runtime.tool_call_id,
-                                status='error',
-                            )
-                        ]
-                    }
-                )
-            return Command(update={'messages': [node_memory_message(validate_param.memory_id, runtime.tool_call_id)]})
-
-        case 'update_args':
-            try:
-                validate_param = UpdateArgsSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('update_args', e, UpdateArgsSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return await _update_tool_node(
-                validate_param.node_id,
-                validate_param.new_args,
-                validate_param.reason,
-                runtime,
-            )
-        case 'create':
-            try:
-                validate_param = CreateToolSchema.model_validate(params)
-            except ValidationError as e:
-                return Command(
-                    update={
-                        'messages': [
-                            ToolMessage(
-                                content=format_validation_error('create', e, CreateToolSchema),
-                                tool_call_id=runtime.tool_call_id,
-                            )
-                        ]
-                    }
-                )
-            return await _create_tool(validate_param, runtime)
-
-        case _:
-            return Command(
-                update={
-                    'messages': [
-                        ToolMessage(
-                            content=f'Unknown action: "{action}". Check the workflow-builder system prompt for available actions.',
-                            tool_call_id=runtime.tool_call_id,
-                        )
-                    ]
-                }
-            )
+    query = parse_action(action, params, VALID_OPERATES, runtime.tool_call_id)
+    if isinstance(query, Command):
+        return query
+    if isinstance(query, SearchToolSchema):
+        return await _search_tool(query.patterns, runtime)
+    if isinstance(query, AddToolSchema):
+        return _add_tool_node(query.selected_id, query.input_edges, runtime)
+    if isinstance(query, ReadNodeMemorySchema):
+        return Command(update={'messages': [node_memory_message(query.memory_id, runtime.tool_call_id)]})
+    if isinstance(query, UpdateArgsSchema):
+        return await _update_tool_node(query.node_id, query.new_args, query.reason, runtime)
+    if isinstance(query, CreateToolSchema):
+        return await _create_tool(query, runtime)
+    raise AssertionError(action)
 
 
 async def _create_tool(params: CreateToolSchema, runtime: ToolRuntime[ProjectContext]) -> Command:
@@ -270,6 +176,7 @@ async def _create_tool(params: CreateToolSchema, runtime: ToolRuntime[ProjectCon
             auto_save=True,
             skip_search=True,
             test_run_id=run_id,
+            save_message=runtime.context.save_message,
             delegate_human_requests=True,
         )
         try:
@@ -302,6 +209,7 @@ async def _create_tool(params: CreateToolSchema, runtime: ToolRuntime[ProjectCon
                 ToolMessage(
                     content=f'## Created Tool Node\n\n{search_nodes_formatter([tool_node], merged_mapper)}',
                     tool_call_id=runtime.tool_call_id,
+                    artifact={SUBJECT_KEY: tool_node.name},
                 )
             ],
         }
@@ -520,6 +428,7 @@ def _add_tool_node(
                 ToolMessage(
                     content=node_formatter(new_node, heading='Added Tool Node') + node_memory_hint(tool_uid),
                     tool_call_id=runtime.tool_call_id,
+                    artifact={SUBJECT_KEY: new_node.name},
                 )
             ],
         }
@@ -613,6 +522,7 @@ async def _update_tool_node(node_id: str, new_args: str, reason: str, runtime: T
                 update={'messages': [ToolMessage(content=result.message, tool_call_id=runtime.tool_call_id)]}
             )
 
+        title = node_card_title(tool_node)
         return Command(
             update={
                 'exist_nodes': Overwrite(new_nodes),
@@ -620,6 +530,7 @@ async def _update_tool_node(node_id: str, new_args: str, reason: str, runtime: T
                     ToolMessage(
                         content=f'## Updated Tool Node `{node_id}`\n- args_editable: `{new_args}`\n- command: `{new_command}`',
                         tool_call_id=runtime.tool_call_id,
+                        **({'artifact': {SUBJECT_KEY: title}} if title else {}),
                     )
                 ],
             }

@@ -39,32 +39,6 @@ def update(session: Session, db_id: int, changes: Mapping[str, Any]) -> BioDb | 
     return bio_db
 
 
-def update_download_result(session: Session, db_id: int, *, path: str, last_update: str) -> BioDb | None:
-    """Stage a database-path update after a download task completes."""
-    bio_db = get(session, db_id)
-    if bio_db is None:
-        return None
-    bio_db.path = path
-    bio_db.size = None
-    bio_db.last_update = last_update
-    session.flush()
-    session.refresh(bio_db)
-    return bio_db
-
-
-def clear_download_result(session: Session, db_id: int) -> BioDb | None:
-    """Stage clearing of a stored download result."""
-    bio_db = get(session, db_id)
-    if bio_db is None:
-        return None
-    bio_db.path = None
-    bio_db.size = None
-    bio_db.last_update = None
-    session.flush()
-    session.refresh(bio_db)
-    return bio_db
-
-
 def get_all(session: Session, limit: int, offset: int) -> Sequence[BioDb]:
     """Get a paginated list of all biological database entries."""
     query = select(BioDb).order_by(BioDb.name.desc()).limit(limit).offset(offset)

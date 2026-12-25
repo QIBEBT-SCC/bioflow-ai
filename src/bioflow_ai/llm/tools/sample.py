@@ -77,7 +77,7 @@ async def add_sample_file(
     file_path: str,
     runtime: ToolRuntime[ProjectContext, ProjectPlannerState],
 ) -> str:
-    """Register a file or directory for an existing sample.
+    """Register a file or directory for an existing sample (newly created or previously registered in this project).
 
     Args:
         sample_name: Target sample name.
@@ -92,30 +92,36 @@ async def add_sample_file(
     if not await sample_path.exists():
         return f'The sample file does not exist. The path constructed by concatenating base_dir and the provided file_path is: {sample_path}. Please verify that the path is correct.'
 
-    sample_maps: dict[str, str] = runtime.state.get('sample_maps', {})
-    if not sample_maps:
-        return 'Call `add_samples` to create sample objects first.'
+    sample_uid_str = runtime.state.get('sample_maps', {}).get(sample_name)
+    project_id = runtime.context.project_id
 
-    if sample_uid := sample_maps.get(sample_name):
+    def _register() -> str:
+        with Session(engine) as session:
+            if sample_uid_str is not None:
+                target_uid = uuid.UUID(sample_uid_str)
+            else:
+                existing = sample_crud.get_by_name(session, project_id, sample_name)
+                if existing is None:
+                    return (
+                        f'No sample named "{sample_name}" exists in this project. '
+                        'Call `list_project_samples` to check existing samples or `add_samples` to create it first.'
+                    )
+                target_uid = existing.uid
 
-        def _register() -> str:
-            with Session(engine) as session:
-                sample_file = SampleFiles(
-                    sample_uid=uuid.UUID(sample_uid),
-                    file_path=f'{sample_path}',
-                    tag=tag,
-                )
-                try:
-                    added_file = sample_service.add_file(session, sample_file)
-                except IntegrityError:
-                    session.rollback()
-                    return f'Tag "{tag}" already exists for sample {sample_name}. Choose a different tag.'
+            sample_file = SampleFiles(
+                sample_uid=target_uid,
+                file_path=f'{sample_path}',
+                tag=tag,
+            )
+            try:
+                added_file = sample_service.add_file(session, sample_file)
+            except IntegrityError:
+                session.rollback()
+                return f'Tag "{tag}" already exists for sample {sample_name}. Choose a different tag.'
 
-            return f'Add "{added_file.tag}" file for sample {sample_name}.'
+        return f'Add "{added_file.tag}" file for sample {sample_name}.'
 
-        return await asyncio.to_thread(_register)
-
-    return f'No sample object named {sample_name} is found. Please ensure that sample_name is correct.'
+    return await asyncio.to_thread(_register)
 
 
 @tool(parse_docstring=True)

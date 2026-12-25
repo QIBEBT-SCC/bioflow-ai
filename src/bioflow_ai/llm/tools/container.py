@@ -29,7 +29,13 @@ from bioflow_ai.infrastructure.containers.mount_paths import (
     build_project_data_mount_plan,
 )
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.llm.context import CodingContext, ProjectContext, TestRunContext, WorkflowAssistantContext
+from bioflow_ai.llm.context import (
+    CodingContext,
+    ProjectContext,
+    TestRunContext,
+    WorkflowAssistantContext,
+    WorkflowEditorContext,
+)
 from bioflow_ai.llm.states import ProjectPlannerState
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.tool_config import ImageConfig
@@ -380,7 +386,7 @@ def _validated_path(raw_path: str | None, source: str) -> tuple[Path, Literal['f
     raise ValueError(message)
 
 
-def resolve_evidence_source(source: str, context: WorkflowAssistantContext) -> ResolvedEvidence:
+def resolve_evidence_source(source: str, context: WorkflowAssistantContext | WorkflowEditorContext) -> ResolvedEvidence:
     """Resolve one logical evidence reference without accepting arbitrary host paths."""
     with Session(engine) as session:
         run = resolve_workflow_run(session, context, None)
@@ -455,13 +461,19 @@ def _descendant_run(session: Session, root: WorkflowRun, uid: uuid.UUID) -> Work
 
 
 def resolve_workflow_run(
-    session: Session, context: WorkflowAssistantContext, child_run_uid: str | None = None
+    session: Session, context: WorkflowAssistantContext | WorkflowEditorContext, child_run_uid: str | None = None
 ) -> WorkflowRun:
     """Select the current run or a verified descendant within the source generation."""
+    if not context.source_run_uid:
+        msg = 'No workflow run was selected.'
+        raise ValueError(msg)
     run_uid = uuid.UUID(context.source_run_uid)
     root = session.get(WorkflowRun, run_uid)
-    if root is None:
+    if root is None or root.project_id != context.project_id:
         msg = 'Run instance not found'
+        raise ValueError(msg)
+    if context.source_generation is not None and root.generation != context.source_generation:
+        msg = 'The selected run has been rerun. Refresh the run before inspecting it.'
         raise ValueError(msg)
     if not child_run_uid:
         return root
@@ -476,27 +488,10 @@ def resolve_workflow_run(
     return child
 
 
-@tool('shell', parse_docstring=True)
-async def run_evidence_command(
-    source: str,
-    command: str,
-    runtime: ToolRuntime[WorkflowAssistantContext],
-    timeout: int | None = None,
+async def inspect_run_source(
+    context: WorkflowAssistantContext | WorkflowEditorContext, source: str, command: str, timeout: int | None = None
 ) -> str:
-    """Run a shell inspection against one read-only workflow evidence source.
-
-    The source is mounted at ``/app/data/input``. It may be a file or a directory, so
-    inspect it with ``file /app/data/input`` when the type is not already known.
-    The command is passed directly to the container executor. Long output is shortened
-    in the returned preview, preserving its beginning and end. Commands use a short
-    default timeout and are terminated if exceeded; only raise ``timeout`` as a last
-    resort after trying narrower or sampled inspection commands.
-
-    Args:
-        source: ``run:current``, ``run:child:<uid>``, ``sample:<tag>``, or ``proj:<keyword>``.
-        command: Shell inspection command using ``/app/data/input`` as the evidence path.
-        timeout: Optional timeout in seconds. Last resort only; prefer sampling or narrowing the inspection command first.
-    """
+    """Inspect a single verified evidence source in a read-only container mount."""
     timeout_cfg = get_settings().worker.agent.shell
     resolved_timeout, timeout_error = _resolve_timeout(
         timeout,
@@ -507,7 +502,7 @@ async def run_evidence_command(
         return timeout_error
 
     try:
-        evidence = await asyncio.to_thread(resolve_evidence_source, source, runtime.context)
+        evidence = await asyncio.to_thread(resolve_evidence_source, source, context)
     except ValueError as error:
         return f'Error: {error}'
 

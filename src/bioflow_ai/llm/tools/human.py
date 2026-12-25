@@ -7,7 +7,6 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 from bioflow_ai.llm.context import ProjectContext
-from bioflow_ai.utils.llm.artifacts import END_LOOP_ARTIFACT_KEY
 
 
 @tool('ask_human', parse_docstring=True)
@@ -48,25 +47,24 @@ def ask_human_with_choices(
     return f'Human feedback is:\n{answer}'
 
 
-@tool(response_format='content_and_artifact')
-def confirm_plan(runtime: ToolRuntime[ProjectContext]) -> tuple[str, dict[str, bool] | None]:
-    """Request human approval of the analysis plan saved in `PLAN.md`. Approval ends the task."""
+@tool
+def confirm_plan(runtime: ToolRuntime[ProjectContext]) -> str:
+    """Request human approval of the analysis plan saved in `PLAN.md`. Call after creating or meaningfully revising `PLAN.md`."""
     workdir = Path(runtime.context.workdir)
     missing = [name for name in ('SAMPLES.md', 'PLAN.md') if not (workdir / name).is_file()]
     if missing:
         names = ', '.join(f'`{name}`' for name in missing)
-        return f'{names} not found in the project directory. Write it before requesting approval.', None
+        return f'{names} not found in the project directory. Write it before requesting approval.'
 
     if not runtime.context.auto_approve:
         content = (workdir / 'PLAN.md').read_text(encoding='utf-8')
         answer = interrupt({'kind': 'plan_approval', 'plan': content})
         if answer is not True:
             feedback = '' if isinstance(answer, bool) else str(answer).strip()
-            content = (
+            return (
                 f'The plan was not approved. User feedback is: "{feedback}"'
                 if feedback
                 else 'The plan was not approved and the user gave no feedback.'
             )
-            return content, None
 
-    return 'User confirmed the plan.', {END_LOOP_ARTIFACT_KEY: True}
+    return 'User confirmed the plan. You may now provide a brief closing summary to the user.'

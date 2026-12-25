@@ -102,6 +102,11 @@ def list_runs(session: Session, session_uid: uuid.UUID) -> Sequence[AgentRun]:
     return session.scalars(statement).all()
 
 
+def has_retry(session: Session, run_uid: uuid.UUID) -> bool:
+    statement = select(AgentRun.uid).where(AgentRun.retry_of_uid == run_uid).limit(1)
+    return session.scalar(statement) is not None
+
+
 def get_active_run(session: Session, session_uid: uuid.UUID) -> AgentRun | None:
     statement = (
         select(AgentRun)
@@ -134,7 +139,7 @@ def list_project_artifact_runs(session: Session, project_id: int, owner_id: int 
         .where(
             AgentRun.project_id == project_id,
             AgentRun.status == 'completed',
-            AgentRun.agent_name.in_(['workflow-assistant', 'workflow-fixer']),
+            AgentRun.agent_name.in_(['workflow-assistant', 'workflow-editor']),
         )
         .order_by(AgentRun.end_time.desc().nullslast(), AgentRun.create_time.desc(), AgentRun.uid.desc())
     )
@@ -191,6 +196,18 @@ def list_recent_session_messages(
     if exclude_run_uid is not None:
         statement = statement.where(AgentMessage.run_uid != exclude_run_uid)
     return [(row[0], row[1]) for row in session.execute(statement).all()]
+
+
+def editor_target(session: Session, run_uid: uuid.UUID) -> uuid.UUID | None:
+    """Recover the immutable page target from the initial queue event, including on resume or retry."""
+    event = session.scalar(
+        select(AgentEvent)
+        .where(AgentEvent.run_uid == run_uid, AgentEvent.event_type == AgentEventType.QUEUED.value)
+        .order_by(AgentEvent.id)
+        .limit(1)
+    )
+    value = event.payload.get('workflow_uid') if event else None
+    return uuid.UUID(value) if value else None
 
 
 def list_events(session: Session, run_uid: uuid.UUID, after_id: int = 0) -> Sequence[AgentEvent]:

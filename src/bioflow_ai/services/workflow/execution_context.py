@@ -1,5 +1,6 @@
 """Execution context shared by plain node executors inside one worker task."""
 
+import threading
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -21,21 +22,29 @@ from bioflow_ai.services.workflow.output_validation import output_path_exists
 from bioflow_ai.services.workflow.runtime import WorkflowRuntimeInvariantError
 
 _current_node: ContextVar[uuid.UUID] = ContextVar('workflow_current_node')
+_current_cancel_event: ContextVar[threading.Event | None] = ContextVar('workflow_current_cancel_event', default=None)
 
 
 @contextmanager
-def node_execution_context(node_uid: uuid.UUID) -> Generator[None]:
-    """Mark ``node_uid`` as the node whose executor runs inside this block."""
+def node_execution_context(node_uid: uuid.UUID, cancel_event: threading.Event | None = None) -> Generator[None]:
+    """Mark ``node_uid`` and optional cancel event as active inside this block."""
     token = _current_node.set(node_uid)
+    cancel_token = _current_cancel_event.set(cancel_event)
     try:
         yield
     finally:
+        _current_cancel_event.reset(cancel_token)
         _current_node.reset(token)
 
 
 def current_node_uid() -> uuid.UUID:
     """Return the executing node; raises ``LookupError`` outside an execution context."""
     return _current_node.get()
+
+
+def current_cancel_event() -> threading.Event | None:
+    """Return the optional cancellation event bound to the current node execution."""
+    return _current_cancel_event.get()
 
 
 def get_tool_data(tool_uid: str) -> ToolTaskInfo:

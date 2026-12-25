@@ -3,9 +3,8 @@
 import uuid
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-import orjson
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
@@ -14,9 +13,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
 
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.llm.context import WorkflowAssistantContext
+from bioflow_ai.llm.context import WorkflowAssistantContext, WorkflowEditorContext
 from bioflow_ai.llm.tools.container import resolve_workflow_run
-from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, Workflow, WorkflowRun
+from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
 from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.schemas.workflow_run import NodeRunStatus, RunStatus
 from bioflow_ai.services.workflow.node_details import describe_node
@@ -50,10 +49,10 @@ def _upstream_scope(node_ids: list[str], parents: dict[str, set[str]], depth: in
     return ordered
 
 
-def _workflow_payload(
-    context: WorkflowAssistantContext,
+def run_evidence(
+    context: WorkflowAssistantContext | WorkflowEditorContext,
     action: str,
-    include_node_id: str | None = None,
+    node_id: str | None = None,
     subgraph_path: list[str] | None = None,
     child_run_uid: str | None = None,
     offset: int = 0,
@@ -62,15 +61,16 @@ def _workflow_payload(
     failed_only: bool = True,
     upstream_depth: int = 0,
 ) -> dict[str, Any]:
+    """Read the requested scope without changing the editing panel."""
     if offset < 0 or not 1 <= limit <= MAX_CHILD_PAGE:
         return {'error': 'offset must be nonnegative and limit must be between 1 and 100.'}
     if upstream_depth < 0:
         return {'error': 'upstream_depth must be nonnegative.'}
     if upstream_depth and action != 'overview':
         return {'error': 'upstream_depth is only supported for action=overview.'}
-    if upstream_depth and not include_node_id and not failed_only:
+    if upstream_depth and not node_id and not failed_only:
         return {'error': 'upstream_depth requires node_id or failed_only=true.'}
-    if action in {'node', 'children'} and not include_node_id:
+    if action in {'node', 'children'} and not node_id:
         return {'error': f'node_id is required for action={action}.'}
     with Session(engine) as session:
         try:
@@ -83,9 +83,9 @@ def _workflow_payload(
         except SubgraphError as error:
             return {'error': str(error)}
         graph_nodes = {node.id: node for node in graph.nodes}
-        if include_node_id is not None and include_node_id not in graph_nodes:
-            return {'error': f'Node not found: {include_node_id}'}
-        target_runtime_id = definition_id((*path, include_node_id)) if include_node_id is not None else None
+        if node_id is not None and node_id not in graph_nodes:
+            return {'error': f'Node not found: {node_id}'}
+        target_runtime_id = definition_id((*path, node_id)) if node_id is not None else None
         if action == 'children':
             control = session.scalar(
                 select(NodeRun)
@@ -122,7 +122,7 @@ def _workflow_payload(
                 'parent_run_uid': str(run.uid),
                 'parent_generation': run.generation,
                 'subgraph_path': list(path),
-                'node_id': include_node_id,
+                'node_id': node_id,
                 **({'next_offset': offset + limit} if len(children) > limit else {}),
                 'children': [
                     {
@@ -177,9 +177,7 @@ def _workflow_payload(
             node_statuses[node.id] = task_status
 
         failed_node_ids = [node_id for node_id, status in node_statuses.items() if status == 'failed']
-        targets = (
-            [include_node_id] if include_node_id is not None else failed_node_ids if failed_only else list(graph_nodes)
-        )
+        targets = [node_id] if node_id is not None else failed_node_ids if failed_only else list(graph_nodes)
         scoped_ids = [
             node_id for node_id in _upstream_scope(targets, parents, upstream_depth) if node_id in graph_nodes
         ]
@@ -197,8 +195,8 @@ def _workflow_payload(
                 by_id[detail.definition_node_id] = detail
 
         nodes = []
-        for node_id in shown_ids:
-            node = graph_nodes[node_id]
+        for shown_id in shown_ids:
+            node = graph_nodes[shown_id]
             runtime_id = definition_id((*path, node.id))
             task = by_id.get(runtime_id)
             payload: dict[str, Any] = {
@@ -236,98 +234,37 @@ def _workflow_payload(
         return result
 
 
-@tool('workflow_reader', parse_docstring=True)
-def workflow_reader(
-    action: Literal['overview', 'node', 'children'],
-    runtime: ToolRuntime[WorkflowAssistantContext],
-    node_id: str | None = None,
-    subgraph_path: list[str] | None = None,
-    child_run_uid: str | None = None,
-    offset: int = 0,
-    limit: int = 20,
-    *,
-    failed_only: bool = True,
-    upstream_depth: int = 0,
-) -> str:
-    """Read compact failure summaries, a bounded upstream graph, or one node's full evidence.
-
-    Start diagnosis with ``overview`` to list only failed nodes. For
-    a named node, use ``node`` directly. Expand relevant context with
-    ``overview(node_id=..., upstream_depth=1)``; increase the depth only when needed.
-    Successful ancestors are included in the scope. Overview never returns full node
-    configuration or scripts; use ``node`` for port descriptions, connected sources,
-    the assembled command template, recorded output results and CODE source. A Tool
-    node may also list ``memories``: IDs and short descriptions of shared usage lessons.
-
-    Args:
-        action: ``overview`` returns paginated compact node summaries and edges within
-            the returned page; ``node`` returns configuration, commands and input/output
-            handles with their sources or recorded results, without internal task metadata;
-            ``children`` lists ForEach child runs (failed by default).
-        node_id: Local node ID, required for ``node`` and ``children``. For ``overview``,
-            focus on this node and its ancestors instead of filtering by failure status.
-        subgraph_path: Nested subgraph node IDs to enter in the selected run.
-        child_run_uid: ForEach child run UID returned by ``children``.
-        offset: First scoped node or child item to list. Follow ``next_offset`` when
-            present; its absence means all matching results have been returned.
-        limit: Maximum scoped nodes or child items to list (1 to 100, default 20).
-        failed_only: Default true. Without ``node_id``, overview starts from failed
-            nodes; children lists failed runs. Set false explicitly to list all nodes
-            or child runs. Ignored by ``node`` and by an overview with ``node_id``.
-        upstream_depth: Overview only. Number of upstream edge hops (default 0).
-            One hop includes all direct parents, two includes their parents as well.
-            Start from ``node_id`` or all failed nodes; targets come first, then ancestors
-            ordered by shortest distance. All scopes support pagination, including
-            scopes inside ordinary subgraphs or ForEach child runs.
-    """
-    if action == 'node' and not node_id:
-        return '`node_id` is required for action=node.'
-    return orjson.dumps(
-        _workflow_payload(
-            runtime.context,
-            action,
-            node_id,
-            subgraph_path,
-            child_run_uid,
-            offset,
-            limit,
-            failed_only=failed_only,
-            upstream_depth=upstream_depth,
-        )
-    ).decode()
-
-
-def _project_workflow_payload(
-    context: WorkflowAssistantContext,
+def project_definition(
+    context: WorkflowAssistantContext | WorkflowEditorContext,
     action: str,
     workflow_uid: str | None = None,
-    include_node_id: str | None = None,
+    node_id: str | None = None,
     subgraph_path: list[str] | None = None,
     offset: int = 0,
     limit: int = 20,
     *,
     upstream_depth: int = 0,
 ) -> dict[str, Any]:
+    """Read the requested scope without changing the editing panel."""
     if offset < 0 or not 1 <= limit <= MAX_CHILD_PAGE:
         return {'error': 'offset must be nonnegative and limit must be between 1 and 100.'}
     if upstream_depth < 0:
         return {'error': 'upstream_depth must be nonnegative.'}
-    if upstream_depth and action != 'overview':
-        return {'error': 'upstream_depth is only supported for action=overview.'}
-    if upstream_depth and not include_node_id:
+    if upstream_depth and action != 'view_workflow':
+        return {'error': 'upstream_depth is only supported for action=view_workflow.'}
+    if upstream_depth and not node_id:
         return {'error': 'upstream_depth requires node_id.'}
-    if action in {'overview', 'node'} and not workflow_uid:
+    if action in {'view_workflow', 'view_node'} and not workflow_uid:
         return {'error': f'workflow_uid is required for action={action}.'}
-    if action == 'node' and not include_node_id:
-        return {'error': 'node_id is required for action=node.'}
+    if action == 'view_node' and not node_id:
+        return {'error': 'node_id is required for action=view_node.'}
 
     with Session(engine) as session:
         if action == 'list':
-            rows = session.execute(
-                select(ProjectWorkflow, Workflow)
-                .join(Workflow, ProjectWorkflow.workflow_uid == Workflow.uid)
+            rows = session.scalars(
+                select(ProjectWorkflow)
                 .where(ProjectWorkflow.project_id == context.project_id)
-                .order_by(ProjectWorkflow.import_time, Workflow.name, Workflow.uid)
+                .order_by(ProjectWorkflow.create_time, ProjectWorkflow.name, ProjectWorkflow.uid)
                 .offset(offset)
                 .limit(limit + 1)
             ).all()
@@ -339,12 +276,12 @@ def _project_workflow_payload(
                         'workflow_uid': str(workflow.uid),
                         'name': workflow.name,
                         'execution_scope': workflow.execution_scope.name.lower(),
-                        'enabled': association.enabled,
+                        'enabled': workflow.enabled,
                         'is_current': context.workflow_uid == str(workflow.uid),
                         'description': workflow.description,
                         'node_count': len(workflow.workflow.nodes),
                     }
-                    for association, workflow in rows[:limit]
+                    for workflow in rows[:limit]
                 ],
             }
 
@@ -356,16 +293,14 @@ def _project_workflow_payload(
             return {'error': 'Invalid workflow_uid.'}
 
         row = session.execute(
-            select(ProjectWorkflow, Workflow)
-            .join(Workflow, ProjectWorkflow.workflow_uid == Workflow.uid)
-            .where(
+            select(ProjectWorkflow).where(
                 ProjectWorkflow.project_id == context.project_id,
-                ProjectWorkflow.workflow_uid == parsed_uid,
+                ProjectWorkflow.uid == parsed_uid,
             )
         ).first()
         if row is None:
             return {'error': f'Workflow not found in this project: {workflow_uid}'}
-        association, workflow = row
+        workflow = row[0]
 
         path = tuple(subgraph_path or ())
         try:
@@ -374,19 +309,19 @@ def _project_workflow_payload(
             return {'error': str(error)}
 
         graph_nodes = {node.id: node for node in graph.nodes}
-        if include_node_id is not None and include_node_id not in graph_nodes:
-            return {'error': f'Node not found: {include_node_id}'}
+        if node_id is not None and node_id not in graph_nodes:
+            return {'error': f'Node not found: {node_id}'}
 
         parents, _ = _parents_and_children(graph)
-        targets = [include_node_id] if include_node_id is not None else list(graph_nodes)
+        targets = [node_id] if node_id is not None else list(graph_nodes)
         scoped_ids = [
             node_id for node_id in _upstream_scope(targets, parents, upstream_depth) if node_id in graph_nodes
         ]
-        shown_ids = scoped_ids[offset : offset + limit] if action == 'overview' else scoped_ids
+        shown_ids = scoped_ids[offset : offset + limit] if action == 'view_workflow' else scoped_ids
 
         nodes = []
-        for node_id in shown_ids:
-            node = graph_nodes[node_id]
+        for shown_id in shown_ids:
+            node = graph_nodes[shown_id]
             payload: dict[str, Any] = {
                 'node_id': node.id,
                 'name': node.data.get('name') or node.id,
@@ -394,7 +329,7 @@ def _project_workflow_payload(
             }
             if node.type == 'subgraph':
                 payload['child_path'] = [*path, node.id]
-            if action == 'node':
+            if action == 'view_node':
                 payload.update(describe_node(session, graph, node, path, {}, include_results=False))
             nodes.append(payload)
 
@@ -403,14 +338,14 @@ def _project_workflow_payload(
                 'workflow_uid': str(workflow.uid),
                 'name': workflow.name,
                 'execution_scope': workflow.execution_scope.name.lower(),
-                'enabled': association.enabled,
+                'enabled': workflow.enabled,
                 'is_current': context.workflow_uid == str(workflow.uid),
-                'source': 'project_template',
+                'source': 'project_workflow',
             },
             'subgraph_path': list(path),
             'nodes': nodes,
         }
-        if action == 'overview':
+        if action == 'view_workflow':
             shown_set = set(shown_ids)
             result['edges'] = [
                 edge.model_dump(include={'source', 'sourceHandle', 'target', 'targetHandle'})
@@ -420,50 +355,6 @@ def _project_workflow_payload(
             if offset + limit < len(scoped_ids):
                 result['next_offset'] = offset + limit
         return result
-
-
-@tool('project_workflow_reader', parse_docstring=True)
-def project_workflow_reader(
-    action: Literal['list', 'overview', 'node'],
-    runtime: ToolRuntime[WorkflowAssistantContext],
-    workflow_uid: str | None = None,
-    node_id: str | None = None,
-    subgraph_path: list[str] | None = None,
-    offset: int = 0,
-    limit: int = 20,
-    *,
-    upstream_depth: int = 0,
-) -> str:
-    """List or inspect static workflow templates belonging to the current project.
-
-    Reads database workflow definitions (including disabled workflows) within the current
-    project without runtime statuses, logs, or recorded outputs. Use ``list`` to discover
-    project workflows, ``overview`` to browse nodes and edges in a workflow or subgraph, and
-    ``node`` to inspect one node's static configuration, command template, code, and handles.
-
-    Args:
-        action: ``list`` returns paginated summaries of workflows in the current project;
-            ``overview`` returns paginated node summaries and edges for one workflow;
-            ``node`` returns static configuration, commands, code, and input/output handles for one node.
-        workflow_uid: Workflow UID returned by ``list``, required for ``overview`` and ``node``.
-        node_id: Local node ID, required for ``node`` and for ``overview`` when ``upstream_depth`` is set.
-        subgraph_path: Nested subgraph node IDs to enter in the selected workflow template.
-        offset: First workflow or scoped node to list. Follow ``next_offset`` when present.
-        limit: Maximum workflows or scoped nodes to list (1 to 100, default 20).
-        upstream_depth: Overview only. Number of upstream edge hops from ``node_id`` (default 0).
-    """
-    return orjson.dumps(
-        _project_workflow_payload(
-            runtime.context,
-            action,
-            workflow_uid,
-            node_id,
-            subgraph_path,
-            offset,
-            limit,
-            upstream_depth=upstream_depth,
-        )
-    ).decode()
 
 
 @tool('write_diagnosis', parse_docstring=True)

@@ -11,7 +11,7 @@ from bioflow_ai.core.auth import MemberDep, UserDep
 from bioflow_ai.infrastructure.database import SessionDep
 from bioflow_ai.infrastructure.redis.client import RedisDep
 from bioflow_ai.models.project import Project
-from bioflow_ai.models.workflow import Workflow
+from bioflow_ai.models.workflow import Subgraph, WorkflowTemplate
 from bioflow_ai.schemas.common import Paginated
 from bioflow_ai.schemas.user import CurrentUser
 from bioflow_ai.schemas.user_config import UserRole
@@ -52,9 +52,7 @@ async def validate_graph(
     conflicts = {}
     if request.project_id is not None:
         project = session.get(Project, request.project_id)
-        if project is None or not (
-            project.public or project.owner_id == current_user.id or current_user.role == UserRole.ADMIN
-        ):
+        if project is None or not (project.owner_id == current_user.id or current_user.role == UserRole.ADMIN):
             raise HTTPException(status.HTTP_404_NOT_FOUND, 'Project not found')
         conflicts = mark_storage_conflicts(session, request.project_id, request.graph, request.workflow_uid)
     definitions = await get_tool_definitions(session, redis, collect_tool_uids(request.graph))
@@ -67,7 +65,9 @@ async def validate_graph(
     )
 
 
-def _get_workflow_for_user(session: Session, uid: str, user: CurrentUser, *, edit: bool = False) -> Workflow:
+def _get_workflow_for_user(
+    session: Session, uid: str, user: CurrentUser, *, edit: bool = False
+) -> Subgraph | WorkflowTemplate:
     """Apply the list visibility rule and restrict writes to owners or admins."""
     workflow = wf_crud.get(session, uid)
     is_admin = user.role == UserRole.ADMIN
@@ -81,7 +81,7 @@ def _get_workflow_for_user(session: Session, uid: str, user: CurrentUser, *, edi
 async def get_workflows(
     session: SessionDep,
     current_user: UserDep,
-    wf_type: WorkflowType | None = None,
+    wf_type: WorkflowType = WorkflowType.TEMPLATE,
     offset: int = 0,
     limit: Annotated[int, Query(le=20)] = 20,
     q: Annotated[str, Query(max_length=512)] = '',
@@ -107,20 +107,14 @@ async def get_workflows(
 
 
 @router.get('/search')
-async def search_subgraphs(
+async def search_catalog(
     session: SessionDep,
     current_user: UserDep,
     q: Annotated[str, Query(min_length=1, max_length=512)],
     limit: Annotated[int, Query(ge=1, le=20)] = 20,
-    wf_type: Annotated[str | None, Query(pattern='^(all|0|1)$')] = None,
+    wf_type: WorkflowType = WorkflowType.TEMPLATE,
 ) -> list[WorkflowSearchResult]:
-    """Search visible workflow descriptions; omitted type retains the subgraph default."""
-    if wf_type is None:
-        selected_type = WorkflowType.SUBMODULE
-    elif wf_type == 'all':
-        selected_type = None
-    else:
-        selected_type = WorkflowType(int(wf_type))
+    """Search visible workflow descriptions; only one catalog is searched."""
     try:
         matches = await workflow_catalog.search_workflows(
             session,
@@ -128,7 +122,7 @@ async def search_subgraphs(
             current_user.id,
             include_private=current_user.role == UserRole.ADMIN,
             include_owned=current_user.role >= UserRole.MEMBER,
-            wf_type=selected_type,
+            wf_type=wf_type,
             limit=limit,
         )
     except Exception as error:
@@ -155,11 +149,10 @@ async def save_workflow(
     session: SessionDep,
     current_user: MemberDep,
 ) -> str:
-    """Save a new workflow template."""
-    if wf_crud.workflow_name_exists(session, workflow_prop.name):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='name already exists!')
-
-    if workflow_prop.wf_type == WorkflowType.SUBMODULE and not workflow_prop.description.strip():
+    """Save a reusable subgraph."""
+    if workflow_prop.wf_type != WorkflowType.SUBMODULE:
+        raise HTTPException(422, 'Publish templates from a saved project workflow')
+    if not workflow_prop.description.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, 'Subgraphs require a description')
     result = validate_workflow(
         resolve_workflow(
@@ -173,12 +166,11 @@ async def save_workflow(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, result.message)
 
     uid = uuid7()
-    workflow = Workflow(
+    workflow = Subgraph(
         uid=uid,
         name=workflow_prop.name,
         description=workflow_prop.description,
         owner_id=current_user.id,
-        wf_type=workflow_prop.wf_type,
         execution_scope=workflow_prop.execution_scope,
         workflow=workflow_prop.workflow,
         public=workflow_prop.public,
@@ -195,7 +187,9 @@ async def delete_workflow(
     current_user: MemberDep,
 ) -> None:
     """Delete a workflow by its UID."""
-    _get_workflow_for_user(session, uid, current_user, edit=True)
+    item = _get_workflow_for_user(session, uid, current_user, edit=True)
+    if isinstance(item, WorkflowTemplate) and item.owner_id != current_user.id:
+        raise HTTPException(404, 'Template not found')
     try:
         await workflow_catalog.delete_workflow(session, uid)
     except workflow_catalog.WorkflowCatalogNotFoundError as error:
@@ -211,15 +205,20 @@ async def update_workflow(
 ) -> str:
     """Update an existing workflow's name and/or definition."""
     existing = _get_workflow_for_user(session, uid, current_user, edit=True)
+    if not isinstance(existing, Subgraph):
+        raise HTTPException(405, 'Shared templates are immutable')
     description = data.description if data.description is not None else existing.description
-    if existing.wf_type == WorkflowType.SUBMODULE and not description.strip():
+    if not description.strip():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, 'Subgraphs require a description')
     result = validate_workflow(
         resolve_workflow(
             {**(data.workflow or existing.workflow).model_dump(mode='json'), 'wf_type': int(existing.wf_type)},
             session,
             fresh=True,
-            execution_scope=cast('ExecutionScopeName', (data.execution_scope or existing.execution_scope).name.lower()),
+            execution_scope=cast(
+                'ExecutionScopeName',
+                (data.execution_scope if data.execution_scope is not None else existing.execution_scope).name.lower(),
+            ),
         )
     )
     if not result.valid:

@@ -9,6 +9,7 @@ from langgraph.graph.state import CompiledStateGraph
 from bioflow_ai.llm.context import CodingContext
 from bioflow_ai.llm.middleware import (
     CodingProgressMiddleware,
+    SaveMessagesMiddleware,
     SkillMiddleware,
     StatusBarMiddleware,
     TokenStatisticMiddleware,
@@ -67,6 +68,7 @@ def build_simple_coding_agent(
             CodingProgressMiddleware(),
             SkillMiddleware('coding_agent'),
             StatusBarMiddleware(),
+            SaveMessagesMiddleware('simple_coding'),
             TokenStatisticMiddleware('simple_coding', **metadata),
         ],
         context_schema=CodingContext,

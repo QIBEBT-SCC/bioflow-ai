@@ -15,7 +15,7 @@ from bioflow_ai.models.resource import BioDb, File, ReferenceGenomes, Sample, Sa
 from bioflow_ai.models.setting import LLMModel, LLMProvider, LLMSetting, LLMStatistic
 from bioflow_ai.models.tools import ToolDefine, ToolGroup, ToolHelpDoc, ToolImage, ToolMemory, ToolTag, ToolTagLink
 from bioflow_ai.models.user import User
-from bioflow_ai.models.workflow import NodeDependency, NodeRun, ProjectWorkflow, Workflow, WorkflowRun
+from bioflow_ai.models.workflow import NodeDependency, NodeRun, ProjectWorkflow, Subgraph, WorkflowRun, WorkflowTemplate
 
 __all__ = [
     'AgentEvent',
@@ -48,6 +48,7 @@ __all__ = [
     'ReferenceGenomes',
     'Sample',
     'SampleFiles',
+    'Subgraph',
     'ToolDefine',
     'ToolGroup',
     'ToolHelpDoc',
@@ -56,6 +57,6 @@ __all__ = [
     'ToolTag',
     'ToolTagLink',
     'User',
-    'Workflow',
     'WorkflowRun',
+    'WorkflowTemplate',
 ]

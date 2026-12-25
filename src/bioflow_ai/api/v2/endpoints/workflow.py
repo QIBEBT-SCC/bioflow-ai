@@ -4,18 +4,21 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 import orjson
 from anyio import Path as AsyncPath
 from fastapi import APIRouter, HTTPException, Query
 from fastapi import Path as PathParam
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.status import (
+    HTTP_202_ACCEPTED,
     HTTP_204_NO_CONTENT,
     HTTP_400_BAD_REQUEST,
     HTTP_403_FORBIDDEN,
@@ -30,18 +33,16 @@ from bioflow_ai.crud import node_run as node_run_crud
 from bioflow_ai.crud import project_workflow as project_workflow_crud
 from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.crud.resource import sample as sample_crud
-from bioflow_ai.infrastructure.database import SessionDep
+from bioflow_ai.infrastructure.database import SessionDep, engine
 from bioflow_ai.infrastructure.redis.client import monitor_redis_client
 from bioflow_ai.models.project import Project
-from bioflow_ai.models.workflow import NodeRun, Workflow, WorkflowRun
-from bioflow_ai.schemas.project_workflow import WorkflowRunResult
-from bioflow_ai.schemas.react_flow import WorkflowDefinition
+from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
+from bioflow_ai.schemas.project_workflow import WorkflowRunCancelResult, WorkflowRunResult
 from bioflow_ai.schemas.user import CurrentUser
 from bioflow_ai.schemas.user_config import UserRole
 from bioflow_ai.schemas.workflow_config import ExecutionScope, ToolOutput
 from bioflow_ai.schemas.workflow_run import (
     TERMINAL_NODE_STATUSES,
-    FileContentRequest,
     FilePreviewMetaRequest,
     FilePreviewRegionRequest,
     FileTablePreviewMetaRequest,
@@ -59,6 +60,7 @@ from bioflow_ai.schemas.workflow_run import (
     PaginatedWorkflowRuns,
     ProjectWorkflowRunRequest,
     RunStatus,
+    WorkflowRunPatch,
     WorkflowRunPublic,
     WorkflowRunStatistics,
 )
@@ -68,7 +70,7 @@ from bioflow_ai.services.file_preview.annotation import (
     annotation_metadata,
     annotation_region,
 )
-from bioflow_ai.services.file_preview.browser import build_file_tree, serve_file
+from bioflow_ai.services.file_preview.browser import build_file_tree, maybe_not_modified, serve_file
 from bioflow_ai.services.file_preview.service import run_preview
 from bioflow_ai.services.file_preview.signal import (
     TEXT_SIGNAL_KINDS,
@@ -95,12 +97,19 @@ from bioflow_ai.services.workflow import runs
 from bioflow_ai.services.workflow.compiler import WorkflowCompileError
 from bioflow_ai.services.workflow.runs import file_still_written
 from bioflow_ai.services.workflow.runtime import node_log_path
+from bioflow_ai.utils.file.log_reader import (
+    DEFAULT_LOG_TAIL_BYTES,
+    MAX_LOG_CHUNK_BYTES,
+    MAX_LOG_TAIL_BYTES,
+    read_log_delta,
+    read_log_tail,
+)
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 if TYPE_CHECKING:
     from bioflow_ai.models.resource import Sample
 
-workflow_router = APIRouter()
+
 project_router = APIRouter()
 run_router = APIRouter()
 node_router = APIRouter()
@@ -117,6 +126,9 @@ def _owner_filter(user: CurrentUser) -> int | None:
 
 def _owned_run(session: Session, run_uid: uuid.UUID, user: CurrentUser) -> WorkflowRun:
     run = run_crud.get(session, run_uid)
+    if run is not None and run.project_id is not None:
+        _owned_project(session, run.project_id, user)
+        return run
     if run is None or (run.owner_id != user.id and not _is_admin(user)):
         raise HTTPException(HTTP_404_NOT_FOUND, 'Workflow run not found')
     return run
@@ -137,26 +149,11 @@ def _owned_project(session: Session, project_id: int, user: CurrentUser) -> Proj
     return project
 
 
-def _project_workflow(session: Session, project_id: int, workflow_uid: uuid.UUID) -> Workflow:
+def _project_workflow(session: Session, project_id: int, workflow_uid: uuid.UUID) -> ProjectWorkflow:
     project_workflow = project_workflow_crud.get(session, project_id, workflow_uid)
     if project_workflow is None:
         raise HTTPException(HTTP_404_NOT_FOUND, 'Workflow not found in this project')
-    return project_workflow.workflow
-
-
-@workflow_router.post('/run')
-def run_editor_workflow(
-    workflow: WorkflowDefinition,
-    session: SessionDep,
-    current_user: MemberDep,
-    template_name: str = 'unname',
-) -> WorkflowRunPublic:
-    """Start an editor run without rewriting graph node IDs."""
-    try:
-        run = runs.create_editor_run(session, workflow, template_name, current_user)
-    except WorkflowCompileError as error:
-        raise HTTPException(HTTP_400_BAD_REQUEST, str(error)) from error
-    return runs.to_public(session, run)
+    return project_workflow
 
 
 @project_router.post('/{project_id}/workflows/{workflow_uid}/run')
@@ -221,30 +218,68 @@ def reset_project_workflow_runs(
     return Response(status_code=HTTP_204_NO_CONTENT)
 
 
+@project_router.post('/{project_id}/workflows/{workflow_uid}/cancel', status_code=HTTP_202_ACCEPTED)
+def cancel_project_workflow_runs(
+    project_id: int,
+    workflow_uid: uuid.UUID,
+    session: SessionDep,
+    current_user: MemberDep,
+) -> WorkflowRunCancelResult:
+    """Cancel all unsettled top-level runs for an imported workflow in an owned project."""
+    _owned_project(session, project_id, current_user)
+    _project_workflow(session, project_id, workflow_uid)
+    try:
+        return runs.cancel_project_workflow_runs(session, project_id, workflow_uid)
+    except runs.WorkflowRunNotFoundError as error:
+        raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
+
+
+@project_router.head('/{project_id}/workflows/{workflow_uid}/package', status_code=HTTP_204_NO_CONTENT)
+def head_project_workflow_runs_package(
+    project_id: int,
+    workflow_uid: uuid.UUID,
+    session: SessionDep,
+    current_user: MemberDep,
+) -> Response:
+    """Validate ownership and run availability before triggering a native ZIP download."""
+    _owned_project(session, project_id, current_user)
+    _project_workflow(session, project_id, workflow_uid)
+    try:
+        runs.ensure_project_workflow_package_ready(
+            session,
+            project_id=project_id,
+            workflow_uid=workflow_uid,
+            owner_id=None,
+        )
+    except runs.WorkflowRunNotFoundError as error:
+        raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
+    return Response(status_code=HTTP_204_NO_CONTENT)
+
+
 @project_router.get('/{project_id}/workflows/{workflow_uid}/package')
 def package_project_workflow_runs(
     project_id: int,
     workflow_uid: uuid.UUID,
     session: SessionDep,
     current_user: MemberDep,
-) -> StreamingResponse:
+) -> FileResponse:
     """Download only the current generation for each project/sample run."""
     _owned_project(session, project_id, current_user)
     workflow = _project_workflow(session, project_id, workflow_uid)
-    owner_id = _owner_filter(current_user)
     try:
-        content = runs.package_project_workflow_runs(
+        archive_path = runs.package_project_workflow_runs(
             session,
             project_id=project_id,
             workflow_uid=workflow_uid,
-            owner_id=owner_id,
+            owner_id=None,
         )
     except runs.WorkflowRunNotFoundError as error:
         raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
-    return StreamingResponse(
-        iter([content]),
+    return FileResponse(
+        path=archive_path,
         media_type='application/zip',
         headers={'Content-Disposition': f'attachment; filename="{to_safe_path_segment(workflow.name)}_results.zip"'},
+        background=BackgroundTask(runs.cleanup_package_archive, archive_path),
     )
 
 
@@ -279,10 +314,9 @@ def list_project_runs(
 ) -> PaginatedWorkflowRuns:
     """List current workflow generations for one owned project."""
     _owned_project(session, project_id, current_user)
-    owner_id = _owner_filter(current_user)
     return runs.list_runs(
         session,
-        owner_id=owner_id,
+        owner_id=None,
         project_id=project_id,
         workflow_uid=workflow_uid,
         offset=offset,
@@ -298,8 +332,7 @@ def get_project_run_statistics(
 ) -> WorkflowRunStatistics:
     """Get aggregate workflow run states for an owned project."""
     _owned_project(session, project_id, current_user)
-    owner_id = _owner_filter(current_user)
-    return runs.run_statistics(session, owner_id=owner_id, project_id=project_id)
+    return runs.run_statistics(session, owner_id=None, project_id=project_id)
 
 
 @run_router.get('/{uid}/node-runs')
@@ -357,32 +390,99 @@ def get_run(uid: uuid.UUID, session: SessionDep, current_user: MemberDep) -> Wor
     return runs.to_public(session, _owned_run(session, uid, current_user))
 
 
+@run_router.post('/{uid}/cancel', status_code=HTTP_202_ACCEPTED)
+def cancel_run(uid: uuid.UUID, session: SessionDep, current_user: MemberDep) -> WorkflowRunPublic:
+    """Cancel an unsettled top-level workflow run."""
+    _owned_run(session, uid, current_user)
+    try:
+        run = runs.cancel_workflow_run(session, uid)
+    except runs.WorkflowRunNotFoundError as error:
+        raise HTTPException(HTTP_404_NOT_FOUND, str(error)) from error
+    except runs.WorkflowRunCancelNotAllowedError as error:
+        raise HTTPException(HTTP_400_BAD_REQUEST, str(error)) from error
+    except runs.WorkflowRunConflictError as error:
+        raise HTTPException(HTTP_409_CONFLICT, str(error)) from error
+    return runs.to_public(session, run)
+
+
 _SSE_KEEPALIVE_INTERVAL_TICKS = 15
+_SSE_STREAM_HEADERS = {'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'}
 
 
-async def _stream_run_updates(
+def _can_stream(session: Session, run: WorkflowRun, owner_id: int, *, is_admin: bool) -> bool:
+    if is_admin:
+        return True
+    if run.project_id is None:
+        return run.owner_id == owner_id
+    project = session.get(Project, run.project_id)
+    return project is not None and project.owner_id == owner_id
+
+
+def _read_run_patch(uid: uuid.UUID, owner_id: int, *, is_admin: bool) -> WorkflowRunPatch | None:
+    with Session(engine) as poll_session:
+        run = run_crud.get(poll_session, uid)
+        if run is None or not _can_stream(poll_session, run, owner_id, is_admin=is_admin):
+            return None
+        return runs.to_patch_state(poll_session, run)
+
+
+async def _stream_run_deltas(
     uid: uuid.UUID,
-    session: Session,
-    user: CurrentUser,
+    owner_id: int,
+    *,
+    is_admin: bool,
     request: Request,
 ) -> AsyncGenerator[str]:
-    last_payload: str | None = None
+    last_generation: int | None = None
+    last_summary: tuple[Any, ...] | None = None
+    last_node_runs: dict[str, dict[str, Any]] = {}
+    last_preview_data: dict[str, dict[str, str | int]] = {}
     idle_ticks = 0
+
     while not await request.is_disconnected():
-        session.expire_all()
-        run = _owned_run(session, uid, user)
-        public = runs.to_public(session, run)
-        payload = public.model_dump_json()
-        if payload != last_payload:
-            last_payload = payload
+        patch = await run_in_threadpool(_read_run_patch, uid, owner_id, is_admin=is_admin)
+        if patch is None:
+            return
+
+        if last_generation is not None and patch.generation != last_generation:
+            yield f'event: generation_changed\ndata: {orjson.dumps({"generation": patch.generation}).decode()}\n\n'
+            return
+
+        summary = (
+            patch.status,
+            patch.settled,
+            patch.cancel_requested,
+            patch.start_time,
+            patch.end_time,
+            patch.node_statistics,
+            patch.reused_duration_seconds,
+        )
+        if last_generation is None:
+            changed_nodes = patch.node_runs
+            changed_previews = patch.preview_data
+        else:
+            changed_nodes = {k: v for k, v in patch.node_runs.items() if last_node_runs.get(k) != v}
+            changed_previews = {k: v for k, v in patch.preview_data.items() if last_preview_data.get(k) != v}
+
+        if last_generation is None or summary != last_summary or changed_nodes or changed_previews:
+            delta = (
+                patch
+                if last_generation is None
+                else patch.model_copy(update={'node_runs': changed_nodes, 'preview_data': changed_previews})
+            )
+            last_generation = patch.generation
+            last_summary = summary
+            last_node_runs = patch.node_runs
+            last_preview_data = patch.preview_data
             idle_ticks = 0
-            yield f'data: {payload}\n\n'
+            yield f'event: run_patch\ndata: {delta.model_dump_json()}\n\n'
         else:
             idle_ticks += 1
             if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:
                 idle_ticks = 0
                 yield ': keepalive\n\n'
-        if public.settled:
+
+        if patch.settled:
             return
         await asyncio.sleep(2)
 
@@ -394,12 +494,15 @@ def stream_run(
     session: SessionDep,
     current_user: MemberDep,
 ) -> StreamingResponse:
-    """Stream run updates until all branches converge and settled=true."""
+    """Stream delta run updates until all branches converge and settled=true."""
     _owned_run(session, uid, current_user)
+    owner_id = current_user.id
+    is_admin = _is_admin(current_user)
+    session.close()
     return StreamingResponse(
-        _stream_run_updates(uid, session, current_user, request),
+        _stream_run_deltas(uid, owner_id, is_admin=is_admin, request=request),
         media_type='text/event-stream',
-        headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+        headers=_SSE_STREAM_HEADERS,
     )
 
 
@@ -415,19 +518,6 @@ async def get_run_files(
     if not await base.exists():
         return []
     return await build_file_tree(base, base)
-
-
-@run_router.post('/{uid}/files/content')
-async def get_run_file_content(
-    uid: uuid.UUID,
-    body: FileContentRequest,
-    session: SessionDep,
-    current_user: MemberDep,
-) -> Response:
-    """Serve a current-generation file without allowing path traversal."""
-    run = _owned_run(session, uid, current_user)
-    full_path = await _run_output_file(run, body.path)
-    return await serve_file(full_path)
 
 
 async def _run_output_file(run: WorkflowRun, path: str) -> AsyncPath:
@@ -446,6 +536,7 @@ async def view_run_file(
     uid: uuid.UUID,
     generation: int,
     path: str,
+    request: Request,
     session: SessionDep,
     current_user: MemberDep,
 ) -> Response:
@@ -455,14 +546,14 @@ async def view_run_file(
         raise HTTPException(HTTP_409_CONFLICT, 'Run was restarted. Refresh its file tree.')
     full_path = await _run_output_file(run, path)
     response = await serve_file(full_path, inline=True)
-    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Cache-Control'] = 'private, no-cache'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     suffix = full_path.suffix.lower()
     if suffix in {'.html', '.htm'}:
         response.headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-same-origin'
     elif suffix == '.svg':
         response.headers['Content-Security-Policy'] = 'sandbox'
-    return response
+    return maybe_not_modified(request, response)
 
 
 async def _preview_file(
@@ -819,45 +910,89 @@ async def get_node_monitor(
     return records
 
 
-@node_router.get('/{uid}/log')
-def get_node_log(uid: uuid.UUID, session: SessionDep, current_user: MemberDep) -> dict[str, str | int]:
-    """Read the durable node log if one exists."""
-    path = node_log_path(_owned_node(session, uid, current_user))
-    if path is None or not path.exists():
-        return {'content': '', 'offset': 0}
-    with path.open('r', encoding='utf-8') as log_file:
-        content = log_file.read()
-        offset = log_file.tell()
-    return {'content': content, 'offset': offset}
+@node_router.get('/{uid}/log', response_model=None)
+def get_node_log(
+    uid: uuid.UUID,
+    session: SessionDep,
+    current_user: MemberDep,
+    offset: Annotated[int | None, Query(ge=0)] = None,
+    tail_bytes: Annotated[int, Query(ge=1024, le=MAX_LOG_TAIL_BYTES)] = DEFAULT_LOG_TAIL_BYTES,
+    *,
+    download: bool = False,
+) -> dict[str, str | int | bool] | FileResponse:
+    """Read a tail-truncated or incremental node log, or download the raw log file."""
+    node = _owned_node(session, uid, current_user)
+    path = node_log_path(node)
+    if download:
+        if path is None or not path.is_file():
+            raise HTTPException(HTTP_404_NOT_FOUND, 'Node log not found')
+        return FileResponse(
+            path,
+            media_type='text/plain; charset=utf-8',
+            filename=f'{to_safe_path_segment(node.name or str(node.uid))}.log',
+        )
+    if path is None or not path.is_file():
+        return {'content': '', 'offset': 0, 'start_offset': 0, 'total_bytes': 0, 'truncated': False}
+    log_slice = (
+        read_log_delta(path, offset=offset) if offset is not None else read_log_tail(path, tail_bytes=tail_bytes)
+    )
+    return {
+        'content': log_slice.content,
+        'offset': log_slice.offset,
+        'start_offset': log_slice.start_offset,
+        'total_bytes': log_slice.total_bytes,
+        'truncated': log_slice.truncated,
+    }
+
+
+def _read_node_log_tick(
+    uid: uuid.UUID,
+    owner_id: int,
+    *,
+    is_admin: bool,
+    offset: int,
+) -> tuple[NodeRunStatus, str, int, bool] | None:
+    with Session(engine) as poll_session:
+        node = node_run_crud.get(poll_session, uid)
+        if node is None:
+            return None
+        run = run_crud.get(poll_session, node.run_uid)
+        if run is None or not _can_stream(poll_session, run, owner_id, is_admin=is_admin):
+            return None
+        status = node.status
+        path = node_log_path(node)
+
+    if path is not None and path.is_file():
+        log_slice = read_log_delta(path, offset=offset, max_bytes=MAX_LOG_CHUNK_BYTES)
+        return status, log_slice.content, log_slice.offset, log_slice.offset < log_slice.total_bytes
+    return status, '', offset, False
 
 
 async def _stream_node_log(
     uid: uuid.UUID,
-    session: Session,
-    user: CurrentUser,
+    owner_id: int,
+    *,
+    is_admin: bool,
     request: Request,
     offset: int,
 ) -> AsyncGenerator[str]:
     idle_ticks = 0
     while not await request.is_disconnected():
-        session.expire_all()
-        node = _owned_node(session, uid, user)
-        path = node_log_path(node)
-        content = ''
-        if path is not None and path.exists():
-            with path.open('r', encoding='utf-8') as log_file:
-                log_file.seek(offset)
-                content = log_file.read()
-                offset = log_file.tell()
+        tick = await run_in_threadpool(_read_node_log_tick, uid, owner_id, is_admin=is_admin, offset=offset)
+        if tick is None:
+            return
+        status, content, offset, has_more = tick
         if content:
             idle_ticks = 0
-            yield f'data: {orjson.dumps({"content": content}).decode()}\n\n'
-        elif node.status not in TERMINAL_NODE_STATUSES:
+            yield f'data: {orjson.dumps({"content": content, "offset": offset}).decode()}\n\n'
+        elif status not in TERMINAL_NODE_STATUSES:
             idle_ticks += 1
             if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:
                 idle_ticks = 0
                 yield ': keepalive\n\n'
-        if node.status in TERMINAL_NODE_STATUSES:
+        if has_more:
+            continue
+        if status in TERMINAL_NODE_STATUSES:
             return
         await asyncio.sleep(2)
 
@@ -872,8 +1007,11 @@ def stream_node_log(
 ) -> StreamingResponse:
     """Stream log additions until the node reaches a terminal state."""
     _owned_node(session, uid, current_user)
+    owner_id = current_user.id
+    is_admin = _is_admin(current_user)
+    session.close()
     return StreamingResponse(
-        _stream_node_log(uid, session, current_user, request, offset),
+        _stream_node_log(uid, owner_id, is_admin=is_admin, request=request, offset=offset),
         media_type='text/event-stream',
-        headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+        headers=_SSE_STREAM_HEADERS,
     )

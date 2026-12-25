@@ -64,6 +64,7 @@ class CurrentUser(BaseModel):
 
 
 class UserPublic(BaseModel):
+    id: int
     model_config = ConfigDict(from_attributes=True)
 
     username: str

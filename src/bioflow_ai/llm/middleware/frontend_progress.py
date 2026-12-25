@@ -1,6 +1,7 @@
 import functools
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from contextlib import nullcontext, suppress
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
@@ -13,6 +14,13 @@ from langgraph.config import get_config, get_stream_writer
 from langgraph.errors import GraphBubbleUp
 from langgraph.types import Command
 from loguru import logger
+
+from bioflow_ai.utils.observability.trajectories import (
+    TraceContext,
+    get_active_trace,
+    is_trajectory_enabled,
+    trace_scope,
+)
 
 ProgressStatus = Literal['running', 'completed', 'error']
 ProgressTranslator = Callable[[ToolCallRequest, ProgressStatus], dict[str, Any] | None]
@@ -127,7 +135,7 @@ WORKFLOW_OPERATIONS = {
     'view_workflow': 'inspect',
     'view_node': 'inspect',
     'read_node_memory': 'inspect',
-    'list_workflow_drafts': 'list',
+    'read_code': 'inspect',
     'add': 'add',
     'add_processor': 'add',
     'add_exist_code': 'add',
@@ -135,35 +143,120 @@ WORKFLOW_OPERATIONS = {
     'add_note': 'add',
     'create': 'create',
     'create_db': 'create',
-    'create_workflow_draft': 'create',
+    'copy': 'create',
     'update_args': 'update',
-    'update_workflow_metadata': 'update',
-    'switch_workflow_draft': 'switch',
-    'delete_workflow_draft': 'delete',
+    'update_code': 'update',
+    'update': 'update',
+    'open': 'switch',
+    'discard': 'update',
     'delete_node': 'delete',
     'fix_edge': 'fix',
-    'save_all_workflows': 'save',
+    'save': 'save',
     'add_subgraph_inputs': 'add',
     'remove_subgraph_inputs': 'delete',
     'set_subgraph_outputs': 'update',
     'save_subgraph': 'save',
 }
 
-SUBJECT_FIELDS = (
-    'name',
-    'query',
-    'resource_type',
-    'processor_name',
-    'code_uid',
-    'node_id',
-    'draft_id',
-    'selected_id',
-    'uid',
-)
-
-
+SUBJECT_KEY = 'subject'
 SEARCH_RESULT_COUNT_KEY = 'result_count'
 MEMORY_DESCRIPTION_KEY = 'memory_description'
+
+NODE_CARD_TITLES: dict[str, str] = {
+    'value_string': 'String Value',
+    'resource_file': 'File Input',
+    'resource_sample_mark_collection': 'Sample Mark Collection',
+    'resource_text_file': 'Text File',
+    'resource_sequence': 'Pair-end Reads Input',
+    'resource_db': 'Biological Database',
+    'resource_ncbi_genome': 'NCBI Genome',
+    'resource_GRCh38': 'GRCh38',
+    'resource_GRCm39': 'GRCm39',
+    'copy2folder': 'Copy To Folder',
+    'compress': 'Compress',
+    'decompress': 'Decompress',
+    'project_mark': 'Project Mark',
+    'sample_mark': 'Sample Mark',
+    'rename_file': 'Rename File',
+    'select_file_in_folder': 'Select File in Folder',
+    'read_file_content': 'Read File Content',
+    'join_path': 'Join Path',
+    'bind_param': 'Bind Parameter',
+    'collect_mount_dirs': 'Collect Mount Directories',
+    'optional_file': 'Optional File',
+    'code_bash': 'Bash Code',
+    'code_python': 'Python Code',
+    'code_R': 'R Code',
+    'downstream_summary': 'Downstream Summary',
+    'note': 'Note',
+}
+
+CODE_TYPE_TITLES: dict[str, str] = {
+    'bash': 'Bash Code',
+    'python': 'Python Code',
+    'r': 'R Code',
+}
+
+
+def _clean_str(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _node_field(node: Any, key: str) -> Any:
+    if isinstance(node, Mapping):
+        return node.get(key)
+    return getattr(node, key, None)
+
+
+def resource_card_title(resource_type: str) -> str | None:
+    """Return the frontend card title for a resource node type."""
+    node_type = 'value_string' if resource_type == 'value_string' else f'resource_{resource_type}'
+    return NODE_CARD_TITLES.get(node_type)
+
+
+def node_card_title(node: Any) -> str | None:
+    """Return the frontend card title matching ``node`` (``BuildNode`` or serialized mapping)."""
+    node_type = _node_field(node, 'type')
+    name = _clean_str(_node_field(node, 'name'))
+    raw_data = _node_field(node, 'data')
+    data = raw_data if isinstance(raw_data, Mapping) else {}
+
+    if node_type == 'tool':
+        return name
+    if node_type == 'resource_db':
+        return _clean_str(data.get('db_name')) or NODE_CARD_TITLES['resource_db']
+    if node_type == 'subgraph':
+        return _clean_str(data.get('name')) or name
+    if isinstance(node_type, str) and node_type in NODE_CARD_TITLES:
+        return NODE_CARD_TITLES[node_type]
+    return name
+
+
+def _panel_node_title(state: Any, node_id: str) -> str | None:
+    if not isinstance(state, Mapping):
+        return None
+    for item in state.get('exist_nodes') or ():
+        if _node_field(item, 'id') == node_id:
+            return node_card_title(item)
+    return None
+
+
+def _draft_name(state: Any, workflow_id: str | None) -> str | None:
+    if not isinstance(state, Mapping) or not workflow_id:
+        return None
+    drafts = state.get('workflow_drafts')
+    if not isinstance(drafts, Mapping):
+        return None
+    draft = drafts.get(workflow_id)
+    if draft is None:
+        return None
+    return _clean_str(_node_field(draft, 'name'))
+
+
+def _active_workflow_id(state: Any) -> str | None:
+    if not isinstance(state, Mapping):
+        return None
+    return _clean_str(state.get('active_workflow_id'))
 
 
 def _search_keywords(params: Mapping[str, Any]) -> list[str]:
@@ -175,17 +268,61 @@ def _search_keywords(params: Mapping[str, Any]) -> list[str]:
     return [query.strip()] if isinstance(query, str) and query.strip() else []
 
 
-def _subject(params: Mapping[str, Any]) -> str | None:
-    for field in SUBJECT_FIELDS:
-        value = params.get(field)
-        if isinstance(value, (str, int)) and str(value).strip():
-            return str(value).strip()
+def _editor_subject(tool_name: str, action: str, params: Mapping[str, Any], state: Any) -> str | None:
+    if node_id := _text_arg(params, 'node_id'):
+        return _panel_node_title(state, node_id)
+
+    if tool_name == 'tool_node_manager':
+        if action == 'create':
+            return _text_arg(params, 'name')
+        return None
+    if tool_name == 'resource_node_manager':
+        if action == 'add':
+            resource_type = _text_arg(params, 'resource_type')
+            if not resource_type or resource_type == 'db':
+                return None
+            return resource_card_title(resource_type)
+        if action == 'create_db':
+            return _text_arg(params, 'name')
+        if action == 'search_db':
+            return _text_arg(params, 'query')
+        return None
+    if tool_name == 'utility_node_manager':
+        if action == 'add_processor':
+            processor_name = _text_arg(params, 'processor_name')
+            return NODE_CARD_TITLES.get(processor_name) if processor_name else None
+        if action == 'add_new_code':
+            code_type = _text_arg(params, 'code_type')
+            return CODE_TYPE_TITLES.get(code_type.lower()) if code_type else None
+        if action == 'add_note':
+            return NODE_CARD_TITLES['note']
+        if action == 'search_code':
+            return _text_arg(params, 'query')
+        return None
+    if tool_name == 'subgraph_node_manager':
+        if action == 'create':
+            return _text_arg(params, 'name')
+        if action == 'search':
+            return _text_arg(params, 'query')
+        return None
+    if tool_name == 'workflow_manager':
+        if action == 'create':
+            return _text_arg(params, 'name')
+        if action == 'copy':
+            return _text_arg(params, 'copy_name')
+        if action in {'open', 'discard'}:
+            return _draft_name(state, _text_arg(params, 'workflow_uid'))
+        if action == 'update':
+            return _text_arg(params, 'name') or _draft_name(state, _active_workflow_id(state))
+        return None
     return None
 
 
-def workflow_builder_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
-    """Translate one workflow-builder manager call into a frontend activity."""
+def workflow_editor_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
+    """Translate one workflow-editor manager call into a frontend activity."""
     tool_name = request.tool_call.get('name')
+    if not isinstance(tool_name, str):
+        return None
     manager = WORKFLOW_MANAGERS.get(tool_name)
     if manager is None:
         return None
@@ -196,7 +333,7 @@ def workflow_builder_progress(request: ToolCallRequest, status: ProgressStatus) 
         return None
     params_value = args.get('params', {})
     params = params_value if isinstance(params_value, Mapping) else {}
-    subject = _subject(params)
+    subject = _editor_subject(tool_name, action, params, request.state)
     operation = WORKFLOW_OPERATIONS.get(action, 'update')
     keywords = _search_keywords(params) if operation == 'search' else []
     return {
@@ -212,24 +349,41 @@ def workflow_builder_progress(request: ToolCallRequest, status: ProgressStatus) 
     }
 
 
-def _agent_tool_details(name: str, args: Mapping[str, Any]) -> dict[str, Any] | None:
+def _agent_tool_details(name: str, args: Mapping[str, Any], state: Any = None) -> dict[str, Any] | None:
     """Return the activity details for one generic agent tool, or ``None`` when it is not displayed."""
     if name in {
         'ask_human',
         'write_diagnosis',
         'read_node_memory',
         'write_node_memory',
-        'finalize_workflow_fix',
     }:
         return {}
-    if name in {'workflow_reader', 'fix_subgraph'}:
-        details = {'action': _text_arg(args, 'action'), 'subject': _text_arg(args, 'node_id')}
-        return {key: value for key, value in details.items() if value is not None}
-    if name == 'project_workflow_reader':
+    if name in {'run_manager', 'workflow_manager', 'subgraph_node_manager'}:
         action = _text_arg(args, 'action')
-        subject = _text_arg(args, 'node_id') if action == 'node' else _text_arg(args, 'workflow_uid')
-        details = {'action': action, 'subject': subject}
-        return {key: value for key, value in details.items() if value is not None}
+        params = args.get('params')
+        if not action or action == 'help' or not isinstance(params, Mapping):
+            return None
+        # Frontend activities describe the operation independently of the manager that owns it.
+        if name == 'run_manager':
+            if action == 'shell':
+                return {'tool': 'run_command', **(_agent_tool_details('shell', params, state) or {})}
+            activity = 'workflow_reader'
+        elif name == 'workflow_manager':
+            reads = {'list': 'list', 'view_workflow': 'overview', 'view_node': 'node'}
+            if action not in reads or (action != 'list' and not params.get('workflow_uid')):
+                return None
+            activity = 'project_workflow_reader'
+            action = reads[action]
+        elif action in {'load', 'save', 'cancel', 'view_interface', 'set_output'}:
+            activity = 'fix_subgraph'
+        else:
+            return None
+        if name == 'subgraph_node_manager' and action == 'load':
+            node_id = _text_arg(params, 'node_id')
+            subject = _panel_node_title(state, node_id) if node_id else None
+        else:
+            subject = _text_arg(params, 'node_id') or _text_arg(params, 'workflow_uid')
+        return {'tool': activity, 'action': action, **({'subject': subject} if subject else {})}
     if name == 'shell':
         details = {'subject': _text_arg(args, 'source'), 'command': _text_arg(args, 'command')}
         return {key: value for key, value in details.items() if value is not None}
@@ -296,7 +450,7 @@ AGENT_TOOL_ACTIVITY_NAMES = {'shell': 'run_command'}
 def agent_tool_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
     """Translate one generic agent tool call into an ``agent_tool`` frontend activity."""
     name = request.tool_call.get('name')
-    details = _agent_tool_details(name, _args(request)) if isinstance(name, str) else None
+    details = _agent_tool_details(name, _args(request), request.state) if isinstance(name, str) else None
     if details is None:
         return None
     activity = AGENT_TOOL_ACTIVITY_NAMES.get(name, name)
@@ -357,13 +511,18 @@ def _result_details(result: ToolMessage | Command[Any]) -> dict[str, Any]:
     else:
         update = result.update
         messages = list(update.get('messages', [])) if isinstance(update, Mapping) else []
+    details: dict[str, Any] = {}
     for message in messages:
         artifact = message.artifact if isinstance(message, ToolMessage) else None
-        if isinstance(artifact, Mapping) and isinstance(artifact.get(SEARCH_RESULT_COUNT_KEY), int):
-            return {SEARCH_RESULT_COUNT_KEY: artifact[SEARCH_RESULT_COUNT_KEY]}
-        if isinstance(artifact, Mapping) and isinstance(artifact.get(MEMORY_DESCRIPTION_KEY), str):
-            return {MEMORY_DESCRIPTION_KEY: artifact[MEMORY_DESCRIPTION_KEY]}
-    return {}
+        if not isinstance(artifact, Mapping):
+            continue
+        if isinstance(artifact.get(SEARCH_RESULT_COUNT_KEY), int):
+            details[SEARCH_RESULT_COUNT_KEY] = artifact[SEARCH_RESULT_COUNT_KEY]
+        if isinstance(artifact.get(MEMORY_DESCRIPTION_KEY), str):
+            details[MEMORY_DESCRIPTION_KEY] = artifact[MEMORY_DESCRIPTION_KEY]
+        if (subject := _clean_str(artifact.get(SUBJECT_KEY))) is not None:
+            details[SUBJECT_KEY] = subject
+    return details
 
 
 def _emit_progress(
@@ -480,12 +639,116 @@ class DownstreamBuilderProgressMiddleware(ToolProgressMiddleware):
         return coding_progress(request, status)
 
 
-class WorkflowBuilderProgressMiddleware(ToolProgressMiddleware):
+def bio_db_progress(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:
+    """Translate one BioDB acquisition sub-agent tool call into an ``agent_tool`` frontend activity."""
+    name = request.tool_call.get('name')
+    if not isinstance(name, str):
+        return None
+    args = _args(request)
+    if name == 'web_run':
+        query = _web_query(args)
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': 'biodb_web_search',
+                **({'subject': query} if query else {}),
+            }
+        }
+    if name == 'search_local_image':
+        subject = _text_arg(args, 'query')
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': 'search_local_image',
+                **({'subject': subject} if subject else {}),
+            }
+        }
+    if name == 'shell':
+        approved = isinstance(request.state, Mapping) and bool(request.state.get('download_approved'))
+        tool = 'biodb_download_command' if approved else 'container_command'
+        details = {'subject': _text_arg(args, 'image_ref'), 'command': _text_arg(args, 'command')}
+        cleaned = {key: value for key, value in details.items() if value is not None}
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': tool,
+                **cleaned,
+            }
+        }
+    if name in {'wait_shell', 'stop_shell'}:
+        session_id = _text_arg(args, 'session_id')
+        tool_name = 'biodb_wait_shell' if name == 'wait_shell' else 'biodb_stop_shell'
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': tool_name,
+                **({'subject': session_id} if session_id is not None else {}),
+            }
+        }
+    if name == 'mount_local_path':
+        host_path = _text_arg(args, 'host_path')
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': 'biodb_inspect_local',
+                **({'subject': host_path} if host_path is not None else {}),
+            }
+        }
+    if name in {'request_download', 'save_biodb'}:
+        tool_name = 'request_biodb_download' if name == 'request_download' else 'save_biodb'
+        subject = _text_arg(args, 'name')
+        return {
+            'agent_tool': {
+                'tool_call_id': request.tool_call['id'],
+                'status': status,
+                'tool': tool_name,
+                **({'subject': subject} if subject else {}),
+            }
+        }
+    return None
+
+
+class BioDbProgressMiddleware(ToolProgressMiddleware):
+    """Publish frontend activities for BioDB exploration, verification, and download agents."""
+
+    @staticmethod
+    def translate(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:  # noqa: D102
+        return bio_db_progress(request, status)
+
+
+class WorkflowEditorProgressMiddleware(ToolProgressMiddleware):
     """Publish frontend activities for workflow manager actions and the other workflow agent tools."""
 
     @staticmethod
     def translate(request: ToolCallRequest, status: ProgressStatus) -> dict[str, Any] | None:  # noqa: D102
-        return workflow_builder_progress(request, status) or agent_tool_progress(request, status)
+        return agent_tool_progress(request, status) or workflow_editor_progress(request, status)
+
+
+def _root_tool_generator_trace_scope(args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> Any:
+    if get_active_trace() is not None:
+        return nullcontext()
+    for value in (*args, *kwargs.values()):
+        ctx = getattr(value, 'context', None)
+        if ctx is not None and hasattr(ctx, 'test_run_id'):
+            thread_id = None
+            with suppress(RuntimeError):
+                thread_id = get_config().get('configurable', {}).get('thread_id')
+            identity = str(ctx.test_run_id or thread_id or f'user-{ctx.user_id}')
+            return trace_scope(
+                TraceContext(
+                    root_agent='tool_generator',
+                    root_identity=identity,
+                    trace_id=f'tool_generator:{identity}',
+                    parent_span_id='root',
+                    enabled=is_trajectory_enabled() and bool(getattr(ctx, 'save_message', True)),
+                )
+            )
+    return nullcontext()
 
 
 def tool_generator_step[**P, R](
@@ -511,7 +774,8 @@ def tool_generator_step[**P, R](
 
             emit('running')
             try:
-                result = await node(*args, **kwargs)
+                with _root_tool_generator_trace_scope(args, kwargs):
+                    result = await node(*args, **kwargs)
             except GraphBubbleUp:
                 raise
             except Exception:

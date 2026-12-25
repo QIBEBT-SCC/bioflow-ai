@@ -51,26 +51,26 @@ NOTIFICATION_EVENT_CATALOG = [
     ),
     _event(
         NotificationEventType.WORKFLOW_BUILD_SUCCEEDED,
-        ('工作流构建成功', 'Workflow build succeeded'),
+        ('工作流编辑成功', 'Workflow edit succeeded'),
         (
-            'Workflow Builder 完成工作流构建时发送通知。',
-            'Notify when the Workflow Builder finishes building a workflow.',
+            'Workflow Editor 完成工作流编辑时发送通知。',
+            'Notify when the Workflow Editor finishes a workflow request.',
         ),
     ),
     _event(
         NotificationEventType.WORKFLOW_BUILD_INTERRUPTED,
-        ('工作流构建被中断', 'Workflow build interrupted'),
+        ('工作流编辑被中断', 'Workflow edit interrupted'),
         (
-            'Workflow Builder 进入人工确认或其他中断状态时发送通知。',
-            'Notify when the Workflow Builder stops for human review or another interrupt.',
+            'Workflow Editor 进入人工确认或其他中断状态时发送通知。',
+            'Notify when the Workflow Editor stops for human review or another interrupt.',
         ),
     ),
     _event(
         NotificationEventType.WORKFLOW_BUILD_FAILED,
-        ('工作流构建异常退出', 'Workflow build failed'),
+        ('工作流编辑异常退出', 'Workflow edit failed'),
         (
-            'Workflow Builder 运行过程中发生异常并退出时发送通知。',
-            'Notify when the Workflow Builder exits because of an error.',
+            'Workflow Editor 运行过程中发生异常并退出时发送通知。',
+            'Notify when the Workflow Editor exits because of an error.',
         ),
     ),
 ]

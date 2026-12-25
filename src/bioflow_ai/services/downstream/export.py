@@ -405,6 +405,17 @@ def _generate_readme(
     )
 
 
+def preflight_downstream_export(session: Session, project_id: int, wf_uid: uuid.UUID) -> None:
+    """Validate that a downstream workflow is exportable without creating a ZIP archive."""
+    workflow = _require_workflow(session, project_id, wf_uid)
+    workspace = Path(workflow.workspace_dir)
+    available_map = build_available_input_map(session, project_id)
+    validation = validate_workspace(workspace, available_inputs=available_map, check_data_paths=False)
+    if validation.graph is None or not validation.is_valid:
+        errors = '; '.join(d.message for d in validation.diagnostics if d.level == 'error')
+        raise DownstreamValidationError(errors or 'Cannot export invalid downstream workflow.')
+
+
 def build_downstream_export_zip(
     session: Session,
     project_id: int,

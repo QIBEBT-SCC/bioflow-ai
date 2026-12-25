@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy.orm import Session
 
 from bioflow_ai.schemas.downstream import AvailableInputsResponse
-from bioflow_ai.services.agents.workflow_builder import PLAN_FILENAME, SAMPLES_FILENAME
+from bioflow_ai.services.agents.project_documents import PLAN_FILENAME, SAMPLES_FILENAME
 from bioflow_ai.services.downstream.workspace import list_available_inputs
 
 DOWNSTREAM_BUILD_REQUEST = 'Now build, run, and verify the downstream analysis workflow in /workspace.'

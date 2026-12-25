@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI
 from loguru import logger
 from starlette.middleware.cors import CORSMiddleware
 
-from bioflow_ai.api.middleware import AuthCookieCleanupMiddleware, LogRequestMiddleware
+from bioflow_ai.api.middleware import AuthCookieCleanupMiddleware, LogRequestMiddleware, SelectiveGZipMiddleware
 from bioflow_ai.api.v1.endpoints import (
     agent,
     auth,
@@ -85,6 +85,7 @@ def create_app(*, log_requests: bool = False) -> FastAPI:
         allow_methods=['*'],
         allow_headers=['*'],
     )
+    app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024, compresslevel=5)
     app.add_middleware(AuthCookieCleanupMiddleware)
     if log_requests:
         app.add_middleware(LogRequestMiddleware)
@@ -133,7 +134,7 @@ def create_app(*, log_requests: bool = False) -> FastAPI:
     app.include_router(resource.db_router, prefix='/api/v1/bio_dbs', tags=['resource'], dependencies=protected)
     app.include_router(genome.reference_router, prefix='/api/v1/references', tags=['genome'], dependencies=protected)
     app.include_router(resource.sample_router, prefix='/api/v1/samples', tags=['resource'], dependencies=protected)
-    app.include_router(workflow_v2.workflow_router, prefix='/api/v2/workflows', tags=['workflow'])
+
     app.include_router(workflow_v2.project_router, prefix='/api/v2/projects', tags=['workflow'])
     app.include_router(workflow_v2.run_router, prefix='/api/v2/runs', tags=['workflow'])
     app.include_router(workflow_v2.node_router, prefix='/api/v2/node-runs', tags=['workflow'])

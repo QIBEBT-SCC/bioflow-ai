@@ -186,6 +186,37 @@ def update_if_status(
     )
 
 
+def update_for_runs_if_status(
+    session: Session, run_uids: Collection[uuid.UUID], statuses: Collection[NodeRunStatus], values: dict[str, Any]
+) -> int:
+    """Atomically update nodes belonging to any of ``run_uids`` matching ``statuses``."""
+    if not run_uids:
+        return 0
+    return len(
+        session.scalars(
+            update(NodeRun)
+            .where(NodeRun.run_uid.in_(run_uids), NodeRun.status.in_(statuses))
+            .values(**values)
+            .returning(NodeRun.uid)
+        ).all()
+    )
+
+
+def list_running_uids_for_runs(session: Session, run_uids: Collection[uuid.UUID]) -> list[uuid.UUID]:
+    """Return UIDs of currently running non-ForEach worker nodes across ``run_uids``."""
+    if not run_uids:
+        return []
+    return list(
+        session.scalars(
+            select(NodeRun.uid).where(
+                NodeRun.run_uid.in_(run_uids),
+                NodeRun.status == NodeRunStatus.RUNNING,
+                NodeRun.node_type != 'foreach',
+            )
+        )
+    )
+
+
 def update_by_status(session: Session, statuses: Collection[NodeRunStatus], values: dict[str, Any]) -> int:
     """Update every node in one of the supplied states and return affected count."""
     return len(

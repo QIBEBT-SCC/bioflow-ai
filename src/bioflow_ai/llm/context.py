@@ -12,6 +12,7 @@ class BaseContext(BaseModel):
     language: str | None = None
     verbose: bool = False
     delegate_human_requests: bool = False
+    save_message: bool = True
 
 
 class CreateToolContext(BaseContext):
@@ -21,14 +22,10 @@ class CreateToolContext(BaseContext):
     auto_save: bool = True
     skip_search: bool = False
 
-    save_message: bool = True
-
 
 class TestRunContext(BaseContext):
     test_run_id: str
     project_id: int | None = None
-
-    save_message: bool = True
 
 
 class ToolGeneratorContext(BaseContext):
@@ -36,14 +33,11 @@ class ToolGeneratorContext(BaseContext):
     validation_root: Path
     project_id: int | None = None
 
-    save_message: bool = True
-
 
 class ProjectContext(BaseContext):
     project_id: int
     workdir: str
     auto_approve: bool = False
-    save_message: bool = True
 
 
 class WorkflowAssistantContext(ProjectContext):
@@ -54,11 +48,12 @@ class WorkflowAssistantContext(ProjectContext):
     source_generation: int | None = None
 
 
-class WorkflowFixContext(ProjectContext):
+class WorkflowEditorContext(ProjectContext):
+    """Optional page targets for a project editing turn."""
+
     agent_run_uid: str
-    source_run_uid: str
-    workflow_uid: str
-    diagnosis_run_uid: str | None
+    workflow_uid: str | None = None
+    source_run_uid: str | None = None
     source_generation: int | None = None
 
 
@@ -80,3 +75,11 @@ class DownstreamBuilderContext(ProjectContext):
     downstream_workflow_uid: str
     workspace_path: Path
     downstream_run_uid: str
+
+
+class BioDbCreatorContext(BaseContext):
+    """Runtime context for the interactive BioDb acquisition agent."""
+
+    auto_approve: bool = False
+    staging_dir: str = ''
+    session_label: str = ''

@@ -1,18 +1,19 @@
 ---
 name: sample-registration
-description: '当 /work/SAMPLES.md 不存在、需要检查原始数据、划分并注册样本与项目共享文件以及编写 SAMPLES.md 时使用。'
+description: '在检查原始数据、首次或增量划分并注册样本与项目共享文件，以及编写或更新 /work/SAMPLES.md 前使用。'
 ---
 
 # 样本整理与注册指南
 
-当 `/work/SAMPLES.md` 不存在时，按以下流程和规范完成数据检查、样本与共享文件注册，并编写 `/work/SAMPLES.md`：
+按以下流程和规范完成数据检查、样本与共享文件注册，并编写或更新 `/work/SAMPLES.md`：
 
-1. 结合用户对数据和需求的描述，在 `/app/data` 下用 `shell` 检查目录结构并抽查代表性文件。
-2. 按下文规则划分样本后调用 `add_samples`；元数据相同的样本在同一次调用中批量创建。
-3. 用 `add_sample_file` 为每个样本注册实际输入（文件或目录）。
-4. 用 `add_project_file` 注册参考基因组、注释、索引/数据库目录等项目共享资源（如有）。
-5. 如需核对当前项目数据库中已登记的样本和共享文件，可按需调用 `list_project_samples`。
-6. 按下文格式用 `apply_patch` 在 `/work` 写入 `SAMPLES.md`。
+1. **增量更新时先对齐现有登记**：若 `/work/SAMPLES.md` 已存在，先读取 `SAMPLES.md` 并调用 `list_project_samples`，核对已注册样本名、元数据及 `sample:<tag>` / `proj:<keyword>` 命名规范，避免重复命名并保持 tag 一致；新建或增量文件与已有样本完全一致的流程时，沿用相同的 `tag` 命名。
+2. 结合用户对数据和需求的描述，在 `/app/data` 下用 `shell` 检查目录结构并抽查代表性文件。
+3. 按下文规则划分样本后，对尚未注册的新样本调用 `add_samples`；元数据相同的样本在同一次调用中批量创建。
+4. 用 `add_sample_file` 为新样本或已有样本注册新增的实际输入（文件或目录）。
+5. 用 `add_project_file` 注册新增的项目共享资源（如有，避免与已有 `keyword` 冲突）。
+6. 如需核对当前项目数据库中已登记的样本和共享文件，可按需调用 `list_project_samples`。
+7. 按下文格式用 `apply_patch` 在 `/work` 编写或更新 `SAMPLES.md`（增量更新时同步更新样本总数、分组说明及新增引用说明）。
 
 ## 样本划分
 

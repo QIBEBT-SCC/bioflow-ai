@@ -1,4 +1,5 @@
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +14,14 @@ class ContainerMount(BaseModel):
     read_only: bool
 
 
+class ContainerRunSnapshot(BaseModel):
+    """Point-in-time status and log snapshot for a detached command container."""
+
+    status: Literal['running', 'exited', 'missing']
+    exit_code: int | None = None
+    log_tail: str = ''
+
+
 class ContainerCommandTimeoutError(TimeoutError):
     """Raised when a container command exceeds its timeout and is terminated."""
 
@@ -20,6 +29,10 @@ class ContainerCommandTimeoutError(TimeoutError):
         super().__init__(f'Container command exceeded {timeout}s timeout and was terminated.')
         self.timeout = timeout
         self.output = output
+
+
+class ContainerCancelledError(RuntimeError):
+    """Raised when a running container is stopped due to caller cancellation."""
 
 
 def _strip_ansi_escape_sequences(text: str) -> str:

@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 
 from bioflow_ai.services.agents.execution import consume_agent_graph
 from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
-from bioflow_ai.utils.observability.tracing import configure_langsmith_tracing
 
 if TYPE_CHECKING:
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -138,8 +137,7 @@ async def _cleanup_threads(
 
             if delete_trajectories:
                 for agent_name in TOOL_TRAJECTORY_AGENTS:
-                    run_id = f'{agent_name}:{thread_id}'
-                    if delete_trajectory_run(agent_name, run_id):
+                    if delete_trajectory_run(agent_name, thread_id):
                         logger.info(f'Deleted agent trajectory: agent={agent_name}, thread_id={thread_id}')
 
     if indices:
@@ -158,9 +156,7 @@ async def _cleanup_threads(
         )
 
 
-async def init_tools(
-    index: int | None = None, *, langsmith_tracing: bool = False, on_event: ProgressCallback | None = None
-) -> None:
+async def init_tools(index: int | None = None, *, on_event: ProgressCallback | None = None) -> None:
     """初始化工具节点."""
     import sys
 
@@ -176,8 +172,6 @@ async def init_tools(
 
     if TYPE_CHECKING:
         from langchain_core.runnables import RunnableConfig
-
-    configure_langsmith_tracing('build-tool-node', enabled=langsmith_tracing)
 
     skip_tools = ['MACS2', 'RSEM', 'lima', 'awk', 'PhyML', 'Snakemake', 'MrBayes', 'Gblocks']
 
@@ -330,7 +324,6 @@ async def create_tool_manually(
     thread_id: str,
     *,
     drop_old: bool,
-    langsmith_tracing: bool = False,
     on_event: ProgressCallback | None = None,
 ) -> None:
     """手动模拟工具生成."""
@@ -342,8 +335,6 @@ async def create_tool_manually(
 
     if TYPE_CHECKING:
         from langchain_core.runnables import RunnableConfig
-
-    configure_langsmith_tracing('build-tool-node', enabled=langsmith_tracing)
 
     async with _tool_agent_session() as (checkpoint, agent):
         if drop_old:
@@ -416,7 +407,6 @@ async def continue_run(
     message: str | None = None,
     *,
     approve: bool = False,
-    langsmith_tracing: bool = False,
     on_event: ProgressCallback | None = None,
 ) -> None:
     """响应中断信息."""
@@ -427,8 +417,6 @@ async def continue_run(
 
     if TYPE_CHECKING:
         from langchain_core.runnables import RunnableConfig
-
-    configure_langsmith_tracing('build-tool-node', enabled=langsmith_tracing)
 
     con = duckdb.connect(DB_PATH)
     tool_info = row_to_dict(con, 'SELECT * FROM tool_functions WHERE index = ?', [index])
