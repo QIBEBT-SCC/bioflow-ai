@@ -20,6 +20,7 @@ from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.infrastructure.containers import remove_containers_by_label
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import BioDbCreatorContext, ProjectContext
+from bioflow_ai.llm.middleware.frontend_progress import SUBJECT_KEY, node_card_title
 from bioflow_ai.llm.states import BuildEdge, BuildNode
 from bioflow_ai.llm.tools.bio_db import BIODB_SESSION_LABEL_KEY
 from bioflow_ai.llm.tools.managers.actions import parse_action
@@ -327,6 +328,7 @@ def _add_resource(
                 }
             )
 
+    title = node_card_title(new_node)
     return Command(
         update={
             'exist_nodes': [new_node],
@@ -336,6 +338,7 @@ def _add_resource(
                 ToolMessage(
                     content=node_formatter(new_node, heading='Added Resource Node'),
                     tool_call_id=runtime.tool_call_id,
+                    **({'artifact': {SUBJECT_KEY: title}} if title else {}),
                 )
             ],
         }

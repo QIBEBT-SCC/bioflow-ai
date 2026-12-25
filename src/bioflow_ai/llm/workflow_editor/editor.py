@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from bioflow_ai.crud import project_workflow
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import WorkflowEditorContext
+from bioflow_ai.llm.middleware.frontend_progress import SUBJECT_KEY
 from bioflow_ai.llm.states import WorkflowDraft
 from bioflow_ai.llm.workflow_editor.drafts import next_draft_id, snapshot_active_workflow
 from bioflow_ai.llm.workflow_editor.graphs import workflow_document
@@ -113,7 +114,13 @@ def open_workflow(
             'exist_nodes': Overwrite(draft.nodes),
             'exist_edges': Overwrite(draft.edges),
             'next_node_index': draft.next_node_index,
-            'messages': [ToolMessage(content=text, tool_call_id=runtime.tool_call_id)],
+            'messages': [
+                ToolMessage(
+                    content=text,
+                    tool_call_id=runtime.tool_call_id,
+                    artifact={SUBJECT_KEY: draft.name},
+                )
+            ],
         }
     )
 

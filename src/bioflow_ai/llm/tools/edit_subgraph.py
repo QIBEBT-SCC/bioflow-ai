@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.context import WorkflowEditorContext
+from bioflow_ai.llm.middleware.frontend_progress import SUBJECT_KEY, node_card_title
 from bioflow_ai.llm.states import BuildEdge, BuildNode, WorkflowEditorState
 from bioflow_ai.llm.workflow_editor.drafts import get_workflow_drafts
 from bioflow_ai.llm.workflow_editor.graphs import workflow_document
@@ -24,8 +25,25 @@ from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation.adapters import subgraph_graph
 
 
-def _reply(runtime: ToolRuntime[WorkflowEditorContext, WorkflowEditorState], message: str, **update: Any) -> Command:
-    return Command(update={'messages': [ToolMessage(content=message, tool_call_id=runtime.tool_call_id)], **update})
+def _reply(
+    runtime: ToolRuntime[WorkflowEditorContext, WorkflowEditorState],
+    message: str,
+    *,
+    artifact: dict[str, Any] | None = None,
+    **update: Any,
+) -> Command:
+    return Command(
+        update={
+            'messages': [
+                ToolMessage(
+                    content=message,
+                    tool_call_id=runtime.tool_call_id,
+                    **({'artifact': artifact} if artifact else {}),
+                )
+            ],
+            **update,
+        }
+    )
 
 
 def _panel(frame: dict[str, Any]) -> dict[str, Any]:
@@ -89,6 +107,7 @@ def _load(runtime: ToolRuntime[WorkflowEditorContext, WorkflowEditorState], node
         'original_child': child.model_dump(mode='json'),
         'outputs': [port.model_dump(mode='json') for port in child.interface.outputs],
     }
+    title = node_card_title(node)
     return _reply(
         runtime,
         orjson.dumps(
@@ -99,6 +118,7 @@ def _load(runtime: ToolRuntime[WorkflowEditorContext, WorkflowEditorState], node
                 'outputs': frame['outputs'],
             }
         ).decode(),
+        artifact={SUBJECT_KEY: title} if title else None,
         exist_nodes=Overwrite([virtual, *loaded.draft.nodes]),
         exist_edges=Overwrite([*loaded.draft.edges, *boundary_edges]),
         next_node_index=loaded.draft.next_node_index,
