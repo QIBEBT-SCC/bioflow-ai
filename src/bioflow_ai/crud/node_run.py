@@ -5,7 +5,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session, defer, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -151,30 +151,26 @@ def get_page(
 
 
 class NodeProgress(NamedTuple):
-    """Only the columns used for run progress and interval merging."""
+    """A status bucket, retaining interval boundaries only for reused nodes."""
 
     run_uid: uuid.UUID
     status: NodeRunStatus
     reused: bool
     start_time: datetime | None
     end_time: datetime | None
+    count: int
 
 
 def list_progress(session: Session, run_uids: Collection[uuid.UUID]) -> list[NodeProgress]:
-    """Read compact progress rows without loading node inputs or outputs."""
+    """Count nodes in SQL while preserving overlapping reuse intervals for merging."""
     if not run_uids:
         return []
-    statement = select(
-        NodeRun.run_uid,
-        NodeRun.status,
-        NodeRun.prepared_data['reused'].as_boolean(),
-        NodeRun.start_time,
-        NodeRun.end_time,
-    ).where(NodeRun.run_uid.in_(run_uids))
-    return [
-        NodeProgress(uid, status, bool(reused), start, end)
-        for uid, status, reused, start, end in session.execute(statement)
-    ]
+    reused = NodeRun.prepared_data['reused'].as_boolean().is_(True)
+    start = case((reused, NodeRun.start_time))
+    end = case((reused, NodeRun.end_time))
+    buckets = (NodeRun.run_uid, NodeRun.status, reused, start, end)
+    statement = select(*buckets, func.count()).where(NodeRun.run_uid.in_(run_uids)).group_by(*buckets)
+    return [NodeProgress(*row) for row in session.execute(statement)]
 
 
 def list_task_records(session: Session, run_uid: uuid.UUID) -> list[NodeRun]:

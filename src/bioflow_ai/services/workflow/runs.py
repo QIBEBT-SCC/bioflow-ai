@@ -478,11 +478,12 @@ def _node_statistics(nodes: Sequence[NodeRun | node_run_crud.NodeProgress]) -> N
     counts = dict.fromkeys(NodeRunStatus, 0)
     reused_count = 0
     for node in nodes:
-        counts[node.status] += 1
+        count = node.count if isinstance(node, node_run_crud.NodeProgress) else 1
+        counts[node.status] += count
         if _is_reused(node):
-            reused_count += 1
+            reused_count += count
     return NodeRunStatistics(
-        total=len(nodes),
+        total=sum(counts.values()),
         pending=counts[NodeRunStatus.PENDING],
         ready=counts[NodeRunStatus.READY],
         queued=counts[NodeRunStatus.QUEUED],
