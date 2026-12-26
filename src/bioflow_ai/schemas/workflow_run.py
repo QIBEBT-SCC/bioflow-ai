@@ -135,6 +135,26 @@ class WorkflowRunPatch(BaseModel):
     preview_data: dict[str, dict[str, str | int]] = Field(default_factory=dict)
 
 
+class TimelineTask(BaseModel):
+    """Fields displayed by a single timeline row."""
+
+    uid: uuid.UUID
+    name: str
+    run_name: str
+    owner_username: str
+    status: NodeRunStatus
+    create_time: datetime
+    start_time: datetime | None
+    end_time: datetime | None
+
+
+class TaskTimeline(BaseModel):
+    """Most recent visible tasks and whether the window was truncated."""
+
+    data: list[TimelineTask]
+    has_more: bool
+
+
 class NodeRunRecord(BaseModel):
     """Task-center projection for one current-generation node execution."""
 

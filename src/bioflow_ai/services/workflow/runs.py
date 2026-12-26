@@ -36,6 +36,7 @@ from bioflow_ai.schemas.workflow_run import (
     PaginatedNodeRuns,
     PaginatedWorkflowRuns,
     RunStatus,
+    TaskTimeline,
     WorkflowRunPatch,
     WorkflowRunPublic,
     WorkflowRunRecord,
@@ -408,6 +409,14 @@ def list_node_runs(
     )
 
 
+def task_timeline(session: Session, *, owner_id: int | None, minutes: int, limit: int) -> TaskTimeline:
+    """Use one extra row to detect truncation without a separate count."""
+    rows = node_run_crud.list_timeline(
+        session, owner_id=owner_id, since=utc_now() - timedelta(minutes=minutes), limit=limit + 1
+    )
+    return TaskTimeline(data=rows[:limit], has_more=len(rows) > limit)
+
+
 def recent_node_runs(
     session: Session,
     *,
@@ -425,11 +434,13 @@ def list_node_runs_for_run(session: Session, run: WorkflowRun) -> list[NodeRunRe
     owner = user_crud.get_by_id(session, run.owner_id)
     if owner is None:
         raise ValueError
-    nodes = node_run_crud.list_for_runs(session, [run.uid])
+    nodes = node_run_crud.list_task_records(session, run.uid)
     return [_to_node_record(node, run, owner.username) for node in nodes]
 
 
-def _is_reused(node: NodeRun) -> bool:
+def _is_reused(node: NodeRun | node_run_crud.NodeProgress) -> bool:
+    if isinstance(node, node_run_crud.NodeProgress):
+        return node.reused
     return bool((node.prepared_data or {}).get('reused'))
 
 
@@ -437,7 +448,7 @@ def _as_utc_timestamp(value: datetime) -> float:
     return (value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)).timestamp()
 
 
-def _reused_duration_seconds(nodes: Sequence[NodeRun]) -> float:
+def _reused_duration_seconds(nodes: Sequence[NodeRun | node_run_crud.NodeProgress]) -> float:
     intervals: list[tuple[float, float]] = []
     for node in nodes:
         if not _is_reused(node) or node.start_time is None or node.end_time is None:
@@ -463,15 +474,16 @@ def _reused_duration_seconds(nodes: Sequence[NodeRun]) -> float:
     return round(total, 3)
 
 
-def _node_statistics(nodes: list[NodeRun]) -> NodeRunStatistics:
+def _node_statistics(nodes: Sequence[NodeRun | node_run_crud.NodeProgress]) -> NodeRunStatistics:
     counts = dict.fromkeys(NodeRunStatus, 0)
     reused_count = 0
     for node in nodes:
-        counts[node.status] += 1
+        count = node.count if isinstance(node, node_run_crud.NodeProgress) else 1
+        counts[node.status] += count
         if _is_reused(node):
-            reused_count += 1
+            reused_count += count
     return NodeRunStatistics(
-        total=len(nodes),
+        total=sum(counts.values()),
         pending=counts[NodeRunStatus.PENDING],
         ready=counts[NodeRunStatus.READY],
         queued=counts[NodeRunStatus.QUEUED],
@@ -642,16 +654,13 @@ def to_patch_state(session: Session, run: WorkflowRun) -> WorkflowRunPatch:
 
 
 def _summary_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunSummary]:
-    nodes_by_run: dict[uuid.UUID, list[NodeRun]] = {run.uid: [] for run in runs}
-    for node in node_run_crud.list_for_runs(session, list(nodes_by_run)):
+    nodes_by_run: dict[uuid.UUID, list[node_run_crud.NodeProgress]] = {run.uid: [] for run in runs}
+    for node in node_run_crud.list_progress(session, nodes_by_run.keys()):
         nodes_by_run[node.run_uid].append(node)
-    parents = run_crud.get_parent_details(
-        session, [run.parent_node_uid for run in runs if run.parent_node_uid is not None]
-    )
     summaries: list[WorkflowRunSummary] = []
     for run in runs:
         run_nodes = nodes_by_run[run.uid]
-        record = _build_run_record(run, parents.get(run.parent_node_uid))
+        record = _build_run_record(run, None)
         summaries.append(
             WorkflowRunSummary(
                 **record,

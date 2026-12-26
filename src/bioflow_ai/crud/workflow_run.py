@@ -11,10 +11,10 @@ from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.workflow_run import RunStatus
 
 
-def get(session: Session, uid: uuid.UUID, *, lock: bool = False) -> WorkflowRun | None:
+def get(session: Session, uid: uuid.UUID, *, lock: bool = False, defer_graph: bool = False) -> WorkflowRun | None:
     """Load a run, optionally taking a ``FOR NO KEY UPDATE`` row lock."""
     if not lock:
-        return session.get(WorkflowRun, uid)
+        return session.get(WorkflowRun, uid, options=[defer(WorkflowRun.workflow)] if defer_graph else None)
     return session.scalar(
         select(WorkflowRun)
         .where(WorkflowRun.uid == uid)
@@ -71,7 +71,7 @@ def get_page(
         select(WorkflowRun)
         .options(defer(WorkflowRun.workflow))
         .where(*filters)
-        .order_by(WorkflowRun.create_time.desc())
+        .order_by(WorkflowRun.create_time.desc(), WorkflowRun.uid.desc())
         .offset(offset)
         .limit(limit)
     )
