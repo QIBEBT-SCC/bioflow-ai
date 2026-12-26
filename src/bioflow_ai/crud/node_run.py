@@ -3,15 +3,15 @@
 import uuid
 from collections.abc import Collection, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import and_, delete, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
 from bioflow_ai.models.user import User
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
-from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, NodeRunStatus
+from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, NodeRunStatus, TimelineTask
 
 _NON_TIMELINE_NODE_TYPES = (
     'resource_file',
@@ -106,6 +106,21 @@ def _node_list_filters(
     return filters
 
 
+_TASK_COLUMNS = (
+    NodeRun.uid,
+    NodeRun.run_uid,
+    NodeRun.definition_node_id,
+    NodeRun.node_type,
+    NodeRun.name,
+    NodeRun.track_progress,
+    NodeRun.status,
+    NodeRun.prepared_data,
+    NodeRun.create_time,
+    NodeRun.start_time,
+    NodeRun.end_time,
+)
+
+
 def get_page(
     session: Session,
     *,
@@ -119,6 +134,7 @@ def get_page(
     filters = _node_list_filters(owner_id=owner_id, project_id=project_id, status=status)
     statement = (
         select(NodeRun, WorkflowRun, User.username)
+        .options(load_only(*_TASK_COLUMNS), defer(WorkflowRun.workflow))
         .join(WorkflowRun, WorkflowRun.uid == NodeRun.run_uid)
         .join(User, User.id == WorkflowRun.owner_id)
         .where(*filters)
@@ -134,10 +150,45 @@ def get_page(
     return [tuple(row) for row in rows], total
 
 
-def list_recent(
-    session: Session, *, owner_id: int | None, since: datetime, limit: int
-) -> list[tuple[NodeRun, WorkflowRun, str]]:
-    """Load tracked node executions whose active interval overlaps the window starting at ``since``."""
+class NodeProgress(NamedTuple):
+    """Only the columns used for run progress and interval merging."""
+
+    run_uid: uuid.UUID
+    status: NodeRunStatus
+    reused: bool
+    start_time: datetime | None
+    end_time: datetime | None
+
+
+def list_progress(session: Session, run_uids: Collection[uuid.UUID]) -> list[NodeProgress]:
+    """Read compact progress rows without loading node inputs or outputs."""
+    if not run_uids:
+        return []
+    statement = select(
+        NodeRun.run_uid,
+        NodeRun.status,
+        NodeRun.prepared_data['reused'].as_boolean(),
+        NodeRun.start_time,
+        NodeRun.end_time,
+    ).where(NodeRun.run_uid.in_(run_uids))
+    return [
+        NodeProgress(uid, status, bool(reused), start, end)
+        for uid, status, reused, start, end in session.execute(statement)
+    ]
+
+
+def list_task_records(session: Session, run_uid: uuid.UUID) -> list[NodeRun]:
+    """Load only attributes consumed by the expanded task list."""
+    statement = (
+        select(NodeRun)
+        .options(load_only(*_TASK_COLUMNS))
+        .where(NodeRun.run_uid == run_uid)
+        .order_by(NodeRun.position_index, NodeRun.uid)
+    )
+    return list(session.scalars(statement))
+
+
+def _recent_filters(owner_id: int | None, since: datetime) -> list[ColumnElement[bool]]:
     filters = _node_list_filters(owner_id=owner_id, project_id=None, status=None)
     filters.append(NodeRun.track_progress.is_(True))
     filters.append(NodeRun.node_type.notin_(_NON_TIMELINE_NODE_TYPES))
@@ -149,16 +200,50 @@ def list_recent(
             func.coalesce(NodeRun.start_time, NodeRun.create_time) >= since,
         )
     )
+    return filters
+
+
+def _recent_order() -> tuple[ColumnElement[Any], ...]:
+    return (
+        NodeRun.end_time.is_(None).desc(),
+        func.coalesce(NodeRun.end_time, NodeRun.start_time, NodeRun.create_time).desc(),
+        NodeRun.uid.desc(),
+    )
+
+
+def list_timeline(session: Session, *, owner_id: int | None, since: datetime, limit: int) -> list[TimelineTask]:
+    """Select the display columns directly, avoiding repeated graph and output decoding."""
+    statement = (
+        select(
+            NodeRun.uid,
+            NodeRun.name,
+            WorkflowRun.name.label('run_name'),
+            User.username.label('owner_username'),
+            NodeRun.status,
+            NodeRun.create_time,
+            NodeRun.start_time,
+            NodeRun.end_time,
+        )
+        .join_from(NodeRun, WorkflowRun, WorkflowRun.uid == NodeRun.run_uid)
+        .join(User, User.id == WorkflowRun.owner_id)
+        .where(*_recent_filters(owner_id, since))
+        .order_by(*_recent_order())
+        .limit(limit)
+    )
+    return [TimelineTask.model_validate(row) for row in session.execute(statement).mappings()]
+
+
+def list_recent(
+    session: Session, *, owner_id: int | None, since: datetime, limit: int
+) -> list[tuple[NodeRun, WorkflowRun, str]]:
+    """Load tracked node executions whose active interval overlaps the window starting at ``since``."""
     statement = (
         select(NodeRun, WorkflowRun, User.username)
+        .options(load_only(*_TASK_COLUMNS), defer(WorkflowRun.workflow))
         .join(WorkflowRun, WorkflowRun.uid == NodeRun.run_uid)
         .join(User, User.id == WorkflowRun.owner_id)
-        .where(*filters)
-        .order_by(
-            NodeRun.end_time.is_(None).desc(),
-            func.coalesce(NodeRun.end_time, NodeRun.start_time, NodeRun.create_time).desc(),
-            NodeRun.uid.desc(),
-        )
+        .where(*_recent_filters(owner_id, since))
+        .order_by(*_recent_order())
         .limit(limit)
     )
     return [tuple(row) for row in session.execute(statement)]

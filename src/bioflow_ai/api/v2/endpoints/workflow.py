@@ -60,6 +60,7 @@ from bioflow_ai.schemas.workflow_run import (
     PaginatedWorkflowRuns,
     ProjectWorkflowRunRequest,
     RunStatus,
+    TaskTimeline,
     WorkflowRunPatch,
     WorkflowRunPublic,
     WorkflowRunStatistics,
@@ -124,8 +125,8 @@ def _owner_filter(user: CurrentUser) -> int | None:
     return None if _is_admin(user) else user.id
 
 
-def _owned_run(session: Session, run_uid: uuid.UUID, user: CurrentUser) -> WorkflowRun:
-    run = run_crud.get(session, run_uid)
+def _owned_run(session: Session, run_uid: uuid.UUID, user: CurrentUser, *, defer_graph: bool = False) -> WorkflowRun:
+    run = run_crud.get(session, run_uid, defer_graph=defer_graph)
     if run is not None and run.project_id is not None:
         _owned_project(session, run.project_id, user)
         return run
@@ -342,7 +343,7 @@ def list_run_node_runs(
     current_user: MemberDep,
 ) -> list[NodeRunRecord]:
     """List current-generation node executions for one workflow run."""
-    return runs.list_node_runs_for_run(session, _owned_run(session, uid, current_user))
+    return runs.list_node_runs_for_run(session, _owned_run(session, uid, current_user, defer_graph=True))
 
 
 @run_router.get('/{uid}/foreach/{node_uid}/items')
@@ -865,6 +866,17 @@ def list_node_runs(
     """List current-generation node executions for the task center."""
     owner_id = _owner_filter(current_user)
     return runs.list_node_runs(session, owner_id=owner_id, status=status, offset=offset, limit=limit)
+
+
+@node_router.get('/timeline')
+def get_task_timeline(
+    session: SessionDep,
+    current_user: MemberDep,
+    minutes: Annotated[int, Query(ge=1, le=60 * 24 * 7)] = 1440,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 1000,
+) -> TaskTimeline:
+    """List timeline tasks overlapping a minute-resolution window."""
+    return runs.task_timeline(session, owner_id=_owner_filter(current_user), minutes=minutes, limit=limit)
 
 
 @node_router.get('/recent/{hours}')
