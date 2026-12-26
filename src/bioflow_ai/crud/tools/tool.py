@@ -244,30 +244,45 @@ def get(session: Session, tool_uid: UUIDLike) -> ToolDefine | None:
 
 
 def _references(tool_uid: UUIDLike) -> Subquery:
-    from sqlalchemy import cast, literal, union_all
+    from sqlalchemy import Integer, String, cast, literal, union_all
     from sqlalchemy.dialects.postgresql import JSONPATH
 
-    queries = []
-    for model in (ProjectWorkflow, Subgraph, WorkflowTemplate):
-        project = model.project_id if model is ProjectWorkflow else literal(None)
-        public = Subgraph.public if model is Subgraph else literal(model is WorkflowTemplate)
-        queries.append(
-            select(
-                model.uid,
-                model.name,
-                model.description,
-                model.workflow,
-                public.label('public'),
-                project.label('project_id'),
-                literal(model is Subgraph).label('subgraph'),
-            ).where(
-                func.jsonb_path_exists(
-                    model.workflow,
-                    cast('$.** ? (@.type == "tool" && @.data.tool_uid == "' + str(as_uuid(tool_uid)) + '")', JSONPATH),
-                )
-            )
+    path = cast('$.** ? (@.type == "tool" && @.data.tool_uid == "' + str(as_uuid(tool_uid)) + '")', JSONPATH)
+    null_project_id = cast(literal(None), Integer).label('project_id')
+    null_project_name = cast(literal(None), String).label('project_name')
+
+    project_query = (
+        select(
+            ProjectWorkflow.uid,
+            ProjectWorkflow.name,
+            ProjectWorkflow.description,
+            ProjectWorkflow.workflow,
+            literal('project').label('source_type'),
+            ProjectWorkflow.project_id.label('project_id'),
+            Project.name.label('project_name'),
         )
-    return union_all(*queries).subquery()
+        .outerjoin(Project, Project.id == ProjectWorkflow.project_id)
+        .where(func.jsonb_path_exists(ProjectWorkflow.workflow, path))
+    )
+    template_query = select(
+        WorkflowTemplate.uid,
+        WorkflowTemplate.name,
+        WorkflowTemplate.description,
+        WorkflowTemplate.workflow,
+        literal('template').label('source_type'),
+        null_project_id,
+        null_project_name,
+    ).where(func.jsonb_path_exists(WorkflowTemplate.workflow, path))
+    subgraph_query = select(
+        Subgraph.uid,
+        Subgraph.name,
+        Subgraph.description,
+        Subgraph.workflow,
+        literal('subgraph').label('source_type'),
+        null_project_id,
+        null_project_name,
+    ).where(func.jsonb_path_exists(Subgraph.workflow, path))
+    return union_all(project_query, template_query, subgraph_query).subquery()
 
 
 def get_usage_counts(session: Session, tool_uid: UUIDLike) -> tuple[int, int]:
@@ -306,9 +321,9 @@ def get_workflow_usage_page(
             uid=workflow.uid,
             name=workflow.name,
             description=workflow.description,
-            public=workflow.public,
+            source_type=workflow.source_type,
             project_id=workflow.project_id,
-            subgraph=workflow.subgraph,
+            project_name=workflow.project_name,
             node_count=sum(
                 1
                 for node in graph_nodes(workflow.workflow)

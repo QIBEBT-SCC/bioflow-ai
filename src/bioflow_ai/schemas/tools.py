@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -250,17 +250,18 @@ class ToolPublic(BaseModel):
         return self
 
 
+type ToolWorkflowUsageSource = Literal['project', 'template', 'subgraph']
+
+
 class ToolWorkflowUsage(BaseModel):
     """A saved graph that currently references a tool."""
 
-    subgraph: bool
-
-    project_id: int | None
-
+    source_type: ToolWorkflowUsageSource
+    project_id: int | None = None
+    project_name: str | None = None
     uid: uuid.UUID
     name: str
     description: str
-    public: bool
     node_count: int
 
 
