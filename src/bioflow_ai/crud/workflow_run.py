@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.orm import Session, defer
 
+from bioflow_ai.infrastructure.workflow_events import record_changes
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.workflow_run import RunStatus
 
@@ -264,11 +265,13 @@ def list_unsettled_uids(session: Session) -> list[uuid.UUID]:
 
 def update_unstarted_children(session: Session, parent_node_uid: uuid.UUID, values: dict[str, Any]) -> None:
     """Update only children that have not started."""
-    session.execute(
+    changed = session.scalars(
         update(WorkflowRun)
         .where(WorkflowRun.parent_node_uid == parent_node_uid, WorkflowRun.start_time.is_(None))
         .values(**values)
+        .returning(WorkflowRun.uid)
     )
+    record_changes(session, changed)
 
 
 def get_parent_details(session: Session, node_uids: Sequence[uuid.UUID]) -> dict[uuid.UUID, tuple[uuid.UUID, str, str]]:
@@ -285,11 +288,17 @@ def get_parent_details(session: Session, node_uids: Sequence[uuid.UUID]) -> dict
 
 def delete_for_project(session: Session, project_id: int) -> None:
     """Delete a project's runs inside the caller's transaction."""
-    session.execute(delete(WorkflowRun).where(WorkflowRun.project_id == project_id))
+    rows = session.execute(
+        delete(WorkflowRun).where(WorkflowRun.project_id == project_id).returning(WorkflowRun.uid, WorkflowRun.owner_id)
+    ).all()
+    record_changes(session, (uid for uid, _ in rows), (owner for _, owner in rows))
 
 
 def delete_for_workflow(session: Session, project_id: int, workflow_uid: uuid.UUID) -> None:
     """Delete project workflow runs; database cascades remove execution records."""
-    session.execute(
-        delete(WorkflowRun).where(WorkflowRun.project_id == project_id, WorkflowRun.workflow_uid == workflow_uid)
-    )
+    rows = session.execute(
+        delete(WorkflowRun)
+        .where(WorkflowRun.project_id == project_id, WorkflowRun.workflow_uid == workflow_uid)
+        .returning(WorkflowRun.uid, WorkflowRun.owner_id)
+    ).all()
+    record_changes(session, (uid for uid, _ in rows), (owner for _, owner in rows))

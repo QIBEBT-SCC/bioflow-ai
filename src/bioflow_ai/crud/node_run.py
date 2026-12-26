@@ -9,6 +9,7 @@ from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session, defer, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
+from bioflow_ai.infrastructure.workflow_events import record_changes
 from bioflow_ai.models.user import User
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, NodeRunStatus, TimelineTask
@@ -60,13 +61,14 @@ def insert(session: Session, node: NodeRun) -> None:
 def delete_for_run(session: Session, run_uid: uuid.UUID) -> None:
     """Delete a run's nodes; database cascades remove their dependencies."""
     session.execute(delete(NodeRun).where(NodeRun.run_uid == run_uid))
+    record_changes(session, [run_uid])
 
 
 def delete_by_uids(session: Session, uids: Collection[uuid.UUID]) -> None:
     """Delete specific node runs; database cascades remove their dependencies."""
     if not uids:
         return
-    session.execute(delete(NodeRun).where(NodeRun.uid.in_(uids)))
+    record_changes(session, session.scalars(delete(NodeRun).where(NodeRun.uid.in_(uids)).returning(NodeRun.run_uid)))
 
 
 def list_for_runs(session: Session, run_uids: Sequence[uuid.UUID]) -> list[NodeRun]:
@@ -257,14 +259,15 @@ def update_if_status(
     session: Session, uids: Collection[uuid.UUID], statuses: Collection[NodeRunStatus], values: dict[str, Any]
 ) -> int:
     """Atomically update nodes still in an expected state and return affected count."""
-    return len(
-        session.scalars(
-            update(NodeRun)
-            .where(NodeRun.uid.in_(uids), NodeRun.status.in_(statuses))
-            .values(**values)
-            .returning(NodeRun.uid)
-        ).all()
-    )
+    changed = session.scalars(
+        update(NodeRun)
+        .where(NodeRun.uid.in_(uids), NodeRun.status.in_(statuses))
+        .values(**values)
+        .returning(NodeRun.run_uid)
+    ).all()
+    if changed and 'status' in values:
+        record_changes(session, changed)
+    return len(changed)
 
 
 def update_for_runs_if_status(
@@ -273,14 +276,15 @@ def update_for_runs_if_status(
     """Atomically update nodes belonging to any of ``run_uids`` matching ``statuses``."""
     if not run_uids:
         return 0
-    return len(
-        session.scalars(
-            update(NodeRun)
-            .where(NodeRun.run_uid.in_(run_uids), NodeRun.status.in_(statuses))
-            .values(**values)
-            .returning(NodeRun.uid)
-        ).all()
-    )
+    changed = session.scalars(
+        update(NodeRun)
+        .where(NodeRun.run_uid.in_(run_uids), NodeRun.status.in_(statuses))
+        .values(**values)
+        .returning(NodeRun.run_uid)
+    ).all()
+    if changed and 'status' in values:
+        record_changes(session, changed)
+    return len(changed)
 
 
 def list_running_uids_for_runs(session: Session, run_uids: Collection[uuid.UUID]) -> list[uuid.UUID]:
@@ -300,11 +304,12 @@ def list_running_uids_for_runs(session: Session, run_uids: Collection[uuid.UUID]
 
 def update_by_status(session: Session, statuses: Collection[NodeRunStatus], values: dict[str, Any]) -> int:
     """Update every node in one of the supplied states and return affected count."""
-    return len(
-        session.scalars(
-            update(NodeRun).where(NodeRun.status.in_(statuses)).values(**values).returning(NodeRun.uid)
-        ).all()
-    )
+    changed = session.scalars(
+        update(NodeRun).where(NodeRun.status.in_(statuses)).values(**values).returning(NodeRun.run_uid)
+    ).all()
+    if changed and 'status' in values:
+        record_changes(session, changed)
+    return len(changed)
 
 
 def list_uids_by_status(

@@ -109,6 +109,7 @@ from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 if TYPE_CHECKING:
     from bioflow_ai.models.resource import Sample
+    from bioflow_ai.services.workflow.events import WorkflowEvents
 
 
 project_router = APIRouter()
@@ -336,6 +337,30 @@ def get_project_run_statistics(
     return runs.run_statistics(session, owner_id=None, project_id=project_id)
 
 
+async def _stream_invalidations(request: Request, owner: int | None, run_uid: uuid.UUID | None) -> AsyncGenerator[str]:
+    gateway: WorkflowEvents = request.app.state.workflow_events
+    # Re-authenticate on reconnect. No row IDs or task data cross this channel.
+    deadline = asyncio.get_running_loop().time() + 300
+    async for refresh in gateway.watch(owner=owner, run=run_uid):
+        if await request.is_disconnected() or asyncio.get_running_loop().time() >= deadline:
+            return
+        yield 'event: refresh\ndata: {}\n\n' if refresh else ': keepalive\n\n'
+
+
+@run_router.get('/events')
+def stream_workflow_changes(
+    request: Request, session: SessionDep, current_user: MemberDep, run_uid: uuid.UUID | None = None
+) -> StreamingResponse:
+    """Signal the monitor or an authorized run's task view to fetch current snapshots."""
+    if run_uid is not None:
+        _owned_run(session, run_uid, current_user, defer_graph=True)
+    owner = _owner_filter(current_user)
+    session.close()
+    return StreamingResponse(
+        _stream_invalidations(request, owner, run_uid), media_type='text/event-stream', headers=_SSE_STREAM_HEADERS
+    )
+
+
 @run_router.get('/{uid}/node-runs')
 def list_run_node_runs(
     uid: uuid.UUID,
@@ -438,9 +463,13 @@ async def _stream_run_deltas(
     last_summary: tuple[Any, ...] | None = None
     last_node_runs: dict[str, dict[str, Any]] = {}
     last_preview_data: dict[str, dict[str, str | int]] = {}
-    idle_ticks = 0
-
-    while not await request.is_disconnected():
+    gateway: WorkflowEvents = request.app.state.workflow_events
+    async for refresh in gateway.watch(run=uid):
+        if await request.is_disconnected():
+            return
+        if not refresh:
+            yield ': keepalive\n\n'
+            continue
         patch = await run_in_threadpool(_read_run_patch, uid, owner_id, is_admin=is_admin)
         if patch is None:
             return
@@ -475,17 +504,12 @@ async def _stream_run_deltas(
             last_summary = summary
             last_node_runs = patch.node_runs
             last_preview_data = patch.preview_data
-            idle_ticks = 0
             yield f'event: run_patch\ndata: {delta.model_dump_json()}\n\n'
         else:
-            idle_ticks += 1
-            if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:
-                idle_ticks = 0
-                yield ': keepalive\n\n'
+            yield ': keepalive\n\n'
 
         if patch.settled:
             return
-        await asyncio.sleep(2)
 
 
 @run_router.get('/{uid}/stream')
