@@ -23,11 +23,18 @@ class WorkflowChanges(BaseModel):
     """Internal routing keys only. Deleted rows cannot be looked up after commit."""
 
     runs: set[UUID] = Field(default_factory=set)
+    nodes: dict[UUID, set[UUID]] = Field(default_factory=dict)
+    status_changes: set[UUID] = Field(default_factory=set)
+    reset: set[UUID] = Field(default_factory=set)
     deleted_owners: set[int] = Field(default_factory=set)
 
     def merge(self, other: 'WorkflowChanges') -> None:
         """Combine changes within a savepoint or notification batch."""
         self.runs.update(other.runs)
+        self.reset.update(other.reset)
+        self.status_changes.update(other.status_changes)
+        for uid, nodes in other.nodes.items():
+            self.nodes.setdefault(uid, set()).update(nodes)
         self.deleted_owners.update(other.deleted_owners)
 
 
@@ -41,13 +48,26 @@ def _publisher() -> Redis:
     )
 
 
-def record_changes(session: Session, runs: Iterable[UUID], deleted_owners: Iterable[int] = ()) -> None:
+def record_changes(
+    session: Session,
+    runs: Iterable[UUID],
+    deleted_owners: Iterable[int] = (),
+    *,
+    nodes: Iterable[tuple[UUID, UUID]] = (),
+    reset: Iterable[UUID] = (),
+    status_changes: Iterable[UUID] = (),
+) -> None:
     """Also called by bulk DML paths that bypass ORM flush events."""
     transaction = session.get_nested_transaction() or session.get_transaction()
     if transaction is None:
         return
     pending = session.info.setdefault(_PENDING, {}).setdefault(transaction, WorkflowChanges())
     pending.runs.update(runs)
+    pending.reset.update(reset)
+    pending.status_changes.update(status_changes)
+    for run_uid, node_uid in nodes:
+        pending.runs.add(run_uid)
+        pending.nodes.setdefault(run_uid, set()).add(node_uid)
     pending.deleted_owners.update(deleted_owners)
 
 
@@ -55,22 +75,33 @@ def record_changes(session: Session, runs: Iterable[UUID], deleted_owners: Itera
 def _collect(session: Session, _context: object) -> None:
     runs: set[UUID] = set()
     deleted: set[int] = set()
-    dirty = session.dirty
-    for row in session.new | dirty | session.deleted:
+    nodes: list[tuple[UUID, UUID]] = []
+    reset: set[UUID] = set()
+    status_changes: set[UUID] = set()
+    dirty, new, removed = session.dirty, session.new, session.deleted
+    for row in new | dirty | removed:
         if isinstance(row, WorkflowRun):
             runs.add(row.uid)
-            if row in session.deleted:
+            if row.parent_node_uid is None and inspect(row).attrs.status.history.has_changes():
+                status_changes.add(row.uid)
+            if (row in new and row.parent_node_uid is None) or (
+                row not in new and inspect(row).attrs.generation.history.has_changes()
+            ):
+                reset.add(row.uid)
+            if row in removed:
                 deleted.add(row.owner_id)
         elif isinstance(row, NodeRun):
             if row in dirty and not any(
                 attr.history.has_changes() for attr in inspect(row).attrs if attr.key != 'heartbeat_at'
             ):
                 continue
-            runs.add(row.run_uid)
-        elif isinstance(row, Project) and row in session.deleted:
+            nodes.append((row.run_uid, row.uid))
+            if row in removed:
+                reset.add(row.run_uid)
+        elif isinstance(row, Project) and row in removed:
             deleted.add(row.owner_id)
-    if runs or deleted:
-        record_changes(session, runs, deleted)
+    if runs or nodes or deleted:
+        record_changes(session, runs, deleted, nodes=nodes, reset=reset, status_changes=status_changes)
 
 
 @event.listens_for(Session, 'after_commit')

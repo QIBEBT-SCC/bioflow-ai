@@ -379,3 +379,12 @@ class MonitorPublic(BaseModel):
     io_in: float
     io_out: float
     time: datetime
+
+
+class MonitorPatch(BaseModel):
+    """Replace affected timeline entries and update visible top-level run summaries."""
+
+    changed: list[uuid.UUID]
+    tasks: list[TimelineTask]
+    runs: list[WorkflowRunSummary]
+    statistics: WorkflowRunStatistics | None = None
