@@ -28,6 +28,7 @@ from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
 from bioflow_ai.schemas.project_workflow import WorkflowRunCancelResult, WorkflowRunResult
 from bioflow_ai.schemas.user import CurrentUser
 from bioflow_ai.schemas.workflow_run import (
+    ACTIVE_NODE_STATUSES,
     NodeRunData,
     NodeRunPublic,
     NodeRunRecord,
@@ -409,11 +410,25 @@ def list_node_runs(
     )
 
 
-def task_timeline(session: Session, *, owner_id: int | None, minutes: int, limit: int) -> TaskTimeline:
+def task_timeline(
+    session: Session, *, owner_id: int | None, minutes: int, limit: int, include_active: bool = False
+) -> TaskTimeline:
     """Use one extra row to detect truncation without a separate count."""
     rows = node_run_crud.list_timeline(
-        session, owner_id=owner_id, since=utc_now() - timedelta(minutes=minutes), limit=limit + 1
+        session,
+        owner_id=owner_id,
+        since=utc_now() - timedelta(minutes=minutes),
+        limit=limit + 1,
+        include_active=include_active,
     )
+    if include_active:
+        active = [row for row in rows if row.status in ACTIVE_NODE_STATUSES]
+        history = [row for row in rows if row.status not in ACTIVE_NODE_STATUSES]
+        history.sort(
+            key=lambda row: (row.end_time is None, row.end_time or row.start_time or row.create_time, row.uid),
+            reverse=True,
+        )
+        return TaskTimeline(data=active + history[:limit], has_more=len(history) > limit)
     return TaskTimeline(data=rows[:limit], has_more=len(rows) > limit)
 
 
@@ -653,7 +668,8 @@ def to_patch_state(session: Session, run: WorkflowRun) -> WorkflowRunPatch:
     )
 
 
-def _summary_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunSummary]:
+def summary_runs(session: Session, runs: list[WorkflowRun]) -> list[WorkflowRunSummary]:
+    """Compute summaries for top-level runs without loading their graphs."""
     nodes_by_run: dict[uuid.UUID, list[node_run_crud.NodeProgress]] = {run.uid: [] for run in runs}
     for node in node_run_crud.list_progress(session, nodes_by_run.keys()):
         nodes_by_run[node.run_uid].append(node)
@@ -696,7 +712,7 @@ def list_runs(
         offset=offset,
         limit=limit,
         has_more=offset + limit < total,
-        data=_summary_runs(session, runs),
+        data=summary_runs(session, runs),
     )
 
 

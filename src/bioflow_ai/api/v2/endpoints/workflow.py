@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -13,7 +14,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from loguru import logger
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -35,7 +36,9 @@ from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.infrastructure.database import SessionDep, engine
 from bioflow_ai.infrastructure.redis.client import monitor_redis_client
+from bioflow_ai.infrastructure.workflow_events import WorkflowChanges
 from bioflow_ai.models.project import Project
+from bioflow_ai.models.user import User
 from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
 from bioflow_ai.schemas.project_workflow import WorkflowRunCancelResult, WorkflowRunResult
 from bioflow_ai.schemas.user import CurrentUser
@@ -51,6 +54,7 @@ from bioflow_ai.schemas.workflow_run import (
     FileVcfPreviewDetailRequest,
     FileVcfPreviewMetaRequest,
     FileVcfPreviewQueryRequest,
+    MonitorPatch,
     MonitorPublic,
     NodeRunPublic,
     NodeRunRecord,
@@ -106,9 +110,11 @@ from bioflow_ai.utils.file.log_reader import (
     read_log_tail,
 )
 from bioflow_ai.utils.file.paths import to_safe_path_segment
+from bioflow_ai.utils.system import utc_now
 
 if TYPE_CHECKING:
     from bioflow_ai.models.resource import Sample
+    from bioflow_ai.services.workflow.events import WorkflowEvents
 
 
 project_router = APIRouter()
@@ -336,6 +342,86 @@ def get_project_run_statistics(
     return runs.run_statistics(session, owner_id=None, project_id=project_id)
 
 
+def _read_monitor_patch(changes: WorkflowChanges, user_id: int, owner: int | None) -> MonitorPatch | None:
+    """Recheck authorization before projecting data onto a long-lived connection."""
+    with Session(engine) as session:
+        role = session.scalar(select(User.role).where(User.id == user_id, User.is_active.is_(True)))
+        if (
+            role is None
+            or role < UserRole.MEMBER
+            or (owner is None and role != UserRole.ADMIN)
+            or owner not in (None, user_id)
+        ):
+            return None
+        statement = select(WorkflowRun).options(defer(WorkflowRun.workflow)).where(WorkflowRun.uid.in_(changes.runs))
+        if owner is not None:
+            statement = statement.where(WorkflowRun.owner_id == owner)
+        visible = list(session.scalars(statement))
+        if len(visible) != len(changes.runs):
+            return None
+        changed = [uid for nodes in changes.nodes.values() for uid in nodes]
+        tasks = (
+            node_run_crud.list_timeline(
+                session, owner_id=owner, since=utc_now() - timedelta(days=7), node_uids=changed, limit=len(changed)
+            )
+            if changed
+            else []
+        )
+        return MonitorPatch(
+            statistics=runs.run_statistics(session, owner_id=owner) if changes.status_changes else None,
+            changed=changed,
+            tasks=tasks,
+            runs=runs.summary_runs(session, [run for run in visible if run.parent_node_uid is None]),
+        )
+
+
+async def _stream_invalidations(
+    request: Request,
+    owner: int | None,
+    run_uid: uuid.UUID | None,
+    *,
+    node_uid: uuid.UUID | None = None,
+    subscriber: int | None = None,
+) -> AsyncGenerator[str]:
+    gateway: WorkflowEvents = request.app.state.workflow_events
+    deadline = asyncio.get_running_loop().time() + 300
+    async for refresh in gateway.watch(owner=owner, run=run_uid, node=node_uid):
+        if await request.is_disconnected() or asyncio.get_running_loop().time() >= deadline:
+            return
+        if subscriber is not None and isinstance(refresh, WorkflowChanges):
+            patch = await run_in_threadpool(_read_monitor_patch, refresh, subscriber, owner)
+            if patch is None:
+                return
+            yield f'event: monitor_patch\ndata: {patch.model_dump_json()}\n\n'
+        else:
+            yield 'event: refresh\ndata: {}\n\n' if refresh else ': keepalive\n\n'
+
+
+@run_router.get('/events')
+def stream_workflow_changes(
+    request: Request,
+    session: SessionDep,
+    current_user: MemberDep,
+    run_uid: uuid.UUID | None = None,
+    node_uid: uuid.UUID | None = None,
+    *,
+    patches: bool = False,
+) -> StreamingResponse:
+    """Stream monitor deltas or invalidate an authorized task when it changes."""
+    if run_uid is not None:
+        _owned_run(session, run_uid, current_user, defer_graph=True)
+    if node_uid is not None and (run_uid is None or node_run_crud.get_run_uid(session, node_uid) != run_uid):
+        raise HTTPException(HTTP_404_NOT_FOUND, 'Workflow node run not found')
+    owner = _owner_filter(current_user)
+    subscriber = current_user.id if patches and run_uid is None else None
+    session.close()
+    return StreamingResponse(
+        _stream_invalidations(request, owner, run_uid, node_uid=node_uid, subscriber=subscriber),
+        media_type='text/event-stream',
+        headers=_SSE_STREAM_HEADERS,
+    )
+
+
 @run_router.get('/{uid}/node-runs')
 def list_run_node_runs(
     uid: uuid.UUID,
@@ -438,9 +524,13 @@ async def _stream_run_deltas(
     last_summary: tuple[Any, ...] | None = None
     last_node_runs: dict[str, dict[str, Any]] = {}
     last_preview_data: dict[str, dict[str, str | int]] = {}
-    idle_ticks = 0
-
-    while not await request.is_disconnected():
+    gateway: WorkflowEvents = request.app.state.workflow_events
+    async for refresh in gateway.watch(run=uid):
+        if await request.is_disconnected():
+            return
+        if not refresh:
+            yield ': keepalive\n\n'
+            continue
         patch = await run_in_threadpool(_read_run_patch, uid, owner_id, is_admin=is_admin)
         if patch is None:
             return
@@ -475,17 +565,12 @@ async def _stream_run_deltas(
             last_summary = summary
             last_node_runs = patch.node_runs
             last_preview_data = patch.preview_data
-            idle_ticks = 0
             yield f'event: run_patch\ndata: {delta.model_dump_json()}\n\n'
         else:
-            idle_ticks += 1
-            if idle_ticks >= _SSE_KEEPALIVE_INTERVAL_TICKS:
-                idle_ticks = 0
-                yield ': keepalive\n\n'
+            yield ': keepalive\n\n'
 
         if patch.settled:
             return
-        await asyncio.sleep(2)
 
 
 @run_router.get('/{uid}/stream')
@@ -874,9 +959,13 @@ def get_task_timeline(
     current_user: MemberDep,
     minutes: Annotated[int, Query(ge=1, le=60 * 24 * 7)] = 1440,
     limit: Annotated[int, Query(ge=1, le=1000)] = 1000,
+    *,
+    include_active: bool = False,
 ) -> TaskTimeline:
     """List timeline tasks overlapping a minute-resolution window."""
-    return runs.task_timeline(session, owner_id=_owner_filter(current_user), minutes=minutes, limit=limit)
+    return runs.task_timeline(
+        session, owner_id=_owner_filter(current_user), minutes=minutes, limit=limit, include_active=include_active
+    )
 
 
 @node_router.get('/recent/{hours}')

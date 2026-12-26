@@ -9,6 +9,7 @@ from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session, defer, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
+from bioflow_ai.infrastructure.workflow_events import record_changes
 from bioflow_ai.models.user import User
 from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, NodeRunStatus, TimelineTask
@@ -60,13 +61,15 @@ def insert(session: Session, node: NodeRun) -> None:
 def delete_for_run(session: Session, run_uid: uuid.UUID) -> None:
     """Delete a run's nodes; database cascades remove their dependencies."""
     session.execute(delete(NodeRun).where(NodeRun.run_uid == run_uid))
+    record_changes(session, [run_uid], reset=[run_uid])
 
 
 def delete_by_uids(session: Session, uids: Collection[uuid.UUID]) -> None:
     """Delete specific node runs; database cascades remove their dependencies."""
     if not uids:
         return
-    session.execute(delete(NodeRun).where(NodeRun.uid.in_(uids)))
+    affected = session.scalars(delete(NodeRun).where(NodeRun.uid.in_(uids)).returning(NodeRun.run_uid)).all()
+    record_changes(session, affected, reset=affected)
 
 
 def list_for_runs(session: Session, run_uids: Sequence[uuid.UUID]) -> list[NodeRun]:
@@ -207,7 +210,15 @@ def _recent_order() -> tuple[ColumnElement[Any], ...]:
     )
 
 
-def list_timeline(session: Session, *, owner_id: int | None, since: datetime, limit: int) -> list[TimelineTask]:
+def list_timeline(
+    session: Session,
+    *,
+    owner_id: int | None,
+    since: datetime,
+    limit: int,
+    node_uids: Collection[uuid.UUID] | None = None,
+    include_active: bool = False,
+) -> list[TimelineTask]:
     """Select the display columns directly, avoiding repeated graph and output decoding."""
     statement = (
         select(
@@ -223,10 +234,17 @@ def list_timeline(session: Session, *, owner_id: int | None, since: datetime, li
         .join_from(NodeRun, WorkflowRun, WorkflowRun.uid == NodeRun.run_uid)
         .join(User, User.id == WorkflowRun.owner_id)
         .where(*_recent_filters(owner_id, since))
-        .order_by(*_recent_order())
-        .limit(limit)
     )
-    return [TimelineTask.model_validate(row) for row in session.execute(statement).mappings()]
+    if node_uids is not None:
+        rows = session.execute(statement.where(NodeRun.uid.in_(node_uids)))
+    elif include_active:
+        # The history cap must not hide active work, even for large batches.
+        active = NodeRun.status.in_(ACTIVE_NODE_STATUSES)
+        history = statement.where(~active).order_by(*_recent_order()).limit(limit).subquery()
+        rows = session.execute(statement.where(active).union_all(select(history)))
+    else:
+        rows = session.execute(statement.order_by(*_recent_order()).limit(limit))
+    return [TimelineTask.model_validate(row) for row in rows.mappings()]
 
 
 def list_recent(
@@ -253,18 +271,22 @@ def count_by_status(session: Session, run_uid: uuid.UUID, statuses: Collection[N
     )
 
 
+def _update_matching(session: Session, values: dict[str, Any], *filters: ColumnElement[bool]) -> int:
+    statement = update(NodeRun).where(*filters).values(**values)
+    if 'status' not in values:
+        # Heartbeats do not affect any monitor view.
+        return len(session.scalars(statement.returning(NodeRun.uid)).all())
+    changed = session.execute(statement.returning(NodeRun.run_uid, NodeRun.uid)).tuples().all()
+    if changed:
+        record_changes(session, (), nodes=changed)
+    return len(changed)
+
+
 def update_if_status(
     session: Session, uids: Collection[uuid.UUID], statuses: Collection[NodeRunStatus], values: dict[str, Any]
 ) -> int:
     """Atomically update nodes still in an expected state and return affected count."""
-    return len(
-        session.scalars(
-            update(NodeRun)
-            .where(NodeRun.uid.in_(uids), NodeRun.status.in_(statuses))
-            .values(**values)
-            .returning(NodeRun.uid)
-        ).all()
-    )
+    return _update_matching(session, values, NodeRun.uid.in_(uids), NodeRun.status.in_(statuses))
 
 
 def update_for_runs_if_status(
@@ -273,14 +295,7 @@ def update_for_runs_if_status(
     """Atomically update nodes belonging to any of ``run_uids`` matching ``statuses``."""
     if not run_uids:
         return 0
-    return len(
-        session.scalars(
-            update(NodeRun)
-            .where(NodeRun.run_uid.in_(run_uids), NodeRun.status.in_(statuses))
-            .values(**values)
-            .returning(NodeRun.uid)
-        ).all()
-    )
+    return _update_matching(session, values, NodeRun.run_uid.in_(run_uids), NodeRun.status.in_(statuses))
 
 
 def list_running_uids_for_runs(session: Session, run_uids: Collection[uuid.UUID]) -> list[uuid.UUID]:
@@ -300,11 +315,7 @@ def list_running_uids_for_runs(session: Session, run_uids: Collection[uuid.UUID]
 
 def update_by_status(session: Session, statuses: Collection[NodeRunStatus], values: dict[str, Any]) -> int:
     """Update every node in one of the supplied states and return affected count."""
-    return len(
-        session.scalars(
-            update(NodeRun).where(NodeRun.status.in_(statuses)).values(**values).returning(NodeRun.uid)
-        ).all()
-    )
+    return _update_matching(session, values, NodeRun.status.in_(statuses))
 
 
 def list_uids_by_status(
