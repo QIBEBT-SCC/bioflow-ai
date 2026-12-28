@@ -233,7 +233,7 @@ class ToolPublic(BaseModel):
     complete_command: str | None = None
 
     tags: list[ToolTagPublic]
-    help_doc: ToolHelpDocPublic
+    help_doc: ToolHelpDocPublic | None = None
     image: ToolImagePublic
 
     @model_validator(mode='after')

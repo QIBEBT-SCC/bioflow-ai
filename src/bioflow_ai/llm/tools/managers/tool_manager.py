@@ -478,8 +478,7 @@ async def _update_tool_node(node_id: str, new_args: str, reason: str, runtime: T
                     ]
                 }
             )
-        # ty: ignore[unresolved-attribute]
-        tool_doc: str = db_tool.help_doc.content
+        tool_doc = db_tool.help_doc.content if db_tool.help_doc else db_tool.description
 
     origin_command = tool_node.command
     if origin_command is None:

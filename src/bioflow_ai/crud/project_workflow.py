@@ -24,7 +24,9 @@ def insert(session: Session, project_workflow: ProjectWorkflow) -> ProjectWorkfl
     return project_workflow
 
 
-def list_for_project(session: Session, project_id: int, limit: int, offset: int) -> Sequence[ProjectWorkflow]:
+def list_for_project(
+    session: Session, project_id: int, limit: int | None = None, offset: int = 0
+) -> Sequence[ProjectWorkflow]:
     """List project definitions in stable creation order."""
     return session.scalars(
         select(ProjectWorkflow)

@@ -99,16 +99,13 @@ async def init_images(*, drop_old: bool = True, progress: ProgressIterator | Non
     """Initialize the image database and image vector index."""
     import orjson
     import polars as pl
-    from langchain_core.documents import Document
     from pydantic import ValidationError
 
     import bioflow_ai.crud.tools.image as image_crud
-    from bioflow_ai.core.config import get_settings
     from bioflow_ai.infrastructure.database import engine
-    from bioflow_ai.llm.models import qwen3_embedding
-    from bioflow_ai.llm.vectorstores import MilvusVectorStore
     from bioflow_ai.models.tools import ToolImage
     from bioflow_ai.schemas.tools import ToolImageImport
+    from bioflow_ai.services.tools.index import index_images
 
     preset_file = await _ensure_preset_file('images.parquet')
     images_df = pl.read_parquet(preset_file.path)
@@ -128,14 +125,6 @@ async def init_images(*, drop_old: bool = True, progress: ProgressIterator | Non
         except ValidationError:
             validation_error_count += 1
 
-    embedding = qwen3_embedding()
-    vectorstore = MilvusVectorStore(
-        embedding_function=embedding,
-        collection_name='ImageCollection',
-        uri=get_settings().knowledge_base.MILVUS_URL,
-        drop_old=drop_old,
-    )
-
     delete_count = None
     with Session(engine) as session:
         if drop_old:
@@ -146,17 +135,7 @@ async def init_images(*, drop_old: bool = True, progress: ProgressIterator | Non
         for image in images:
             session.refresh(image)
 
-    for i in with_progress(range(0, len(images), BATCH_SIZE), progress):
-        batch_images = images[i : i + BATCH_SIZE]
-
-        docs = [
-            Document(page_content=img.description, metadata={'image_uid': str(img.uid), 'name': img.name})
-            for img in batch_images
-            if img.description
-        ]
-
-        async with vectorstore:
-            await vectorstore.aadd_documents(docs)
+    await index_images(images, drop_old=drop_old, progress=progress)
 
     return PresetImportResult(
         name='images',
@@ -219,7 +198,7 @@ async def init_tools(*, drop_old: bool = True, progress: ProgressIterator | None
     import bioflow_ai.crud.tools.tool as tool_crud
     import bioflow_ai.crud.tools.tool_tag as tag_crud
     from bioflow_ai.infrastructure.database import engine
-    from bioflow_ai.models.tools import ToolDefine
+    from bioflow_ai.models.tools import PREBUILT_TAG_NAME, ToolDefine, ToolTag
     from bioflow_ai.schemas.tools import ToolDefinitionImport
     from bioflow_ai.services.tools.cache import invalidate_all_tool_definitions_sync
     from bioflow_ai.services.tools.index import index_tools
@@ -261,16 +240,17 @@ async def init_tools(*, drop_old: bool = True, progress: ProgressIterator | None
         if drop_old:
             delete_count = tool_crud.drop_all(session)
 
+        prebuilt = tag_crud.get_by_name(session, PREBUILT_TAG_NAME)
+        if prebuilt is None:
+            prebuilt = tag_crud.insert(session, ToolTag(name=PREBUILT_TAG_NAME))
         unique_tag_ids = {tid for ids in tag_ids_per_tool for tid in ids}
-        if unique_tag_ids:
-            existing_tags = tag_crud.get_all_by_id(session, list(unique_tag_ids))
-            tag_map = {t.id: t for t in existing_tags}
-            missing = unique_tag_ids - tag_map.keys()
-            if missing:
-                warning_count += 1
+        tag_map = {tag.id: tag for tag in tag_crud.get_all_by_id(session, list(unique_tag_ids))}
+        if unique_tag_ids - tag_map.keys():
+            warning_count += 1
 
-            for tool, ids in zip(tools, tag_ids_per_tool, strict=False):
-                tool.tags = [tag_map[i] for i in ids if i in tag_map]
+        for tool, ids in zip(tools, tag_ids_per_tool, strict=True):
+            tool.tags = [tag_map[i] for i in ids if i in tag_map and i != prebuilt.id]
+            tool.tags.append(prebuilt)
 
         tools = tool_crud.insert_all(session, tools)
         session.commit()

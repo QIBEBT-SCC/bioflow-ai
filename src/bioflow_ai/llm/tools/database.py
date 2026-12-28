@@ -1,7 +1,8 @@
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.resource.bio_db as db_crud
@@ -80,14 +81,16 @@ def select_image(image_ref: str) -> tuple[str, dict[str, Any] | None]:
 
 
 @tool(parse_docstring=True, response_format='content_and_artifact')
-def select_classification(group_id: int, tag_ids: list[int]) -> tuple[str, dict[str, Any]]:
+def select_classification(
+    group_id: int, tag_ids: list[Annotated[int, Field(ge=4, le=35)]]
+) -> tuple[str, dict[str, Any]]:
     """Select a primary Function group and Function/Domain tags using IDs from the prompt.
 
     Args:
         group_id: Primary Function group ID listed in the prompt.
         tag_ids: Domain tag IDs and any additional Function tag IDs listed in the prompt.
             Include at least one Domain. The primary Function tag is included automatically.
-            Exclude Default, AI Checked and AI Unchecked.
+            Use only the Function and Domain IDs listed above.
     """
     return (
         'Tool classification selected.',

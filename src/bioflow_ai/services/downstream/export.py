@@ -12,7 +12,6 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
 from bioflow_ai.downstream_runtime.fingerprint import resolve_node_output_target
 from bioflow_ai.downstream_runtime.models import ENTRY_NODE_TYPES
@@ -23,7 +22,7 @@ from bioflow_ai.services.downstream.workspace import (
     list_available_inputs,
     resolve_host_entry_paths,
 )
-from bioflow_ai.utils.file.paths import to_safe_path_segment
+from bioflow_ai.utils.file.paths import attachment_header, to_safe_path_segment
 
 if TYPE_CHECKING:
     import uuid
@@ -54,8 +53,7 @@ def cleanup_export_archive(archive_path: Path) -> None:
 
 def build_content_disposition(pkg: DownstreamExportPackage) -> str:
     """Return an RFC 6266 Content-Disposition header safe for both ASCII and UTF-8 filenames."""
-    encoded = quote(pkg.filename, safe='')
-    return f'attachment; filename="{pkg.ascii_filename}"; filename*=UTF-8\'\'{encoded}'
+    return attachment_header(pkg.filename, pkg.ascii_filename)
 
 
 def _measure_path(path: Path) -> tuple[int, int, list[tuple[Path, Path]]]:

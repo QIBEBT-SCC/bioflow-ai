@@ -12,6 +12,8 @@ from bioflow_ai.schemas import tool_config
 from bioflow_ai.services.tools.input_format import build_container_command_preview
 from bioflow_ai.utils.system import random_uid, utc_now
 
+PREBUILT_TAG_NAME = 'Prebuilt'
+
 
 class ToolGroup(Base):
     __tablename__ = 'tool_groups'

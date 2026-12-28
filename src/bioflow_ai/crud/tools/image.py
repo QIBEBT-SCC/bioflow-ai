@@ -61,9 +61,8 @@ def update(session: Session, image_uid: UUIDLike, image_update: ImageUpdate) -> 
     if not db_image:
         return None
 
-    update_data = image_update.model_dump(exclude_unset=True)
-    for field_name, value in update_data.items():
-        setattr(db_image, field_name, value)
+    for field_name in image_update.model_fields_set:
+        setattr(db_image, field_name, getattr(image_update, field_name))
 
     session.add(db_image)
     session.flush()
