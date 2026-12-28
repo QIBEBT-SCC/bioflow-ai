@@ -91,8 +91,9 @@ VALUES (1, 'Default'),
        (32, 'Immunology'),
        (33, 'Single Cell'),
        (34, 'Cell Imaging'),
-       (35, 'Pharmacology');
-SELECT SETVAL('tool_tags_id_seq', (SELECT MAX(id) FROM tool_tags));
+       (35, 'Pharmacology'),
+       (36, 'Prebuilt');
+SELECT SETVAL('tool_tags_id_seq', (SELECT MAX(id) FROM tool_tags), TRUE);
 
 -- Flat primary Function groups. Domains and additional functions are tags only.
 INSERT INTO tool_groups (id, name, parent_id, tag_id)

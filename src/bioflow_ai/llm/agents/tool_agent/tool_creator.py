@@ -427,7 +427,7 @@ class CreateToolAgent:
                 image_uid=state['image_uid'],
                 help_doc_uid=state['doc_uid'],
                 group_id=group.id,
-                tags=list(tag_crud.get_all_by_id(session, tag_ids)),
+                tags=tag_crud.assignable_tags(session, tag_ids),
                 **tool_config,
             )
             if not runtime.context.auto_save:

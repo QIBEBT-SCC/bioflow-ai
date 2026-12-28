@@ -7,7 +7,7 @@ from langchain_core.documents import Document
 from bioflow_ai.core.config import get_settings
 from bioflow_ai.llm.models import qwen3_embedding
 from bioflow_ai.llm.vectorstores import MilvusVectorStore
-from bioflow_ai.models.tools import ToolDefine
+from bioflow_ai.models.tools import ToolDefine, ToolImage
 from bioflow_ai.services.progress import ProgressIterator, with_progress
 from bioflow_ai.utils.identifiers import UUIDLike
 
@@ -36,6 +36,31 @@ def _tool_index_document(tool: ToolDefine) -> Document:
             'name': tool.name,
         },
     )
+
+
+async def index_images(
+    images: Sequence[ToolImage], *, drop_old: bool = False, progress: ProgressIterator | None = None
+) -> None:
+    """Index image descriptions without contacting a container runtime."""
+    embedding = qwen3_embedding()
+    vectorstore = MilvusVectorStore(
+        embedding_function=embedding,
+        collection_name='ImageCollection',
+        uri=get_settings().knowledge_base.MILVUS_URL,
+        drop_old=drop_old,
+    )
+
+    for i in with_progress(range(0, len(images), _INDEX_BATCH_SIZE), progress):
+        batch_images = images[i : i + _INDEX_BATCH_SIZE]
+
+        docs = [
+            Document(page_content=img.description, metadata={'image_uid': str(img.uid), 'name': img.name})
+            for img in batch_images
+            if img.description
+        ]
+
+        async with vectorstore:
+            await vectorstore.aadd_documents(docs)
 
 
 async def index_tools(

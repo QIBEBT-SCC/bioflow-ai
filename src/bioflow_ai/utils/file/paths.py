@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from urllib.parse import quote
 
 
 def to_safe_path_segment(text: str, fallback: str = 'untitled', max_bytes: int = 255) -> str:
@@ -43,3 +44,9 @@ def to_safe_path_segment(text: str, fallback: str = 'untitled', max_bytes: int =
             s = 'untitled'
 
     return s
+
+
+def attachment_header(filename: str, ascii_filename: str) -> str:
+    """Encode a UTF-8 download name alongside its safe ASCII fallback per RFC 6266."""
+    encoded = quote(filename, safe='')
+    return f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{encoded}'

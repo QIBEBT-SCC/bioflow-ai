@@ -3,7 +3,15 @@ from sqlalchemy.orm import Session
 
 from bioflow_ai.models.code import CodeDefine
 from bioflow_ai.models.resource import BioDb, ReferenceGenomes
-from bioflow_ai.models.tools import ToolDefine, ToolGroup, ToolImage, ToolMemory, ToolTag, ToolTagLink
+from bioflow_ai.models.tools import (
+    PREBUILT_TAG_NAME,
+    ToolDefine,
+    ToolGroup,
+    ToolImage,
+    ToolMemory,
+    ToolTag,
+    ToolTagLink,
+)
 from bioflow_ai.models.workflow import Subgraph
 from bioflow_ai.schemas.library import (
     LibraryStatsPublic,
@@ -77,6 +85,7 @@ def get_library_taxonomy(session: Session, max_tags: int = 36) -> LibraryTaxonom
                 tag_count_col,
             )
             .join(ToolTagLink, ToolTag.id == ToolTagLink.tag_id)
+            .where(ToolTag.name != PREBUILT_TAG_NAME)
             .group_by(ToolTag.id, ToolTag.name)
             .order_by(tag_count_col.desc(), ToolTag.name.asc())
             .limit(max_tags)

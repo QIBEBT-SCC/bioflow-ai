@@ -14,7 +14,7 @@ from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.services._transaction import committing
 from bioflow_ai.services.workflow import catalog, runs
 from bioflow_ai.services.workflow.validation import validate_workflow
-from bioflow_ai.services.workflow.validation.resolution import graph_nodes, resolve_workflow
+from bioflow_ai.services.workflow.validation.resolution import graph_nodes, project_draft_marks, resolve_workflow
 
 if TYPE_CHECKING:
     from bioflow_ai.services.workflow.validation.types import ExecutionScopeName
@@ -36,7 +36,9 @@ def get_workflow(session: Session, project_id: int, uid: uuid.UUID, revision: in
     return row
 
 
-def _validate(session: Session, row: ProjectWorkflow) -> None:
+def _validate(session: Session, row: ProjectWorkflow, draft_marks: set[str] | None = None) -> None:
+    if draft_marks is None:
+        draft_marks = project_draft_marks(session, row.project_id, row.uid)
     result = validate_workflow(
         resolve_workflow(
             row.workflow,
@@ -45,6 +47,7 @@ def _validate(session: Session, row: ProjectWorkflow) -> None:
             workflow_uid=row.uid,
             execution_scope=cast('ExecutionScopeName', row.execution_scope.name.lower()),
             fresh=True,
+            draft_marks=draft_marks,
         )
     )
     if not result.valid:
@@ -54,26 +57,39 @@ def _validate(session: Session, row: ProjectWorkflow) -> None:
 def create_workflow(session: Session, project_id: int, data: ProjectWorkflowCreate) -> ProjectWorkflow:
     """Save a new project graph without indexing it."""
     with committing(session):
-        row = ProjectWorkflow(
-            project_id=project_id,
-            name=data.name.strip(),
-            description=data.description,
-            execution_scope=data.execution_scope,
-            workflow=data.workflow.model_copy(deep=True),
-        )
-        _validate(session, row)
-        crud.insert(session, row)
-    return row
+        return stage_workflow(session, project_id, data)
+
+
+def stage_workflow(
+    session: Session,
+    project_id: int,
+    data: ProjectWorkflowCreate,
+    *,
+    enabled: bool = True,
+    draft_marks: set[str] | None = None,
+) -> ProjectWorkflow:
+    """Validate and stage a graph in the caller's transaction."""
+    row = ProjectWorkflow(
+        project_id=project_id,
+        name=data.name.strip(),
+        description=data.description,
+        execution_scope=data.execution_scope,
+        workflow=data.workflow.model_copy(deep=True),
+        enabled=enabled,
+    )
+    _validate(session, row, draft_marks)
+    return crud.insert(session, row)
 
 
 def update_workflow(session: Session, project_id: int, uid: uuid.UUID, data: ProjectWorkflowUpdate) -> ProjectWorkflow:
     """Apply a revision-checked edit to one project workflow."""
     with committing(session):
         row = get_workflow(session, project_id, uid, data.revision)
+        enabling = not row.enabled and data.enabled
         for key in data.model_fields_set - {'revision'}:
             if (value := getattr(data, key)) is not None:
                 setattr(row, key, value)
-        if data.model_fields_set - {'revision', 'enabled'}:
+        if enabling or data.model_fields_set - {'revision', 'enabled'}:
             _validate(session, row)
     return row
 

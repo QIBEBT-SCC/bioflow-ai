@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from bioflow_ai.crud import project_file_mapping as mapping_crud
+from bioflow_ai.crud import project_workflow as workflow_crud
 from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.schemas.tools import WorkflowToolDefinition
 from bioflow_ai.services.workflow.subgraphs import MAX_SUBGRAPH_DEPTH
@@ -116,6 +117,13 @@ def extract_draft_marks(graphs: Iterable[Any]) -> set[str]:
             prefix = 'proj:' if kind == 'project_mark' else 'sample:'
             marks.add(f'{prefix}{name}')
     return marks
+
+
+def project_draft_marks(session: Session, project_id: int, workflow_uid: uuid.UUID | None = None) -> set[str]:
+    """Include declarations from other saved graphs, even before their first run."""
+    return extract_draft_marks(
+        row.workflow for row in workflow_crud.list_for_project(session, project_id) if row.uid != workflow_uid
+    )
 
 
 def dynamic_mark_references(

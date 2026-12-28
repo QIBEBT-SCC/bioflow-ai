@@ -35,6 +35,14 @@ def create_tag(session: Session, data: TagProp) -> ProjectTag:
 
 def create_project(session: Session, data: ProjectCreateProp, owner_id: int) -> Project:
     """Create a project, commit it, then create its storage directory."""
+    with committing(session):
+        project = stage_project(session, data, owner_id)
+    create_project_storage(session, project.id)
+    return project
+
+
+def stage_project(session: Session, data: ProjectCreateProp, owner_id: int) -> Project:
+    """Stage a project in the caller's transaction and populate its ID."""
     tags = list(tag_crud.get_all_by_id(session, data.tag_ids))
     project = Project(
         owner_id=owner_id,
@@ -43,12 +51,18 @@ def create_project(session: Session, data: ProjectCreateProp, owner_id: int) -> 
         public=data.public,
         tags=tags,
     )
-    with committing(session):
-        project_crud.insert(session, project)
+    return project_crud.insert(session, project)
 
-    project_path = Path(STORAGE_PATH) / 'proj' / str(project.id)
-    project_path.mkdir(parents=True, exist_ok=True)
-    return project
+
+def create_project_storage(session: Session, project_id: int) -> None:
+    """Compensate a failed directory creation by deleting the new project and its graphs."""
+    project_path = Path(STORAGE_PATH) / 'proj' / str(project_id)
+    try:
+        project_path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        with committing(session):
+            project_crud.delete(session, project_id)
+        raise
 
 
 def update_project(

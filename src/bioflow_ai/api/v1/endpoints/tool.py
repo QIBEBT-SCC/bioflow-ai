@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from starlette.status import HTTP_404_NOT_FOUND, HTTP_409_CONFLICT, HTTP_422_UNPROCESSABLE_CONTENT
 
@@ -35,10 +35,12 @@ from bioflow_ai.schemas.tools import (
     ToolTaskInfo,
     ToolUsagePublic,
 )
+from bioflow_ai.schemas.workflow_package import StaticToolsImportResult
 from bioflow_ai.services.tools import cache as tool_cache
 from bioflow_ai.services.tools import catalog as tool_catalog
 from bioflow_ai.services.tools import memory as memory_service
 from bioflow_ai.services.tools.image_references import DuplicateImageUrlError
+from bioflow_ai.services.workflow.package.archive import MAX_UPLOAD, read_static_tools
 
 router = APIRouter()
 tag_router = APIRouter()
@@ -247,6 +249,18 @@ def get_tools_by_name(
         has_more=offset + limit < total,
         data=[SimpleToolPublic.model_validate(tool, from_attributes=True) for tool in tools],
     )
+
+
+@router.post('/import-static')
+async def import_static_tools(
+    file: UploadFile, session: SessionDep, redis: RedisDep, _current_user: AdminDep
+) -> StaticToolsImportResult:
+    """Register the reviewed missing-tools ZIP without executing tools or images."""
+    try:
+        payload = read_static_tools(await file.read(MAX_UPLOAD + 1))
+        return await tool_catalog.register_static_tools(session, redis, payload)
+    except (ValueError, tool_catalog.ToolCatalogConfigurationError) as error:
+        raise HTTPException(HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
 
 
 @router.get('/{tool_uid}')

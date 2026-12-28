@@ -1,9 +1,12 @@
 """Application services for managing the tool catalog."""
 
 from typing import TYPE_CHECKING, cast
+from uuid import UUID
 
+from loguru import logger
 from pydantic import BaseModel
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -16,7 +19,7 @@ from bioflow_ai.core.config import get_settings
 from bioflow_ai.llm.context import BaseContext
 from bioflow_ai.llm.models import get_long_context_model
 from bioflow_ai.llm.vectorstores import MilvusVectorStore
-from bioflow_ai.models.tools import ToolDefine, ToolGroup, ToolHelpDoc, ToolImage, ToolTag
+from bioflow_ai.models.tools import PREBUILT_TAG_NAME, ToolDefine, ToolGroup, ToolHelpDoc, ToolImage, ToolTag
 from bioflow_ai.schemas.tool_config import FileMount, ToolType
 from bioflow_ai.schemas.tools import (
     DockerToolCreate,
@@ -26,11 +29,12 @@ from bioflow_ai.schemas.tools import (
     ImageUpdate,
     ToolGroupCreate,
 )
+from bioflow_ai.schemas.workflow_package import StaticTools, StaticToolsImportResult
 from bioflow_ai.services._transaction import committing
 from bioflow_ai.services.tools import cache as tool_cache
 from bioflow_ai.services.tools.execution import ImageCommandResult, execute_image_command
 from bioflow_ai.services.tools.image_references import assign_image_refs, lock_and_get_all
-from bioflow_ai.services.tools.index import index_tools, refresh_tool_index, remove_tool_index
+from bioflow_ai.services.tools.index import index_images, index_tools, refresh_tool_index, remove_tool_index
 from bioflow_ai.services.workflow.validation.passthrough import validate_file_mounts
 from bioflow_ai.utils.identifiers import UUIDLike, as_uuid
 from bioflow_ai.utils.llm.structured_output import json_output
@@ -183,10 +187,17 @@ def update_image(session: Session, image_uid: UUIDLike, image_update: ImageUpdat
     """Update a tool image."""
     with committing(session):
         images = lock_and_get_all(session)
+        before = {item.uid: item.image for item in images}
         image = image_crud.update(session, image_uid, image_update)
         if image is None:
             return None
-        assign_image_refs(images)
+        affected = _refresh_image_refs(session, images)
+        if image.image != before[image.uid]:
+            for tool in image.tools:
+                tool.tags = [tag for tag in tool.tags if tag.name != PREBUILT_TAG_NAME]
+                affected.add(tool.uid)
+    for uid in affected:
+        tool_cache.invalidate_tool_projections_sync(uid)
     session.refresh(image)
     return image
 
@@ -250,6 +261,63 @@ def _check_file_mounts(file_mounts: list[FileMount], tool_type: ToolType) -> Non
         raise ToolCatalogConfigurationError(str(error)) from error
 
 
+def _refresh_image_refs(session: Session, images: list[ToolImage]) -> set[UUID]:
+    """Find cached task configurations embedding a changed image short reference."""
+    previous = {image.uid: image.ref for image in images if image.ref}
+    assign_image_refs(images)
+    changed = [image.uid for image in images if image.uid in previous and previous[image.uid] != image.ref]
+    return set(session.scalars(select(ToolDefine.uid).where(ToolDefine.image_uid.in_(changed)))) if changed else set()
+
+
+async def register_static_tools(session: Session, redis: Redis, payload: StaticTools) -> StaticToolsImportResult:
+    """Register reviewed third-party definitions without running any container commands."""
+    with committing(session):
+        images = lock_and_get_all(session)
+        existing = {tool.uid for tool in tool_crud.get_all_by_uid(session, [t.uid for t in payload.custom_tools])}
+        pending = [tool for tool in payload.custom_tools if tool.uid not in existing]
+        required = {tool.image_uid for tool in pending}
+        by_uid = {image.uid: image for image in images}
+        by_url = {image.image.get_image(): image for image in images if image.image is not None}
+        new_images = []
+        for source in payload.images:
+            if source.uid not in required or source.uid in by_uid:
+                continue
+            url = source.image.get_image()
+            if url not in by_url:
+                image = ToolImage(**dict(source))
+                by_url[url] = image
+                new_images.append(image)
+            by_uid[source.uid] = by_url[url]
+
+        affected = _refresh_image_refs(session, [*images, *new_images]) if new_images else set()
+        session.add_all(new_images)
+        session.flush()
+        tools = []
+        for definition in pending:
+            _check_file_mounts(definition.file_mounts, definition.tool_type)
+            fields = dict(definition)
+            fields['image_uid'] = by_uid[definition.image_uid].uid
+            tools.append(ToolDefine(**fields))
+        tool_crud.insert_all(session, tools)
+        # Keep the index inputs detached so reading them after commit cannot start a transaction.
+        for row in [*tools, *new_images]:
+            session.expunge(row)
+
+    for uid in affected | {tool.uid for tool in tools}:
+        await tool_cache.invalidate_tool_projections(redis, uid)
+    if new_images:
+        with logger.catch(level='WARNING', message='Static import committed but image indexing failed'):
+            await index_images(new_images)
+    if tools:
+        with logger.catch(level='WARNING', message='Static import committed but tool indexing failed'):
+            await index_tools(tools)
+    return StaticToolsImportResult(
+        created_tools=[tool.uid for tool in tools],
+        created_images=[image.uid for image in new_images],
+        reused_tools=sorted(existing),
+    )
+
+
 async def create_tool(session: Session, tool_data: DockerToolCreate) -> ToolDefine:
     """Create a Docker tool, reusing or generating its help document, then index it."""
     _check_file_mounts(tool_data.file_mounts, tool_data.tool_type)
@@ -257,7 +325,7 @@ async def create_tool(session: Session, tool_data: DockerToolCreate) -> ToolDefi
     if image is None:
         raise ToolCatalogNotFoundError(_IMAGE_NOT_FOUND)
 
-    tags = list(tag_crud.get_all_by_id(session, tool_data.tag_ids))
+    tags = tag_crud.assignable_tags(session, tool_data.tag_ids)
     help_doc = doc_crud.get_by_command(session, tool_data.help_command, tool_data.image_uid)
 
     with committing(session):
@@ -320,12 +388,25 @@ async def update_tool(
         for field_name in tool_update.model_fields_set
         if field_name != 'tags'
     }
+    semantic_fields = {
+        'tool_type',
+        'image_uid',
+        'command_template',
+        'dynamic_params',
+        'immutable_static_params',
+        'modifiable_static_params',
+        'file_mounts',
+    }
+    changed = any(getattr(tool, key) != update_data[key] for key in semantic_fields & update_data.keys())
     for field_name, value in update_data.items():
         setattr(tool, field_name, value)
 
     if tool_update.tags is not None:
         existing_tag_ids = [tag.id for tag in tool_update.tags if tag.id != -1]
-        tool.tags = list(tag_crud.get_all_by_id(session, existing_tag_ids))
+        retained = [tag for tag in tool.tags if tag.name == PREBUILT_TAG_NAME and not changed]
+        tool.tags = tag_crud.assignable_tags(session, existing_tag_ids) + retained
+    elif changed:
+        tool.tags = [tag for tag in tool.tags if tag.name != PREBUILT_TAG_NAME]
 
     with committing(session):
         tool_crud.update(session, tool)

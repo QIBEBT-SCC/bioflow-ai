@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, NoReturn
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from starlette.status import HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND, HTTP_409_CONFLICT
 
@@ -49,6 +49,15 @@ from bioflow_ai.schemas.resource import (
     SampleUpdate,
 )
 from bioflow_ai.schemas.user_config import UserRole
+from bioflow_ai.schemas.workflow_package import (
+    ExportRequest,
+    ExportReview,
+    ExportSelection,
+    ImportOptions,
+    ImportResult,
+    ImportReview,
+    ProjectImportOptions,
+)
 from bioflow_ai.services.agents import artifacts as agent_artifact_service
 from bioflow_ai.services.file_preview.browser import serve_file
 from bioflow_ai.services.projects import file_mapping as project_file_mapping_service
@@ -56,6 +65,8 @@ from bioflow_ai.services.projects import project as project_service
 from bioflow_ai.services.projects import workflows as project_workflow_service
 from bioflow_ai.services.resource import sample as sample_service
 from bioflow_ai.services.workflow import runs
+from bioflow_ai.services.workflow.package import portable, standalone
+from bioflow_ai.services.workflow.package.archive import MAX_UPLOAD
 from bioflow_ai.utils.file.hash import calculate_file_md5
 
 router = APIRouter()
@@ -88,6 +99,45 @@ def new_project(
     """Create a new project."""
     project = project_service.create_project(session, project_prop, current_user.id)
     return ProjectCreateResult.model_validate(project)
+
+
+@contextmanager
+def _workflow_errors() -> Iterator[None]:
+    try:
+        yield
+    except runs.WorkflowRunNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+    except runs.WorkflowRunConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    except project_workflow_service.InvalidWorkflowError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@contextmanager
+def _package_errors() -> Iterator[None]:
+    with _workflow_errors():
+        try:
+            yield
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+
+@router.post('/from-package/inspect')
+def inspect_new_project(file: UploadFile, session: SessionDep, _current_user: MemberDep) -> ImportReview:
+    """Review an upload for a new, empty project."""
+    with _package_errors():
+        return portable.inspect_portable_import(session, file.file.read(MAX_UPLOAD + 1))
+
+
+@router.post('/from-package')
+def project_from_package(
+    file: UploadFile, options: Annotated[str, Form()], session: SessionDep, current_user: MemberDep
+) -> ImportResult:
+    """Import into a new private project owned by the caller."""
+    with _package_errors():
+        return portable.create_project_from_package(
+            session, current_user.id, file.file.read(MAX_UPLOAD + 1), ProjectImportOptions.model_validate_json(options)
+        )
 
 
 @router.post('/{project_id}/star')
@@ -550,18 +600,6 @@ async def get_project_sample_files(
 # ==================== Workflow Management Endpoints (Under Project) ====================
 
 
-@contextmanager
-def _workflow_errors() -> Iterator[None]:
-    try:
-        yield
-    except runs.WorkflowRunNotFoundError as error:
-        raise HTTPException(404, str(error)) from error
-    except runs.WorkflowRunConflictError as error:
-        raise HTTPException(409, str(error)) from error
-    except project_workflow_service.InvalidWorkflowError as error:
-        raise HTTPException(422, str(error)) from error
-
-
 @router.post('/{project_id}/workflows')
 def create_project_workflow(project_id: int, data: ProjectWorkflowCreate, session: SessionDep) -> uuid.UUID:
     """Create a project-owned graph."""
@@ -574,6 +612,46 @@ def import_template(project_id: int, data: ProjectWorkflowImport, session: Sessi
     """Copy a published snapshot."""
     with _workflow_errors():
         return project_workflow_service.import_template(session, project_id, data.template_uid).uid
+
+
+@router.post('/{project_id}/workflows/export/inspect')
+def inspect_workflow_export(project_id: int, options: ExportSelection, session: SessionDep) -> ExportReview:
+    """Review selected workflows and their upstream dependencies."""
+    with _package_errors():
+        return portable.inspect_project_export(session, project_id, options)
+
+
+@router.post('/{project_id}/workflows/export', response_class=Response)
+def export_workflows(project_id: int, options: ExportRequest, session: SessionDep) -> Response:
+    """Download a reviewed workflow package."""
+    with _package_errors():
+        if options.mode == 'standalone':
+            disposition, raw = standalone.build_standalone_export_zip(session, project_id, options)
+        else:
+            disposition, raw = portable.build_portable_export_zip(session, project_id, options)
+    return Response(
+        raw,
+        media_type='application/zip',
+        headers={'Content-Disposition': disposition, 'Cache-Control': 'private, no-store'},
+    )
+
+
+@router.post('/{project_id}/workflows/import/inspect')
+def inspect_workflow_import(project_id: int, file: UploadFile, session: SessionDep) -> ImportReview:
+    """Preview tool, resource and Mark bindings in the target project."""
+    with _package_errors():
+        return portable.inspect_portable_import(session, file.file.read(MAX_UPLOAD + 1), project_id)
+
+
+@router.post('/{project_id}/workflows/import/commit')
+def import_workflows(
+    project_id: int, file: UploadFile, options: Annotated[str, Form()], session: SessionDep
+) -> ImportResult:
+    """Recheck the uploaded archive and atomically save disabled workflows."""
+    with _package_errors():
+        return portable.commit_portable_import(
+            session, project_id, file.file.read(MAX_UPLOAD + 1), ImportOptions.model_validate_json(options)
+        )
 
 
 @router.get('/{project_id}/workflows/{workflow_uid}')

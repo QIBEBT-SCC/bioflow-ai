@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from bioflow_ai.models.tools import ToolTag
+from bioflow_ai.models.tools import PREBUILT_TAG_NAME, ToolTag
 
 
 def insert(session: Session, tag: ToolTag) -> ToolTag:
@@ -51,6 +51,11 @@ def get_all_by_id(session: Session, ids: list[int]) -> Sequence[ToolTag]:
     """Return all tool tags whose IDs are in the given list."""
     query = select(ToolTag).where(ToolTag.id.in_(ids))
     return session.scalars(query).all()
+
+
+def assignable_tags(session: Session, ids: list[int]) -> list[ToolTag]:
+    """Resolve user or agent choices without granting official provenance."""
+    return [tag for tag in get_all_by_id(session, ids) if tag.name != PREBUILT_TAG_NAME]
 
 
 def get_by_name(session: Session, name: str) -> ToolTag | None:
