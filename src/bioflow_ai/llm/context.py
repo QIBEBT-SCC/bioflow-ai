@@ -38,6 +38,12 @@ class ProjectContext(BaseContext):
     project_id: int
     workdir: str
     auto_approve: bool = False
+    subgraph_only: bool = False
+
+
+class AutoExecutorContext(ProjectContext):
+    agent_run_uid: str
+    execution_uid: str
 
 
 class WorkflowAssistantContext(ProjectContext):

@@ -14,10 +14,11 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 import bioflow_ai.crud.agent as agent_crud
+import bioflow_ai.crud.execution as execution_crud
 from bioflow_ai.core.auth import UserDep
 from bioflow_ai.infrastructure.database import SessionDep, engine
 from bioflow_ai.infrastructure.object_storage.files import ObjectStorageError
-from bioflow_ai.models.agent import AgentRun, AgentSession
+from bioflow_ai.models.agent import AgentSession
 from bioflow_ai.schemas.agent import (
     MAX_PDF_BYTES,
     TERMINAL_AGENT_RUN_STATUSES,
@@ -42,6 +43,7 @@ from bioflow_ai.schemas.agent import (
 from bioflow_ai.schemas.agent_artifact import AgentArtifactPublic
 from bioflow_ai.schemas.user_config import UserRole
 from bioflow_ai.services.agents import artifacts as agent_artifact_service
+from bioflow_ai.services.agents import execution_ledger
 from bioflow_ai.services.agents import sessions as agent_service
 from bioflow_ai.services.agents.chat_attachment import (
     MAX_SOURCE_BYTES,
@@ -96,18 +98,8 @@ def _session_public(session: SessionDep, agent_session: AgentSession) -> AgentSe
     latest_run = agent_crud.get_latest_run(session, agent_session.uid)
     if latest_run is not None:
         result.latest_run = AgentRunPublic.model_validate(latest_run)
+    result.has_waiting_execution = execution_crud.has_waiting_execution(session, agent_session.uid)
     return result
-
-
-def _dispatch_run(session: SessionDep, run: AgentRun, language: str | None = None) -> AgentRun:
-    from bioflow_ai.tasks.agent_run import execute_agent_run_task
-
-    try:
-        task = execute_agent_run_task.apply_async(args=(str(run.uid), language), queue='agent')
-    except Exception as error:
-        agent_service.mark_dispatch_failed(session, run, f'{type(error).__name__}: {error}')
-        raise HTTPException(status_code=503, detail='Unable to dispatch agent run.') from error
-    return agent_service.record_dispatch(session, run, task.id)
 
 
 @session_router.post('/images/prepare')
@@ -268,6 +260,21 @@ def get_agent_runs(
     return [AgentRunPublic.model_validate(run) for run in agent_service.list_runs(session, agent_session)]
 
 
+@session_router.post('/{session_uid}/pause-auto', status_code=status.HTTP_200_OK)
+def pause_session_auto_executions(
+    session_uid: uuid.UUID,
+    session: SessionDep,
+    current_user: UserDep,
+) -> dict[str, int]:
+    """Pause waiting auto-executions when the user switches back to manual execution mode."""
+    try:
+        agent_session = agent_service.get_owned_session(session, session_uid, current_user.id)
+    except agent_service.AgentServiceError as error:
+        _raise_service_error(error)
+    paused = execution_ledger.pause_session_executions(session, agent_session.uid)
+    return {'paused': paused}
+
+
 @session_router.post('/{session_uid}/runs', status_code=status.HTTP_202_ACCEPTED)
 def create_agent_run(
     session_uid: uuid.UUID,
@@ -299,7 +306,7 @@ def create_agent_run(
             node=data.node,
             language=data.language.value if data.language else None,
         )
-        run = _dispatch_run(session, run, data.language.value if data.language else None)
+        run = agent_service.dispatch_agent_run(session, run, data.language.value if data.language else None)
     except (agent_service.AgentServiceError, ObjectStorageError) as error:
         _raise_service_error(error)
     return AgentRunPublic.model_validate(run)
@@ -386,7 +393,7 @@ def resume_agent_run(
             payload={'resume': True, 'approved': data.approved, 'feedback': feedback},
             result_payload={'resume': {'approved': data.approved, 'feedback': feedback}},
         )
-        run = _dispatch_run(session, run, data.language.value if data.language else None)
+        run = agent_service.dispatch_agent_run(session, run, data.language.value if data.language else None)
     except agent_service.AgentServiceError as error:
         _raise_service_error(error)
     return AgentRunPublic.model_validate(run)
@@ -453,7 +460,13 @@ def retry_agent_run(
         )
         agent_session = agent_service.get_owned_session(session, old_run.session_uid, current_user.id)
         target = agent_crud.get_run_target(session, old_run.uid)
-        ds_target = agent_crud.get_run_downstream_target(session, old_run.uid)
+        workflow_uid = (
+            agent_crud.editor_target(session, old_run.uid)
+            if old_run.agent_name in {AgentName.WORKFLOW_EDITOR, AgentName.AUTO, AgentName.AUTO_EXECUTOR}
+            else None
+        )
+        # An executor can acquire a downstream target after starting from an upstream page.
+        ds_target = None if target or workflow_uid else agent_crud.get_run_downstream_target(session, old_run.uid)
         language = data.language.value if data and data.language else None
         run = agent_service.create_run(
             session,
@@ -461,9 +474,7 @@ def retry_agent_run(
             AgentName(old_run.agent_name),
             text,
             retry_of_uid=old_run.uid,
-            workflow_uid=agent_crud.editor_target(session, old_run.uid)
-            if old_run.agent_name in {AgentName.WORKFLOW_EDITOR, AgentName.AUTO}
-            else None,
+            workflow_uid=workflow_uid,
             source_run_uid=target.source_run_uid if target is not None else None,
             downstream_workflow_uid=ds_target.downstream_workflow_uid if ds_target is not None else None,
             images=images,
@@ -471,7 +482,7 @@ def retry_agent_run(
             node=node,
             language=language,
         )
-        run = _dispatch_run(session, run, language)
+        run = agent_service.dispatch_agent_run(session, run, language)
     except (agent_service.AgentServiceError, ObjectStorageError) as error:
         _raise_service_error(error)
     return AgentRunPublic.model_validate(run)

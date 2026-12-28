@@ -200,6 +200,8 @@ class EditorScopeMiddleware(AgentMiddleware[AgentState[Any], WorkflowEditorConte
 
 def build_workflow_editor(
     checkpointer: Optional[BaseCheckpointSaver] = None,
+    *,
+    nested: bool = False,
 ) -> CompiledStateGraph[Any, WorkflowEditorContext, Any, Any]:
     """Build the project workflow editor."""
     model = get_long_context_model()
@@ -217,7 +219,7 @@ def build_workflow_editor(
         ],
         system_prompt=EDITOR_SYSTEM,
         middleware=[
-            PendingUserInputMiddleware(close_inbox=True),
+            *([] if nested else [PendingUserInputMiddleware(close_inbox=True)]),
             EditorScopeMiddleware(),
             TodoMiddleware(),
             WorkflowEditorProgressMiddleware(),

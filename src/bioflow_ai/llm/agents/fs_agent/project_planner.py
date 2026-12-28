@@ -134,6 +134,7 @@ def _build_project_planner(
     *,
     system_prompt: str,
     allow_human_input: bool,
+    nested: bool = False,
     checkpointer: BaseCheckpointSaver | None,
 ) -> CompiledStateGraph[Any, ProjectContext, Any, Any]:
     tools = [
@@ -171,6 +172,7 @@ def _build_project_planner(
             ChatAttachmentMiddleware(),
             TokenStatisticMiddleware('project_planner', **metadata),
         ],
+        name='project_planner' if nested else None,
         state_schema=ProjectPlannerState,
         context_schema=ProjectContext,
         **kwargs,
@@ -179,11 +181,14 @@ def _build_project_planner(
 
 def build_project_planner(
     checkpointer: BaseCheckpointSaver | None = None,
+    *,
+    nested: bool = False,
 ) -> CompiledStateGraph[Any, ProjectContext, Any, Any]:
     """Build the interactive frontend project-planner agent."""
     return _build_project_planner(
         system_prompt=f'{SYSTEM_PROMPT}\n{FRONTEND_INTERACTION_PROMPT}',
         allow_human_input=True,
+        nested=nested,
         checkpointer=checkpointer,
     )
 

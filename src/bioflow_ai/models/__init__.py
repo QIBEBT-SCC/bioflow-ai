@@ -9,6 +9,7 @@ from bioflow_ai.models.agent import (
 from bioflow_ai.models.base import Base
 from bioflow_ai.models.code import CodeDefine
 from bioflow_ai.models.downstream import DownstreamNodeRun, DownstreamRun, DownstreamWorkflow
+from bioflow_ai.models.execution import ExecutionBatch, ExecutionRunBinding, ProjectExecution
 from bioflow_ai.models.notification import NotificationChannel, NotificationSubscription
 from bioflow_ai.models.project import Project, ProjectFileMapping, ProjectStar, ProjectTag, ProjectTagLink
 from bioflow_ai.models.resource import BioDb, File, ReferenceGenomes, Sample, SampleFiles
@@ -30,6 +31,8 @@ __all__ = [
     'DownstreamNodeRun',
     'DownstreamRun',
     'DownstreamWorkflow',
+    'ExecutionBatch',
+    'ExecutionRunBinding',
     'File',
     'LLMModel',
     'LLMProvider',
@@ -40,6 +43,7 @@ __all__ = [
     'NotificationChannel',
     'NotificationSubscription',
     'Project',
+    'ProjectExecution',
     'ProjectFileMapping',
     'ProjectStar',
     'ProjectTag',

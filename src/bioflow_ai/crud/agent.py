@@ -198,15 +198,20 @@ def list_recent_session_messages(
     return [(row[0], row[1]) for row in session.execute(statement).all()]
 
 
-def editor_target(session: Session, run_uid: uuid.UUID) -> uuid.UUID | None:
-    """Recover the immutable page target from the initial queue event, including on resume or retry."""
+def initial_payload(session: Session, run_uid: uuid.UUID) -> dict:
+    """Recover the initial page target or workflow wakeup even after a human interrupt."""
     event = session.scalar(
         select(AgentEvent)
         .where(AgentEvent.run_uid == run_uid, AgentEvent.event_type == AgentEventType.QUEUED.value)
         .order_by(AgentEvent.id)
         .limit(1)
     )
-    value = event.payload.get('workflow_uid') if event else None
+    return event.payload if event else {}
+
+
+def editor_target(session: Session, run_uid: uuid.UUID) -> uuid.UUID | None:
+    """Recover the immutable workflow selection."""
+    value = initial_payload(session, run_uid).get('workflow_uid')
     return uuid.UUID(value) if value else None
 
 

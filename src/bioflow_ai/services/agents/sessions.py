@@ -72,14 +72,18 @@ RETRY_TARGET_NOT_FOUND_ERROR = 'The run being replaced does not exist in this se
 RETRY_TARGET_STATUS_ERROR = 'Only failed or cancelled runs can be retried.'
 ACTIVE_RUN_CONSTRAINT = 'uq_agent_runs_one_active_per_session'
 WORKFLOW_RUN_TARGET_REQUIRED_ERROR = 'workflow-assistant requires source_run_uid.'
-WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR = 'source_run_uid is only valid for auto, workflow-assistant and workflow-editor.'
-DOWNSTREAM_TARGET_NOT_ALLOWED_ERROR = 'downstream_workflow_uid is only valid for auto and downstream-builder.'
+WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR = (
+    'source_run_uid is only valid for auto, auto-executor, workflow-assistant and workflow-editor.'
+)
+DOWNSTREAM_TARGET_NOT_ALLOWED_ERROR = (
+    'downstream_workflow_uid is only valid for auto, auto-executor and downstream-builder.'
+)
 DOWNSTREAM_NOT_FOUND_ERROR = 'Downstream workflow not found.'
 DOWNSTREAM_ACTIVE_RUN_ERROR = (
     'The target downstream workflow currently has an active run. '
     'Please wait for it to finish or cancel it before starting the downstream agent.'
 )
-NODE_AGENT_ERROR = 'Node attachments are only supported by auto, workflow-assistant and workflow-editor.'
+NODE_AGENT_ERROR = 'Node attachments are only supported by auto, auto-executor, workflow-assistant and workflow-editor.'
 NODE_STALE_ERROR = 'The workflow run has been re-executed. Remove the old node attachment and add it again.'
 PROJECT_NOT_FOUND_ERROR = 'Project not found.'
 AGENT_RESOURCE_NOT_FOUND_ERROR = 'Agent resource not found.'
@@ -127,7 +131,8 @@ class QueuedAgentInput(BaseModel):
     text: str
 
 
-def _is_active_run_integrity_error(error: IntegrityError) -> bool:
+def is_active_run_integrity_error(error: IntegrityError) -> bool:
+    """Identify a collision with the per-session active run constraint."""
     diagnostic = getattr(error.orig, 'diag', None)
     return getattr(diagnostic, 'constraint_name', None) == ACTIVE_RUN_CONSTRAINT
 
@@ -234,18 +239,22 @@ def create_run(
         raise AgentServiceError(message, status_code=422)
     if workflow_uid is not None:
         if (
-            agent_name not in {AgentName.AUTO, AgentName.WORKFLOW_EDITOR}
+            agent_name not in {AgentName.AUTO, AgentName.AUTO_EXECUTOR, AgentName.WORKFLOW_EDITOR}
             or source_run_uid is not None
             or downstream_workflow_uid is not None
             or agent_session.project_id is None
         ):
-            message = 'workflow_uid requires auto or workflow-editor without another target.'
+            message = 'workflow_uid requires auto, auto-executor or workflow-editor without another target.'
             raise AgentServiceError(message, status_code=422)
         if not project_workflow_crud.exists(session, agent_session.project_id, workflow_uid):
             raise AgentServiceError(PROJECT_NOT_FOUND_ERROR, status_code=404)
     prepared_node = None
     requires_target = agent_name == AgentName.WORKFLOW_ASSISTANT or node is not None
-    allows_target = requires_target or agent_name in {AgentName.AUTO, AgentName.WORKFLOW_EDITOR}
+    allows_target = requires_target or agent_name in {
+        AgentName.AUTO,
+        AgentName.AUTO_EXECUTOR,
+        AgentName.WORKFLOW_EDITOR,
+    }
     if source_run_uid is not None:
         if not allows_target:
             raise AgentServiceError(WORKFLOW_RUN_TARGET_NOT_ALLOWED_ERROR, status_code=422)
@@ -257,7 +266,7 @@ def create_run(
     elif requires_target:
         raise AgentServiceError(WORKFLOW_RUN_TARGET_REQUIRED_ERROR, status_code=422)
     if downstream_workflow_uid is not None:
-        if agent_name not in {AgentName.AUTO, AgentName.DOWNSTREAM_BUILDER}:
+        if agent_name not in {AgentName.AUTO, AgentName.AUTO_EXECUTOR, AgentName.DOWNSTREAM_BUILDER}:
             raise AgentServiceError(DOWNSTREAM_TARGET_NOT_ALLOWED_ERROR, status_code=422)
         if agent_session.project_id is None:
             raise AgentServiceError(GLOBAL_SCOPE_ERROR, status_code=422)
@@ -344,7 +353,7 @@ def create_run(
                 agent_session.title = (first or (prepared or prepared_pdfs)[0].filename)[:80]
             agent_session.update_time = now
     except IntegrityError as error:
-        if _is_active_run_integrity_error(error):
+        if is_active_run_integrity_error(error):
             raise AgentServiceError(ACTIVE_RUN_ERROR, status_code=409) from error
         raise
     session.refresh(run)
@@ -378,6 +387,19 @@ def _resolve_node(session: Session, run: WorkflowRun, node: WorkflowNodeReferenc
         node_type=saved.type,
         subgraph_labels=[str(item.data.get('name') or item.id) for item in containers],
     )
+
+
+def dispatch_agent_run(session: Session, run: AgentRun, language: str | None = None) -> AgentRun:
+    """Publish a committed agent run and record its Celery task id."""
+    from bioflow_ai.tasks.agent_run import execute_agent_run_task
+
+    try:
+        task = execute_agent_run_task.apply_async(args=(str(run.uid), language), queue='agent')
+    except Exception as error:
+        mark_dispatch_failed(session, run, f'{type(error).__name__}: {error}')
+        message = 'Unable to dispatch agent run.'
+        raise AgentServiceError(message, status_code=503) from error
+    return record_dispatch(session, run, task.id)
 
 
 def record_dispatch(session: Session, run: AgentRun, celery_task_id: str) -> AgentRun:
@@ -444,6 +466,10 @@ def transition_run(
             run.heartbeat_at = now
         if status in {AgentRunStatus.CANCELLED, AgentRunStatus.COMPLETED, AgentRunStatus.FAILED}:
             run.end_time = now
+            if run.agent_name == AgentName.AUTO_EXECUTOR:
+                from bioflow_ai.services.agents.execution_ledger import finish_execution_turn
+
+                finish_execution_turn(session, run)
         agent_crud.insert_event(
             session,
             AgentEvent(

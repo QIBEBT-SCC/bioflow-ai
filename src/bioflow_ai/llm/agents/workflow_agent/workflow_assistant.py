@@ -51,6 +51,8 @@ SYSTEM_PROMPT = """你是工作流助手，根据用户当前的问题，读取�
 
 def build_workflow_assistant(
     checkpointer: Optional['BaseCheckpointSaver'] = None,
+    *,
+    nested: bool = False,
 ) -> 'CompiledStateGraph[Any, WorkflowAssistantContext, Any, Any]':
     """Build the workflow run assistant with optional diagnosis skills."""
     model = get_high_performance_model()
@@ -62,7 +64,7 @@ def build_workflow_assistant(
             run_manager,
             workflow_manager,
             read_node_memory,
-            write_node_memory,
+            *([] if nested else [write_node_memory]),
             view_image,
             write_diagnosis,
         ],
