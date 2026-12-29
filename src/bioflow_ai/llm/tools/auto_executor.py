@@ -124,7 +124,7 @@ def list_project_samples(runtime: ToolRuntime[AutoExecutorContext]) -> list[dict
 
 @tool
 async def plan_project(request: str, runtime: ToolRuntime[AutoExecutorContext]) -> dict[str, Any]:
-    """Register project inputs and samples or prepare a plan with interactive human approval."""
+    """Delegate sample/file registration (SAMPLES.md), analysis planning (PLAN.md) and plan confirmation in one call."""
     ctx = runtime.context
     values = await build_project_planner(nested=True).ainvoke(
         {'messages': [HumanMessage(content=request)]}, context=ctx
