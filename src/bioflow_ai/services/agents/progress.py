@@ -5,7 +5,6 @@ from bioflow_ai.downstream_runtime.fingerprint import compute_workspace_revision
 from bioflow_ai.models.agent import AgentRun
 from bioflow_ai.schemas.agent import AgentName
 from bioflow_ai.utils.jsonable import to_json_object
-from bioflow_ai.utils.llm.artifacts import trailing_tool_artifacts
 
 PROJECT_PLANNER_PROGRESS_KEYS = (
     'planner_list_project_samples',
@@ -143,9 +142,6 @@ def result_payload(
         return editor_result(run.project_id, values, context)
     if run.agent_name == AgentName.AUTO_EXECUTOR:
         result['execution_uid'] = context.execution_uid
-        for artifact in trailing_tool_artifacts(values.get('messages', ())):
-            if 'execution_status' in artifact:
-                result.update(execution_status=artifact['execution_status'], batch_uid=artifact['batch_uid'])
     elif run.agent_name == AgentName.TOOL_GENERATOR.value:
         if tool_uid := values.get('tool_uid'):
             uid = str(tool_uid)

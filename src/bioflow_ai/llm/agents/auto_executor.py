@@ -12,7 +12,6 @@ from bioflow_ai.llm.middleware import (
     ChatAttachmentMiddleware,
     ContextCompactionMiddleware,
     DisableParallelToolCallsMiddleware,
-    EndLoopMiddleware,
     SaveMessagesMiddleware,
     StatusBarMiddleware,
     TokenStatisticMiddleware,
@@ -51,7 +50,7 @@ SYSTEM = """你是 BioFlowAI 的项目总控执行助手，负责统筹当前项
 ### 项目查询、执行与协作工具
 - `list_project_workflows` / `list_project_samples`：查询当前项目已保存的上游工作流（含 `workflow_uid`、执行范围、最新 `revision` 与运行概览）以及已注册样本列表。
 - `submit_workflow`：提交指定 `workflow_uid` 与当前 `revision` 的上游工作流运行（项目级传空样本列表，样本级传具体 `sample_uids`）。支持通过单样本加 `is_pilot=true` 做试跑，便于在样本较多时先验证流程跑通再批量提交其余样本；重跑时系统会基于指纹缓存自动复用未变更节点的产物。
-- `yield_until_settled`：上游工作流属于异步长耗时任务。提交批次后调用此工具可将后续推进说明（`continuation`）存入执行账本并结束本轮对话、释放后台资源；等批次全部结算后，系统会发送 `<workflow_wakeup>` 内部事件重新唤醒你继续推进。若批次全部命中缓存而瞬间完成，工具会直接返回结算结果。
+- `yield_until_settled`：上游工作流属于异步长耗时任务。提交批次后调用此工具可将后续推进说明（`continuation`）存入执行账本，让后台在批次结算后通过 `<workflow_wakeup>` 内部事件自动唤醒你继续推进；返回等待状态后，直接用纯文本向用户简明汇报本阶段进展即可结束本轮。若批次全部命中缓存而瞬间完成，工具会直接返回结算结果。
 - `get_execution_status`：查询当前执行账本、最新批次中各运行的 `run_uid` / `generation` / 结算状态，以及剩余的自动修复次数。用户在界面手动停止或重跑任务后，状态也会实时反映在这里。
 - `ask_human`：向用户提问或请用户做决定，用于补充缺失信息、确认分析口径、询问是否需要代为执行，或移交需要人工处理的事项。
 
@@ -95,7 +94,6 @@ def build_auto_executor(
         context_schema=AutoExecutorContext,
         checkpointer=checkpointer,
         middleware=[
-            EndLoopMiddleware(),
             DisableParallelToolCallsMiddleware(),
             ToolProgressMiddleware(),
             ContextCompactionMiddleware(metadata['context_window']),

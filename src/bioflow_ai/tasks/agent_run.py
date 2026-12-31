@@ -526,18 +526,6 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                 if run is None:
                     return
                 result, changes = result_payload(run, execution.values, context)
-                if result.get('execution_status') == ExecutionStatus.WAITING_WORKFLOW:
-                    final_text = (
-                        '工作流已提交。运行结束后我会继续。'
-                        if language != 'en'
-                        else 'Workflow submitted. I will continue when it settles.'
-                    )
-                elif result.get('execution_status') == ExecutionStatus.PAUSED:
-                    final_text = (
-                        '运行已停止或被替换。自动执行已暂停。'
-                        if language != 'en'
-                        else 'Execution paused because a run was cancelled or replaced.'
-                    )
                 if final_text:
                     agent_service.add_assistant_message(session, run, final_text)
 

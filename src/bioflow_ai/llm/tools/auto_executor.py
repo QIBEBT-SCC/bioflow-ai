@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
 
-import orjson
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
@@ -47,7 +46,6 @@ from bioflow_ai.services.agents.workflow_assistant import prepare_workflow_assis
 from bioflow_ai.services.agents.workflow_editor import prepare_editor
 from bioflow_ai.services.workflow.runs import WorkflowRunConflictError, WorkflowRunNotFoundError
 from bioflow_ai.utils.file.paths import to_safe_path_segment
-from bioflow_ai.utils.llm.artifacts import END_LOOP_ARTIFACT_KEY
 
 
 def _call_id(runtime: ToolRuntime[AutoExecutorContext]) -> str:
@@ -272,22 +270,21 @@ def get_execution_status(runtime: ToolRuntime[AutoExecutorContext]) -> dict[str,
         return result
 
 
-@tool(response_format='content_and_artifact')
+@tool
 def yield_until_settled(
     batch_uid: UUID, continuation: str, runtime: ToolRuntime[AutoExecutorContext]
-) -> tuple[str, dict[str, Any]]:
-    """End this turn while a batch runs. Include remaining sample ids and next steps in continuation."""
+) -> dict[str, Any]:
+    """Register background wait for a running batch (include remaining samples/next steps), or return immediately if settled."""
     with Session(engine) as session, session.begin():
         execution = _execution(session, runtime.context)
         if execution.active_batch_uid != batch_uid:
-            return 'Unknown current batch. Check execution status.', {}
+            return {'error': 'Unknown current batch. Check execution status.'}
         result = mark_waiting_workflow(session, execution, continuation)
-        stop = execution.status in {ExecutionStatus.WAITING_WORKFLOW, ExecutionStatus.PAUSED}
-        return orjson.dumps(result).decode(), {
-            END_LOOP_ARTIFACT_KEY: stop,
-            'execution_status': result['status'],
-            'batch_uid': str(batch_uid),
-        }
+        if execution.status in {ExecutionStatus.WAITING_WORKFLOW, ExecutionStatus.PAUSED}:
+            result['note'] = (
+                'Background wait registered. Briefly summarize this stage for the user in plain text and end this turn.'
+            )
+        return result
 
 
 def _has_unfinished_samples(session: Session, project_id: int, workflow_uid: UUID) -> bool:
