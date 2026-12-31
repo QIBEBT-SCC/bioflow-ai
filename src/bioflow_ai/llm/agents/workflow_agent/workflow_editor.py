@@ -198,6 +198,12 @@ class EditorScopeMiddleware(AgentMiddleware[AgentState[Any], WorkflowEditorConte
         return result
 
 
+NESTED_EDITOR_NOTE = """
+## 子任务协作说明
+当前你作为上层项目总控助手的子任务运行。若遇到超出你当前上下文或能力范围的诉求，或当前编辑任务不再需要继续，直接调用 `workflow_manager(action="save", params={"mode":"no_change","summary":"..."})` 结束本轮并在摘要中说明情况，交回上层助手处理。
+"""
+
+
 def build_workflow_editor(
     checkpointer: Optional[BaseCheckpointSaver] = None,
     *,
@@ -206,6 +212,7 @@ def build_workflow_editor(
     """Build the project workflow editor."""
     model = get_long_context_model()
     metadata = cast('LLMMetadata', model.metadata)
+    system_prompt = f'{EDITOR_SYSTEM}\n{NESTED_EDITOR_NOTE}' if nested else EDITOR_SYSTEM
     return create_agent(
         model,
         [
@@ -217,7 +224,7 @@ def build_workflow_editor(
             ask_human,
             run_manager,
         ],
-        system_prompt=EDITOR_SYSTEM,
+        system_prompt=system_prompt,
         middleware=[
             *([] if nested else [PendingUserInputMiddleware(close_inbox=True)]),
             EditorScopeMiddleware(),
