@@ -6,6 +6,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, ConfigDict
 
+from bioflow_ai.llm.agents.auto_executor import build_auto_executor
 from bioflow_ai.llm.agents.fs_agent.downstream_builder import build_downstream_builder
 from bioflow_ai.llm.agents.fs_agent.project_planner import build_project_planner
 from bioflow_ai.llm.agents.tool_agent import CreateToolAgent
@@ -14,6 +15,7 @@ from bioflow_ai.llm.agents.workflow_agent.workflow_editor import build_workflow_
 from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
 
 RouteTask = Literal[
+    'auto-executor',
     'workflow-editor',
     'workflow-assistant',
     'downstream-builder',
@@ -39,6 +41,7 @@ class AgentSpec(BaseModel):
 
 
 AGENTS: dict[RouteTask, AgentSpec] = {
+    'auto-executor': AgentSpec(description='Build, run and repair project workflows.', factory=build_auto_executor),
     'workflow-editor': AgentSpec(
         description='Create, edit and repair upstream project workflows.',
         factory=build_workflow_editor,

@@ -39,6 +39,7 @@ from bioflow_ai.infrastructure.redis.client import (
 )
 from bioflow_ai.llm.checkpoint import open_checkpointer
 from bioflow_ai.schemas.user_config import UserRole
+from bioflow_ai.services.agents.execution_wakeup import ExecutionWakeupDispatcher
 from bioflow_ai.services.notification.gateway import NotificationGateway
 from bioflow_ai.services.workflow.dispatcher import WorkflowDispatcher
 from bioflow_ai.services.workflow.events import WorkflowEvents
@@ -63,9 +64,12 @@ async def lifespan(main_app: FastAPI):  # noqa: ANN201, D103
     main_app.state.workflow_events = workflow_events
     dispatcher = WorkflowDispatcher()
     dispatcher.start()
+    wakeup = ExecutionWakeupDispatcher()
+    wakeup.start()
 
     yield
 
+    wakeup.stop()
     dispatcher.stop()
     await workflow_events.close()
     await notification_gateway.close()

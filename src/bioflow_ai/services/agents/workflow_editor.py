@@ -49,12 +49,13 @@ def prepare_editor(
     current: HumanMessage,
     *,
     resumed: bool,
+    workflow_uid: uuid.UUID | None = None,
 ) -> tuple[WorkflowEditorContext, dict[str, Any] | None]:
     """Keep run evidence separate from the live workflow opened by the editor."""
     if run.project_id is None:
         msg = 'Editor requires a project.'
         raise ValueError(msg)
-    uid = editor_target(session, run.uid)
+    uid = workflow_uid or editor_target(session, run.uid)
     path: list[str] = []
     source = session.get(WorkflowRun, source_uid) if source_uid else None
     if source_uid and (source is None or source.project_id != run.project_id):

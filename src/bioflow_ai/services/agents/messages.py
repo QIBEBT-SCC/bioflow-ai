@@ -14,7 +14,13 @@ from sqlalchemy.orm import Session
 import bioflow_ai.crud.agent as agent_crud
 from bioflow_ai.llm.models import get_long_context_model
 from bioflow_ai.models.agent import AgentEvent, AgentRun
-from bioflow_ai.schemas.agent import AgentEventType, AgentRunStatus, ImageMessagePart, WorkflowNodeMessagePart
+from bioflow_ai.schemas.agent import (
+    AgentEventType,
+    AgentName,
+    AgentRunStatus,
+    ImageMessagePart,
+    WorkflowNodeMessagePart,
+)
 from bioflow_ai.services.agents.chat_attachment import image_reference_content
 from bioflow_ai.utils.observability.token_usage import store_token_usage
 
@@ -142,6 +148,15 @@ def load_langchain_messages(session: Session, run: AgentRun) -> tuple[list[BaseM
             history.append(converted)
             if message.run_uid == run.uid and current is None:
                 current = converted
+    if run.agent_name == AgentName.AUTO_EXECUTOR and (
+        wakeup := agent_crud.initial_payload(session, run.uid).get('wakeup_payload')
+    ):
+        # Internal input exists only in the model context, never in the user message journal.
+        current = HumanMessage(
+            content='<workflow_wakeup>' + orjson.dumps(wakeup).decode() + '</workflow_wakeup>',
+            additional_kwargs={'wakeup_payload': wakeup},
+        )
+        history.append(current)
     if current is None:
         raise ValueError(MISSING_INPUT_ERROR)
     return history, current

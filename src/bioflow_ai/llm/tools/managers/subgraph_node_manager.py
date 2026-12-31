@@ -119,9 +119,9 @@ async def subgraph_node_manager(action: str, params: dict[str, Any], runtime: To
         params: Parameters for the selected action.
     """
     operations = VALID_OPERATES
-    if isinstance(runtime.context, WorkflowEditorContext) and not runtime.context.delegate_human_requests:
+    if isinstance(runtime.context, WorkflowEditorContext) and not runtime.context.subgraph_only:
         operations = {**VALID_OPERATES, **EMBEDDED_ACTIONS}
-    elif runtime.context.delegate_human_requests:
+    elif runtime.context.subgraph_only:
         operations = {key: value for key, value in VALID_OPERATES.items() if key != 'create'}
     query = parse_action(action, params, operations, runtime.tool_call_id)
     if isinstance(query, Command):
@@ -246,7 +246,7 @@ async def _create(
         'subgraph_purpose': purpose,
         'subgraph_creation_id': f'{workflow_thread_id(runtime.config)}:{runtime.tool_call_id}',
     }
-    child_context = runtime.context.model_copy(update={'delegate_human_requests': True})
+    child_context = runtime.context.model_copy(update={'delegate_human_requests': True, 'subgraph_only': True})
     response = await child.ainvoke(initial, context=child_context)
     if (parent_request := parent_handoff_request(response.get('messages', ()))) is not None:
         return _message(runtime, f'Subgraph creation needs parent action: {parent_request or "unknown issue"}')

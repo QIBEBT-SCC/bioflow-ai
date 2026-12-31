@@ -182,7 +182,7 @@ async def workflow_manager(action: str, params: dict[str, Any], runtime: ToolRun
     context = runtime.context
     if isinstance(context, WorkflowAssistantContext):
         allowed = PROJECT_READS
-    elif isinstance(context, WorkflowEditorContext) and not context.delegate_human_requests:
+    elif isinstance(context, WorkflowEditorContext) and not context.subgraph_only:
         allowed = VALID_OPERATES
     else:
         allowed = PANEL_ACTIONS
@@ -215,7 +215,7 @@ async def workflow_manager(action: str, params: dict[str, Any], runtime: ToolRun
         action in PANEL_ACTIONS
         and isinstance(context, WorkflowEditorContext)
         and not runtime.state.get('active_workflow_id')
-        and not context.delegate_human_requests
+        and not context.subgraph_only
     ):
         return _message(runtime, 'Open or create a workflow first.')
     if action == 'view_workflow':

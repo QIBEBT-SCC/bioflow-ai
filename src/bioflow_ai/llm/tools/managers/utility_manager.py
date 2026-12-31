@@ -162,7 +162,7 @@ async def utility_node_manager(action: str, params: dict[str, Any], runtime: Too
         action: Action to be performed.
         params: Parameters used in the action.
     """
-    can_edit_code = isinstance(runtime.context, WorkflowEditorContext) and not runtime.context.delegate_human_requests
+    can_edit_code = isinstance(runtime.context, WorkflowEditorContext) and not runtime.context.subgraph_only
     valid_operates = {**VALID_OPERATES, **EDITOR_ONLY_OPERATES} if can_edit_code else VALID_OPERATES
     query = parse_action(action, params, valid_operates, runtime.tool_call_id)
     if isinstance(query, Command):

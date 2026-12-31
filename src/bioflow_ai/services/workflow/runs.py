@@ -194,6 +194,41 @@ def _create_or_rerun_project_run(
     return run
 
 
+def create_project_runs_in_session(
+    session: Session,
+    *,
+    project_id: int,
+    project_name: str,
+    workflow: ProjectWorkflow,
+    samples: Sequence[Sample | None],
+    current_user: CurrentUser,
+    run_name_prefix: str | None,
+) -> list[WorkflowRun]:
+    """Compile the requested generations without committing the caller's transaction."""
+    workflow_uid = workflow.uid
+    revision = workflow.revision
+    runs: list[WorkflowRun] = []
+    locked = project_workflow_crud.get(session, project_id, workflow_uid, lock=True)
+    if locked is None:
+        message = 'Workflow not found in this project'
+        raise WorkflowRunNotFoundError(message)
+    if not locked.enabled or locked.revision != revision:
+        message = 'Workflow is disabled or changed. Refresh before running.'
+        raise WorkflowRunConflictError(message)
+    for sample in samples:
+        run = _create_or_rerun_project_run(
+            session,
+            project_id=project_id,
+            project_name=project_name,
+            workflow=locked,
+            current_user=current_user,
+            sample=sample,
+            run_name_prefix=run_name_prefix,
+        )
+        runs.append(run)
+    return runs
+
+
 def create_project_runs(
     session: Session,
     *,
@@ -205,29 +240,17 @@ def create_project_runs(
     run_name_prefix: str | None,
 ) -> WorkflowRunResult:
     """Atomically create or rerun all requested sample/project generations."""
-    workflow_uid = workflow.uid
-    revision = workflow.revision
-    run_uids: list[uuid.UUID] = []
     with committing(session):
-        locked = project_workflow_crud.get(session, project_id, workflow_uid, lock=True)
-        if locked is None:
-            message = 'Workflow not found in this project'
-            raise WorkflowRunNotFoundError(message)
-        if not locked.enabled or locked.revision != revision:
-            message = 'Workflow is disabled or changed. Refresh before running.'
-            raise WorkflowRunConflictError(message)
-        for sample in samples:
-            run = _create_or_rerun_project_run(
-                session,
-                project_id=project_id,
-                project_name=project_name,
-                workflow=locked,
-                current_user=current_user,
-                sample=sample,
-                run_name_prefix=run_name_prefix,
-            )
-            run_uids.append(run.uid)
-
+        runs = create_project_runs_in_session(
+            session,
+            project_id=project_id,
+            project_name=project_name,
+            workflow=workflow,
+            samples=samples,
+            current_user=current_user,
+            run_name_prefix=run_name_prefix,
+        )
+        run_uids = [run.uid for run in runs]
     return WorkflowRunResult(run_uids=run_uids, count=len(run_uids))
 
 

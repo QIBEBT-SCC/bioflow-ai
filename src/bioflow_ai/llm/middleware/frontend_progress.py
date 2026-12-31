@@ -354,6 +354,15 @@ def _agent_tool_details(name: str, args: Mapping[str, Any], state: Any = None) -
     if name in {
         'ask_human',
         'write_diagnosis',
+        'list_project_workflows',
+        'list_project_samples',
+        'plan_project',
+        'edit_workflow',
+        'build_downstream',
+        'inspect_workflow_run',
+        'submit_workflow',
+        'get_execution_status',
+        'yield_until_settled',
         'read_node_memory',
         'write_node_memory',
     }:

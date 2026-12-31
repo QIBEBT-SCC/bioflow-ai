@@ -13,6 +13,7 @@ MAX_PDF_BYTES = 20 * 1024 * 1024
 
 class AgentName(StrEnum):
     AUTO = 'auto'
+    AUTO_EXECUTOR = 'auto-executor'
     WORKFLOW_EDITOR = 'workflow-editor'
     WORKFLOW_ASSISTANT = 'workflow-assistant'
     DOWNSTREAM_BUILDER = 'downstream-builder'
@@ -20,7 +21,9 @@ class AgentName(StrEnum):
     TOOL_GENERATOR = 'tool-generator'
 
 
-NODE_SUPPORTED_AGENTS = frozenset({AgentName.AUTO, AgentName.WORKFLOW_EDITOR, AgentName.WORKFLOW_ASSISTANT})
+NODE_SUPPORTED_AGENTS = frozenset(
+    {AgentName.AUTO, AgentName.AUTO_EXECUTOR, AgentName.WORKFLOW_EDITOR, AgentName.WORKFLOW_ASSISTANT}
+)
 
 
 class UserLanguage(StrEnum):
@@ -157,6 +160,7 @@ class AgentSessionPublic(BaseModel):
     create_time: datetime
     update_time: datetime
     latest_run: AgentRunPublic | None = None
+    has_waiting_execution: bool = False
 
 
 class AgentSessionPage(BaseModel):
@@ -217,23 +221,26 @@ class AgentRunCreate(AgentLanguagePreference):
             message = 'A non-empty text request is required'
             raise ValueError(message)
         if self.node is not None and self.agent_name not in NODE_SUPPORTED_AGENTS:
-            message = 'Node attachments are only supported by auto, workflow-assistant and workflow-editor.'
+            message = (
+                'Node attachments are only supported by auto, auto-executor, workflow-assistant and workflow-editor.'
+            )
             raise ValueError(message)
         if self.workflow_uid is not None and (
-            self.agent_name not in {AgentName.AUTO, AgentName.WORKFLOW_EDITOR}
+            self.agent_name not in {AgentName.AUTO, AgentName.AUTO_EXECUTOR, AgentName.WORKFLOW_EDITOR}
             or self.source_run_uid is not None
             or self.downstream_workflow_uid is not None
         ):
-            message = 'workflow_uid requires auto or workflow-editor without another target.'
+            message = 'workflow_uid requires auto, auto-executor or workflow-editor without another target.'
             raise ValueError(message)
         if self.source_run_uid is not None and self.downstream_workflow_uid is not None:
             message = 'source_run_uid and downstream_workflow_uid cannot both be provided.'
             raise ValueError(message)
         if self.downstream_workflow_uid is not None and self.agent_name not in {
             AgentName.AUTO,
+            AgentName.AUTO_EXECUTOR,
             AgentName.DOWNSTREAM_BUILDER,
         }:
-            message = 'downstream_workflow_uid is only supported by auto and downstream-builder.'
+            message = 'downstream_workflow_uid is only supported by auto, auto-executor and downstream-builder.'
             raise ValueError(message)
         return self
 

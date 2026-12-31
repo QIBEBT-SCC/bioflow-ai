@@ -5,26 +5,24 @@ from pathlib import Path
 from typing import Any
 
 from celery import Task
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from loguru import logger
 from sqlalchemy.orm import Session
 
 import bioflow_ai.crud.agent as agent_crud
-import bioflow_ai.crud.downstream as downstream_crud
 from bioflow_ai.core.config import get_settings
-from bioflow_ai.downstream_runtime.fingerprint import compute_env_hash, compute_workspace_revision
 from bioflow_ai.infrastructure.database import engine
 from bioflow_ai.llm.checkpoint import open_checkpointer
 from bioflow_ai.llm.context import (
+    AutoExecutorContext,
     CreateToolContext,
     DownstreamBuilderContext,
     ProjectContext,
     WorkflowAssistantContext,
 )
-from bioflow_ai.models.agent import AgentRun, AgentRunDownstreamTarget
-from bioflow_ai.models.downstream import DownstreamRun
+from bioflow_ai.models.agent import AgentRun
 from bioflow_ai.models.workflow import WorkflowRun
 from bioflow_ai.runtime.celery_app import celery_app
 from bioflow_ai.runtime.worker_loop import run_in_worker_loop
@@ -34,26 +32,18 @@ from bioflow_ai.schemas.agent import (
     AgentName,
     AgentRunStatus,
 )
-from bioflow_ai.schemas.downstream import (
-    DownstreamRunStatus,
-    DownstreamTriggerMode,
-    DownstreamWorkflowCreate,
-)
+from bioflow_ai.schemas.execution import ExecutionStatus
 from bioflow_ai.schemas.notification import NotificationEventType
-from bioflow_ai.services._transaction import committing
 from bioflow_ai.services.agents import sessions as agent_service
-from bioflow_ai.services.agents.downstream_builder import prepare_downstream_builder_input
+from bioflow_ai.services.agents.downstream_builder import finalize_downstream_step, prepare_downstream_builder_run
 from bioflow_ai.services.agents.execution import AGENTS, execute_agent_graph
+from bioflow_ai.services.agents.execution_ledger import get_or_create_execution
 from bioflow_ai.services.agents.messages import load_langchain_messages, wrap_request
 from bioflow_ai.services.agents.progress import ProgressScopes, result_payload
 from bioflow_ai.services.agents.router import RoutingContext, prepare_routing_context, resolve_route_decision
 from bioflow_ai.services.agents.sessions import WORKFLOW_INPUT_RUN_KEY
 from bioflow_ai.services.agents.workflow_assistant import prepare_workflow_assistant_input
 from bioflow_ai.services.agents.workflow_editor import prepare_editor
-from bioflow_ai.services.downstream import workflow as downstream_service
-from bioflow_ai.services.downstream.events import publish_downstream_event, publish_workspace_changed
-from bioflow_ai.services.downstream.execution import finalize_agent_step_run
-from bioflow_ai.services.downstream.workspace import list_available_inputs
 from bioflow_ai.services.notification.events import format_duration, notify
 from bioflow_ai.services.workflow.diagnosis import load_latest_diagnosis_report
 from bioflow_ai.utils.observability.execution_logging import AgentRunLogger
@@ -201,140 +191,9 @@ def _heartbeat_until_stopped(
             return
 
 
-def _prepare_downstream_builder_run(
-    *,
-    run_uid: uuid.UUID,
-    owner_id: int,
-    project_id: int,
-    project_path: Path,
-    resolved_project_path: str,
-    language: str | None,
-    history: list[BaseMessage],
-    current_message: HumanMessage,
-    resume_payload: Any,
-) -> tuple[DownstreamBuilderContext, uuid.UUID, uuid.UUID, Path, Command | dict[str, Any] | None] | None:
-    with Session(engine) as session:
-        run = agent_crud.get_run(session, run_uid)
-        if run is None:
-            return None
-
-        target = agent_crud.get_run_downstream_target(session, run.uid)
-        if target is None:
-            target = agent_crud.get_latest_session_downstream_target(session, run.session_uid)
-
-        wf = (
-            downstream_crud.get_project_workflow(session, project_id, target.downstream_workflow_uid)
-            if target is not None
-            else None
-        )
-        if wf is None:
-            wf_name = (run.agent_session.title or '').strip() or 'Downstream Analysis'
-            detail = downstream_service.create_workflow(
-                session,
-                project_id,
-                owner_id,
-                DownstreamWorkflowCreate(name=wf_name[:200], init_env=True),
-            )
-            wf = downstream_crud.get_project_workflow(session, project_id, detail.uid)
-            if wf is None:
-                msg = f'Failed to load newly created downstream workflow {detail.uid}.'
-                raise RuntimeError(msg)
-            with committing(session):
-                agent_crud.insert_run_downstream_target(
-                    session,
-                    AgentRunDownstreamTarget(agent_run_uid=run.uid, downstream_workflow_uid=wf.uid),
-                )
-        elif agent_crud.get_run_downstream_target(session, run.uid) is None:
-            with committing(session):
-                agent_crud.insert_run_downstream_target(
-                    session,
-                    AgentRunDownstreamTarget(agent_run_uid=run.uid, downstream_workflow_uid=wf.uid),
-                )
-
-        if downstream_crud.get_active_run(session, wf.uid) is not None:
-            msg = (
-                f'Downstream workflow {wf.uid} already has an active run. '
-                'Wait for it to finish or cancel it before running downstream-builder.'
-            )
-            raise RuntimeError(msg)
-
-        workspace = Path(wf.workspace_dir)
-        ds_run = DownstreamRun(
-            workflow_uid=wf.uid,
-            project_id=project_id,
-            owner_id=owner_id,
-            trigger_mode=DownstreamTriggerMode.AGENT_STEP,
-            status=DownstreamRunStatus.RUNNING,
-            env_hash=compute_env_hash(workspace),
-            start_time=utc_now(),
-        )
-        with committing(session):
-            downstream_crud.insert_run(session, ds_run)
-            wf.latest_run_uid = ds_run.uid
-
-        available = list_available_inputs(session, project_id)
-        graph_file = workspace / 'graph.toml'
-        graph_text = graph_file.read_text(encoding='utf-8') if graph_file.is_file() else ''
-        prepared_input: Command | dict[str, Any] | None = None
-        if not resume_payload:
-            prepared_input = prepare_downstream_builder_input(
-                history,
-                current_message,
-                project_path,
-                available,
-                workflow_uid=str(wf.uid),
-                workflow_name=wf.name,
-                existing_graph_toml=graph_text,
-            )
-
-        context = DownstreamBuilderContext(
-            user_id=owner_id,
-            language=language,
-            project_id=project_id,
-            workdir=resolved_project_path,
-            agent_run_uid=str(run.uid),
-            downstream_workflow_uid=str(wf.uid),
-            workspace_path=workspace,
-            downstream_run_uid=str(ds_run.uid),
-        )
-        return context, ds_run.uid, wf.uid, workspace, prepared_input
-
-
-def _finalize_downstream_step_sync(
-    ds_run_uid: uuid.UUID,
-    wf_uid: uuid.UUID,
-    workspace: Path,
-    *,
-    cancelled: bool = False,
-    error_message: str | None = None,
-) -> None:
-    with Session(engine) as session, committing(session):
-        persisted = finalize_agent_step_run(
-            session,
-            ds_run_uid,
-            workspace,
-            cancelled=cancelled,
-            error_message=error_message,
-        )
-        final_status = persisted.status.value if persisted is not None else 'failed'
-        final_err = persisted.error_message if persisted is not None else error_message
-
-    publish_downstream_event(
-        wf_uid,
-        'run_finished',
-        {
-            'run_uid': str(ds_run_uid),
-            'workflow_uid': str(wf_uid),
-            'status': final_status,
-            'error_message': final_err,
-        },
-    )
-    publish_workspace_changed(wf_uid, compute_workspace_revision(workspace), reason='agent_finished')
-
-
 async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
     execution_log = AgentRunLogger('agent', str(run_uid))
-    downstream_step_state: tuple[uuid.UUID, uuid.UUID, Path] | None = None
+    downstream_step_state: DownstreamBuilderContext | None = None
     try:
         with Session(engine) as session:
             run = agent_crud.get_run(session, run_uid)
@@ -359,13 +218,14 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             routing_ctx: RoutingContext | None = None
             if agent_name in {
                 AgentName.AUTO,
+                AgentName.AUTO_EXECUTOR,
                 AgentName.WORKFLOW_ASSISTANT,
                 AgentName.WORKFLOW_EDITOR,
             }:
                 target = agent_crud.get_run_target(session, run.uid)
                 source_run: WorkflowRun | None = None
                 if target is None:
-                    if agent_name not in {AgentName.AUTO, AgentName.WORKFLOW_EDITOR}:
+                    if agent_name == AgentName.WORKFLOW_ASSISTANT:
                         raise ValueError(MISSING_WORKFLOW_RUN_TARGET_ERROR)  # noqa: TRY301
                 else:
                     source_run = session.get(WorkflowRun, target.source_run_uid)
@@ -378,6 +238,30 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                     attached_node = current_message.additional_kwargs.get('workflow_node')
                     if attached_node is not None and attached_node['generation'] != source_generation:
                         raise ValueError(agent_service.NODE_STALE_ERROR)  # noqa: TRY301
+                if agent_name == AgentName.AUTO_EXECUTOR:
+                    wakeup = current_message.additional_kwargs.get('wakeup_payload')
+                    item = get_or_create_execution(session, run, current_message.text, language, wakeup)
+                    execution_uid = str(item.uid)
+                    paused = item.status == ExecutionStatus.PAUSED
+                    language = language or item.state_summary.get('language')
+                    if not resume_payload and not wakeup:
+                        selected = agent_crud.editor_target(session, run.uid)
+                        attached_node = current_message.additional_kwargs.get('workflow_node')
+                        downstream = agent_crud.get_run_downstream_target(session, run.uid)
+                        if selected or source_run_uid or attached_node or downstream:
+                            context_hint = (
+                                f'Current page workflow_uid={selected}, '
+                                f'source_run_uid={source_run_uid}, generation={source_generation}'
+                            )
+                            if downstream:
+                                context_hint += f', downstream_workflow_uid={downstream.downstream_workflow_uid}'
+                            if attached_node is not None:
+                                context_hint += (
+                                    f', attached_node_id={attached_node["node_id"]}, '
+                                    f'subgraph_path={attached_node["subgraph_path"]}'
+                                )
+                            history.insert(-1, AIMessage(content=context_hint))
+                    session.commit()
                 if agent_name == AgentName.AUTO:
                     if project_id is None:
                         error_message = f'{agent_name.value} requires a project.'
@@ -451,6 +335,15 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
         if started is None or started.status != AgentRunStatus.RUNNING.value:
             return
 
+        if agent_name == AgentName.AUTO_EXECUTOR and paused:
+            await _transition(
+                run_uid,
+                AgentRunStatus.COMPLETED,
+                AgentEventType.COMPLETED,
+                result_payload={'execution_uid': execution_uid, 'execution_status': 'paused'},
+            )
+            return
+
         async with open_checkpointer() as checkpoint:
             spec = AGENTS[route_task]
             graph = spec.factory(checkpoint)
@@ -459,7 +352,7 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                     'thread_id': checkpoint_thread_id,
                     **({WORKFLOW_INPUT_RUN_KEY: str(run_uid)} if agent_name == AgentName.WORKFLOW_EDITOR else {}),
                 },
-                recursion_limit=2**31 - 1,
+                recursion_limit=300 if agent_name == AgentName.AUTO_EXECUTOR else 2**31 - 1,
             )
 
             if resume_payload:
@@ -498,29 +391,31 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                     raise ValueError(error_message)  # noqa: TRY301
                 project_path = Path(get_settings().persistent.storage.STORAGE_PATH) / 'proj' / str(project_id)
                 resolved_project_path = str(project_path.resolve().expanduser())
-                if agent_name == AgentName.DOWNSTREAM_BUILDER:
+                if agent_name == AgentName.AUTO_EXECUTOR:
+                    context = AutoExecutorContext(
+                        user_id=owner_id,
+                        language=language,
+                        project_id=project_id,
+                        workdir=resolved_project_path,
+                        agent_run_uid=str(run_uid),
+                        execution_uid=execution_uid,
+                    )
+                elif agent_name == AgentName.DOWNSTREAM_BUILDER:
                     prepared_bundle = await asyncio.to_thread(
-                        _prepare_downstream_builder_run,
+                        prepare_downstream_builder_run,
                         run_uid=run_uid,
                         owner_id=owner_id,
                         project_id=project_id,
                         project_path=project_path,
-                        resolved_project_path=resolved_project_path,
                         language=language,
                         history=history,
                         current_message=current_message,
-                        resume_payload=resume_payload,
+                        resumed=bool(resume_payload),
                     )
                     if prepared_bundle is None:
                         return
-                    context, ds_run_uid, ds_wf_uid, ds_workspace, prepared_ds_input = prepared_bundle
-                    downstream_step_state = (ds_run_uid, ds_wf_uid, ds_workspace)
-                    await asyncio.to_thread(
-                        publish_downstream_event,
-                        ds_wf_uid,
-                        'run_started',
-                        {'run_uid': str(ds_run_uid), 'workflow_uid': str(ds_wf_uid)},
-                    )
+                    context, prepared_ds_input = prepared_bundle
+                    downstream_step_state = context
                     if prepared_ds_input is not None:
                         agent_input = prepared_ds_input
                 elif agent_name == AgentName.WORKFLOW_EDITOR:
@@ -574,6 +469,9 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             scopes = ProgressScopes()
 
             async def on_progress(payload: object, namespace: tuple[str, ...]) -> None:
+                if isinstance(payload, dict) and 'resource_changed' in payload:
+                    await _append_event(run_uid, AgentEventType.RESOURCE_CHANGED, payload['resource_changed'])
+                    return
                 if (usage := scopes.usage(payload, namespace)) is not None:
                     await _append_event(run_uid, AgentEventType.USAGE, usage)
                     return
@@ -599,8 +497,7 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                 execution = await consumer
             except asyncio.CancelledError:
                 if downstream_step_state is not None:
-                    ds_run_id, ds_wf_id, ds_ws = downstream_step_state
-                    await asyncio.to_thread(_finalize_downstream_step_sync, ds_run_id, ds_wf_id, ds_ws, cancelled=True)
+                    await asyncio.to_thread(finalize_downstream_step, downstream_step_state, cancelled=True)
                 await _transition(run_uid, AgentRunStatus.CANCELLED, AgentEventType.CANCELLED)
                 return
             finally:
@@ -628,13 +525,13 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                 run = agent_crud.get_run(session, run_uid)
                 if run is None:
                     return
+                result, changes = result_payload(run, execution.values, context)
                 if final_text:
                     agent_service.add_assistant_message(session, run, final_text)
-                result, changes = result_payload(run, execution.values, context)
 
             if downstream_step_state is not None:
-                ds_run_id, ds_wf_id, ds_ws = downstream_step_state
-                await asyncio.to_thread(_finalize_downstream_step_sync, ds_run_id, ds_wf_id, ds_ws)
+                await asyncio.to_thread(finalize_downstream_step, downstream_step_state)
+                downstream_step_state = None
 
             for change in changes:
                 await _append_event(run_uid, AgentEventType.RESOURCE_CHANGED, change)
@@ -647,12 +544,9 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
             )
     except Exception as error:
         if downstream_step_state is not None:
-            ds_run_id, ds_wf_id, ds_ws = downstream_step_state
             await asyncio.to_thread(
-                _finalize_downstream_step_sync,
-                ds_run_id,
-                ds_wf_id,
-                ds_ws,
+                finalize_downstream_step,
+                downstream_step_state,
                 error_message=f'{type(error).__name__}: {error}',
             )
         execution_log.status('execution_error', str(error), error=error)

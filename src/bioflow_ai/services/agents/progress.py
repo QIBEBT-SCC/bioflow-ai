@@ -122,6 +122,14 @@ def event_payload(payload: object) -> dict[str, Any]:
     }
 
 
+def planner_changes(project_id: int | None) -> list[dict[str, Any]]:
+    """Refresh planner outputs after either a standalone or a delegated planning turn."""
+    return [
+        {'resource': resource, 'project_id': project_id}
+        for resource in ('sample', 'project_file_mapping', 'project_documents')
+    ]
+
+
 def result_payload(
     run: AgentRun,
     values: dict[str, Any],
@@ -131,29 +139,9 @@ def result_payload(
     result: dict[str, Any] = {}
     changes: list[dict[str, Any]] = []
     if run.agent_name == AgentName.WORKFLOW_EDITOR.value:
-        workflow_uids = [str(value) for value in values.get('workflow_uids') or []]
-        edited = values.get('changed_workflow_uids') or []
-        result.update(
-            changed_workflow_uids=edited,
-            workflow_changed=bool(edited or workflow_uids),
-            source_run_uid=getattr(context, 'source_run_uid', None),
-            workflow_uid=getattr(context, 'workflow_uid', None),
-            update_path=values.get('update_path'),
-        )
-        changes.extend({'resource': 'workflow', 'uid': uid, 'project_id': run.project_id} for uid in edited)
-        subgraph_uids = [str(value) for value in values.get('new_subgraphs') or []]
-        tool_uids = [str(value) for value in values.get('new_tools') or []]
-        database_ids = [int(value) for value in values.get('new_dbs') or []]
-        result.update(
-            workflow_uids=workflow_uids,
-            subgraph_uids=subgraph_uids,
-            tool_uids=tool_uids,
-            database_ids=database_ids,
-        )
-        changes.extend({'resource': 'workflow', 'uid': uid, 'project_id': run.project_id} for uid in workflow_uids)
-        changes.extend({'resource': 'subgraph', 'uid': uid} for uid in subgraph_uids)
-        changes.extend({'resource': 'tool', 'uid': uid} for uid in tool_uids)
-        changes.extend({'resource': 'database', 'id': value} for value in database_ids)
+        return editor_result(run.project_id, values, context)
+    if run.agent_name == AgentName.AUTO_EXECUTOR:
+        result['execution_uid'] = context.execution_uid
     elif run.agent_name == AgentName.TOOL_GENERATOR.value:
         if tool_uid := values.get('tool_uid'):
             uid = str(tool_uid)
@@ -166,12 +154,7 @@ def result_payload(
             result.update(tool_uid=uid, name=values.get('name'), artifacts=[artifact])
             changes.append({'resource': 'tool', 'uid': uid})
     elif run.agent_name == AgentName.PROJECT_PLANNER.value:
-        changes.extend(
-            [
-                {'resource': 'sample', 'project_id': run.project_id},
-                {'resource': 'project_file_mapping', 'project_id': run.project_id},
-            ]
-        )
+        changes.extend(planner_changes(run.project_id))
     elif run.agent_name == AgentName.WORKFLOW_ASSISTANT.value:
         source_run_uid = getattr(context, 'source_run_uid', None) or values.get('source_run_uid')
         workflow_uid = (
@@ -196,4 +179,36 @@ def result_payload(
         )
         if ds_wf_uid:
             changes.append({'resource': 'downstream_workflow', 'uid': str(ds_wf_uid), 'project_id': run.project_id})
+    return result, changes
+
+
+def editor_result(
+    project_id: int | None, values: dict[str, Any], context: Any
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Extract the same changes for a standalone or delegated edit."""
+    result: dict[str, Any] = {}
+    changes: list[dict[str, Any]] = []
+    workflow_uids = [str(value) for value in values.get('workflow_uids') or []]
+    edited = values.get('changed_workflow_uids') or []
+    result.update(
+        changed_workflow_uids=edited,
+        workflow_changed=bool(edited or workflow_uids),
+        source_run_uid=getattr(context, 'source_run_uid', None),
+        workflow_uid=getattr(context, 'workflow_uid', None),
+        update_path=values.get('update_path'),
+    )
+    changes.extend({'resource': 'workflow', 'uid': uid, 'project_id': project_id} for uid in edited)
+    subgraph_uids = [str(value) for value in values.get('new_subgraphs') or []]
+    tool_uids = [str(value) for value in values.get('new_tools') or []]
+    database_ids = [int(value) for value in values.get('new_dbs') or []]
+    result.update(
+        workflow_uids=workflow_uids,
+        subgraph_uids=subgraph_uids,
+        tool_uids=tool_uids,
+        database_ids=database_ids,
+    )
+    changes.extend({'resource': 'workflow', 'uid': uid, 'project_id': project_id} for uid in workflow_uids)
+    changes.extend({'resource': 'subgraph', 'uid': uid} for uid in subgraph_uids)
+    changes.extend({'resource': 'tool', 'uid': uid} for uid in tool_uids)
+    changes.extend({'resource': 'database', 'id': value} for value in database_ids)
     return result, changes
