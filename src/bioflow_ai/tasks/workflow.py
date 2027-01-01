@@ -71,6 +71,7 @@ def execute_node(self: Task, node_run_id: str) -> None:
         try:
             with node_execution_context(node_uid, cancel_event):
                 output = execute_prepared_node(prepared_data)
+            runtime.mark_node_succeeded(node_uid, output)
         except ContainerCancelledError:
             runtime.mark_node_cancelled(node_uid)
             logger.info(f'Node {node_uid} cancelled')
@@ -84,7 +85,6 @@ def execute_node(self: Task, node_run_id: str) -> None:
             runtime.mark_node_failed(node_uid, error)
             logger.exception(f'Node {node_uid} failed')
             raise
-        runtime.mark_node_succeeded(node_uid, output)
     finally:
         stop_monitor.set()
         monitor.join(timeout=1)
