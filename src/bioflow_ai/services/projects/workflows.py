@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from bioflow_ai.crud import project_workflow as crud
 from bioflow_ai.crud import workflow_run as run_crud
+from bioflow_ai.models.project import Project
 from bioflow_ai.models.workflow import ProjectWorkflow, WorkflowTemplate
 from bioflow_ai.schemas.project_workflow import ProjectWorkflowCreate, ProjectWorkflowPublic, ProjectWorkflowUpdate
 from bioflow_ai.schemas.react_flow import WorkflowDefinition
@@ -57,6 +58,7 @@ def _validate(session: Session, row: ProjectWorkflow, draft_marks: set[str] | No
 def create_workflow(session: Session, project_id: int, data: ProjectWorkflowCreate) -> ProjectWorkflow:
     """Save a new project graph without indexing it."""
     with committing(session):
+        session.get(Project, project_id, with_for_update=True)
         return stage_workflow(session, project_id, data)
 
 
@@ -84,6 +86,7 @@ def stage_workflow(
 def update_workflow(session: Session, project_id: int, uid: uuid.UUID, data: ProjectWorkflowUpdate) -> ProjectWorkflow:
     """Apply a revision-checked edit to one project workflow."""
     with committing(session):
+        session.get(Project, project_id, with_for_update=True)
         row = get_workflow(session, project_id, uid, data.revision)
         enabling = not row.enabled and data.enabled
         for key in data.model_fields_set - {'revision'}:

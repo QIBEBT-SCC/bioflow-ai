@@ -1,11 +1,12 @@
 import re
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import Annotated, Literal, NotRequired, Self, TypedDict
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
 
 from bioflow_ai.schemas.archive import CompressionFormat, resolve_compression_format
 from bioflow_ai.schemas.tools import Handle
+from bioflow_ai.services.workflow.branch_semantics import normalize_patterns, validate_conditions
 
 MARK_NAME_MAX_LENGTH = 50
 MARK_NAME_PATTERN = re.compile(r'^[a-z][a-z0-9_]*$')
@@ -17,6 +18,89 @@ class NodeSchema(TypedDict):
     args: type[BaseModel]
     input_handles: list[Handle]
     output_handles: list[Handle]
+
+
+class SwitchCondition(BaseModel):
+    op: Literal['eq', 'ne', 'gt', 'gte', 'lt', 'lte']
+    value: str | int | float
+
+    model_config = ConfigDict(strict=True, allow_inf_nan=False)
+
+
+class SwitchCase(BaseModel):
+    id: str = Field(pattern=r'^[a-z][a-z0-9_]{0,63}$')
+    label: str = ''
+    description: str = ''
+    when: SwitchCondition | None = None
+    default: bool = False
+
+    @field_validator('id')
+    @classmethod
+    def validate_handle(cls, value: str) -> str:
+        """Keep built-in output handles reserved."""
+        if value in {'workdir', 'log'}:
+            msg = 'Reserved switch handle'
+            raise ValueError(msg)
+        return value
+
+
+class FileCountRule(BaseModel):
+    kind: Literal['file_count']
+    patterns: list[str] = Field(min_length=1)
+
+    _patterns = field_validator('patterns')(normalize_patterns)
+
+
+class ValueRule(BaseModel):
+    kind: Literal['value']
+    value_type: Literal['number', 'string']
+
+
+class _SwitchBase(BaseModel):
+    cases: list[SwitchCase] = Field(min_length=2)
+
+    @field_validator('cases')
+    @classmethod
+    def unique_cases(cls, cases: list[SwitchCase]) -> list[SwitchCase]:
+        """Require distinct logical output handles."""
+        if len({case.id for case in cases}) != len(cases):
+            msg = 'Duplicate switch case ID'
+            raise ValueError(msg)
+        return cases
+
+
+class RuleSwitchConfig(_SwitchBase):
+    mode: Literal['rule']
+    rule: FileCountRule | ValueRule = Field(discriminator='kind')
+
+    @model_validator(mode='after')
+    def check_conditions(self) -> Self:
+        """Validate operands against the observation type."""
+        kind = self.rule.value_type if isinstance(self.rule, ValueRule) else 'number'
+        validate_conditions([case.model_dump() for case in self.cases], kind)
+        return self
+
+
+class LLMSwitchConfig(_SwitchBase):
+    mode: Literal['llm']
+    prompt: str = Field(pattern=r'\S')
+    model_role: Literal['agent', 'simple'] = 'agent'
+
+    @model_validator(mode='after')
+    def check_choices(self) -> Self:
+        """AI choices have no rule predicates or default."""
+        if any(case.when or case.default for case in self.cases):
+            msg = 'LLM cases cannot declare rule predicates or defaults'
+            raise ValueError(msg)
+        return self
+
+
+class SwitchSchema(RootModel[Annotated[RuleSwitchConfig | LLMSwitchConfig, Field(discriminator='mode')]]):
+    """Single-choice path router."""
+
+
+class MergeSchema(BaseModel):
+    output_kind: Literal['any', 'file', 'directory'] = 'any'
 
 
 class SimpleSchema(BaseModel):
@@ -182,6 +266,20 @@ class TextFileResourceSchema(BaseModel):
 
 
 PROCESSORS: dict[str, NodeSchema] = {
+    'switch': {
+        'name': 'Switch',
+        'args': SwitchSchema,
+        'description': 'Route path to one case. Input value and case output handles are dynamic.',
+        'input_handles': [Handle(name='path', description='File or directory to route')],
+        'output_handles': [],
+    },
+    'merge': {
+        'name': 'Merge',
+        'args': MergeSchema,
+        'description': 'Forward the only active candidate path.',
+        'input_handles': [Handle(name='candidates', description='Mutually exclusive paths')],
+        'output_handles': [Handle(name='path', description='Selected path')],
+    },
     'project_mark': {
         'name': 'Project Mark',
         'description': 'Registers one project-level workflow output immediately when this node succeeds. Use only in project-level workflows, and only when the output is read by a later workflow (`proj:<mark_name>`) or by downstream script analysis (`data/project_marks/<mark_name>/`). Do not mark intra-workflow intermediates or unconsumed outputs. The mapping is stored with normal project files but tagged as dynamic, and is cleared when its producer workflow reruns.',

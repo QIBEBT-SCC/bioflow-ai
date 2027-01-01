@@ -34,7 +34,7 @@ from bioflow_ai.services.workflow.runtime import (
     mark_node_succeeded,
     settle_run_if_complete,
 )
-from bioflow_ai.services.workflow.subgraphs import definition_id
+from bioflow_ai.services.workflow.subgraphs import output_source
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 from bioflow_ai.utils.system import random_uid, utc_now
 
@@ -315,17 +315,6 @@ def _initialize_ready_foreach(node_uid: uuid.UUID) -> None:
             run_crud.insert(session, child)
 
 
-def _output_source(graph: WorkflowDefinition, node_id: str, handle: str, path: tuple[str, ...] = ()) -> tuple[str, str]:
-    node = next(candidate for candidate in graph.nodes if candidate.id == node_id)
-    if node.type != 'subgraph':
-        return definition_id((*path, node_id)), handle
-    child = WorkflowDefinition.model_validate(node.data['workflow'])
-    if child.interface is None:
-        raise ValueError
-    port = next(candidate for candidate in child.interface.outputs if candidate.id == handle)
-    return _output_source(child, port.source.node_id, port.source.handle, (*path, node_id))
-
-
 def _publish_results(snapshot: _PublishSnapshot) -> ToolOutput:
     """Materialize each output handle as ``<results>/<handle>/<item>/<file_or_dir>``."""
     graph = snapshot.graph
@@ -341,7 +330,7 @@ def _publish_results(snapshot: _PublishSnapshot) -> ToolOutput:
         if child.status != RunStatus.SUCCEEDED:
             continue
         for port in graph.interface.outputs:
-            source_id, handle = _output_source(graph, port.source.node_id, port.source.handle)
+            source_id, handle = output_source(graph, port.source.node_id, port.source.handle)
             recorded = child.node_outputs.get(source_id)
             if recorded is None:
                 message = f'ForEach item {child.item_key} lacks output {port.name}'

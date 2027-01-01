@@ -19,7 +19,12 @@ if TYPE_CHECKING:
     from bioflow_ai.models.workflow import NodeRun
     from bioflow_ai.services.tools.execution import ResolvedToolInput
 
-PATH_INPUTS = {'select_file_in_folder': 'folder_path', 'join_path': 'base_path'}
+PATH_INPUTS = {
+    'switch': 'path',
+    'merge': 'candidates',
+    'select_file_in_folder': 'folder_path',
+    'join_path': 'base_path',
+}
 COLLECTIONS = {'collect_mount_dirs', 'foreach'}
 
 
@@ -146,6 +151,15 @@ def passthrough_diagnostics(
             )
         return {(uid, source_handle)}
 
+    routed_origins = {
+        origin
+        for node in graph.nodes
+        if node.type in {'switch', 'merge'}
+        for src, handle, target in incoming[node.id]
+        if target == PATH_INPUTS[node.type]
+        for origin, _ in origins(src, handle)
+    }
+
     def shared_sources(uid: str, source_handle: str = '') -> set[str]:
         return {
             origin_uid
@@ -155,6 +169,13 @@ def passthrough_diagnostics(
 
     consumers: defaultdict[str, set[str]] = defaultdict(set)
     for node in graph.nodes:
+        if node.type in {'switch', 'merge'}:
+            for src, src_h, target in incoming[node.id]:
+                if target == PATH_INPUTS[node.type] and any(
+                    (producer := tools.get(origin)) and producer.tool_type == ToolType.DOCKER_PASSTHROUGH
+                    for origin, _ in origins(src, src_h)
+                ):
+                    report(node.id, 'A shared writable workspace cannot cross a switch or merge')
         tool = tools.get(node.id)
         if tool and tool.tool_type == ToolType.DOCKER_PASSTHROUGH:
             pass_inputs = {file.name for file in tool.file_mounts if file.is_passthrough}
@@ -172,6 +193,8 @@ def passthrough_diagnostics(
             for src, src_h, tgt_h in incoming[node.id]:
                 if tgt_h in pass_inputs:
                     for origin_uid, origin_handle in origins(src, src_h):
+                        if origin_uid in routed_origins:
+                            report(node.id, 'A writable pass-through input cannot share a switch or merge source')
                         producer = nodes[origin_uid]
                         if _requires_copy_for_passthrough(
                             producer.type,

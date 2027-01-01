@@ -39,3 +39,8 @@ def count_incomplete_predecessors(session: Session, node_uid: uuid.UUID) -> int:
         )
         or 0
     )
+
+
+def list_bindings(session: Session, run_uid: uuid.UUID) -> list[NodeDependency]:
+    """Load one run's handle-level edges for propagation."""
+    return list(session.scalars(select(NodeDependency).where(NodeDependency.run_uid == run_uid)))

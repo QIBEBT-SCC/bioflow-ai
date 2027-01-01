@@ -30,7 +30,9 @@ def _tool_call_failed_message(error: Exception) -> str:
     )
 
 
-def _create_output_tool[SchemaT: BaseModel](schema: type[SchemaT]) -> StructuredTool:
+def create_structured_output_tool[SchemaT: BaseModel](schema: type[SchemaT]) -> StructuredTool:
+    """Create a tool that validates and submits the final agent result."""
+
     def build_result(**kwargs: Any) -> tuple[str, dict[str, Any]]:
         parsed = schema.model_validate(kwargs)
         return (
@@ -74,10 +76,11 @@ def _coerce_messages(input_: LanguageModelInput | Mapping[str, Any]) -> dict[str
     return {'messages': list(cast('list[BaseMessage]', input_))}
 
 
-def _get_target_structure[SchemaT: BaseModel](
+def extract_structured_output[SchemaT: BaseModel](
     output: Mapping[str, Any],
     schema: type[SchemaT],
 ) -> SchemaT:
+    """Return the validated result submitted by the agent."""
     artifact = latest_tool_artifact(output.get('messages', ()), 'structured_output')
     if artifact is None:
         msg = 'Structured output agent finished without structured_output artifact.'
@@ -107,7 +110,7 @@ def json_output[SchemaT: BaseModel](
 
     structure_agent = create_agent(
         llm,
-        [_create_output_tool(schema)],
+        [create_structured_output_tool(schema)],
         system_prompt=prompt,
         middleware=middleware,
         context_schema=BaseContext,
@@ -119,7 +122,7 @@ def json_output[SchemaT: BaseModel](
             config=config,
             context=kwargs.get('context'),
         )
-        return _get_target_structure(output, schema)
+        return extract_structured_output(output, schema)
 
     async def ainvoke(input_: LanguageModelInput, config: RunnableConfig | None = None, **kwargs: Any) -> Any:
         output = await structure_agent.ainvoke(
@@ -127,6 +130,6 @@ def json_output[SchemaT: BaseModel](
             config=config,
             context=kwargs.get('context'),
         )
-        return _get_target_structure(output, schema)
+        return extract_structured_output(output, schema)
 
     return RunnableLambda(invoke, afunc=ainvoke, name=name)

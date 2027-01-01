@@ -9,7 +9,7 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 from langgraph.types import Command
-from sqlalchemy import select
+from sqlalchemy import JSON, select, type_coerce
 from sqlalchemy.orm import Session, load_only
 
 from bioflow_ai.infrastructure.database import engine
@@ -17,9 +17,9 @@ from bioflow_ai.llm.context import WorkflowAssistantContext, WorkflowEditorConte
 from bioflow_ai.llm.tools.container import resolve_workflow_run
 from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
 from bioflow_ai.schemas.react_flow import WorkflowDefinition
-from bioflow_ai.schemas.workflow_run import NodeRunStatus, RunStatus
+from bioflow_ai.schemas.workflow_run import RunStatus
 from bioflow_ai.services.workflow.node_details import describe_node
-from bioflow_ai.services.workflow.subgraphs import SubgraphError, definition_id, enter_subgraphs
+from bioflow_ai.services.workflow.subgraphs import SubgraphError, aggregate_status, definition_id, enter_subgraphs
 
 MAX_CHILD_PAGE = 100
 
@@ -136,21 +136,17 @@ def run_evidence(
                     for item in children[:limit]
                 ],
             }
-        node_runs = list(
-            session.scalars(
-                select(NodeRun)
-                .where(NodeRun.run_uid == run.uid)
-                .options(
-                    load_only(
-                        NodeRun.definition_node_id,
-                        NodeRun.node_type,
-                        NodeRun.name,
-                        NodeRun.status,
-                    )
-                )
-            )
+        rows = session.execute(
+            select(NodeRun, type_coerce(NodeRun.tool_output, JSON)['control'])
+            .where(NodeRun.run_uid == run.uid)
+            .options(load_only(NodeRun.definition_node_id, NodeRun.node_type, NodeRun.name, NodeRun.status))
         )
-        by_id = {node.definition_node_id: node for node in node_runs}
+        by_id = {}
+        controls = {}
+        for task, decision in rows:
+            by_id[task.definition_node_id] = task
+            if decision:
+                controls[task.definition_node_id] = {k: v for k, v in decision.items() if v is not None}
         parents, _ = _parents_and_children(graph)
         node_statuses = {}
         for node in graph.nodes:
@@ -159,19 +155,7 @@ def run_evidence(
             if task is None and node.type == 'subgraph':
                 prefix = definition_id((*path, node.id, ''))
                 internal = [item for key, item in by_id.items() if key.startswith(prefix)]
-                task_status = (
-                    'failed'
-                    if any(item.status == NodeRunStatus.FAILED for item in internal)
-                    else (
-                        'blocked'
-                        if any(item.status == NodeRunStatus.BLOCKED for item in internal)
-                        else 'running'
-                        if any(item.status == NodeRunStatus.RUNNING for item in internal)
-                        else 'succeeded'
-                        if internal and all(item.status == NodeRunStatus.SUCCEEDED for item in internal)
-                        else 'pending'
-                    )
-                )
+                task_status = aggregate_status([item.status.value for item in internal])
             else:
                 task_status = task.status.value if task else 'presentation_only'
             node_statuses[node.id] = task_status
@@ -205,6 +189,8 @@ def run_evidence(
                 'type': node.type,
                 'status': node_statuses[node.id],
             }
+            if runtime_id in controls:
+                payload['control'] = controls[runtime_id]
             if node.type == 'subgraph':
                 payload['child_path'] = [*path, node.id]
                 payload['batch'] = task is not None and task.node_type == 'foreach'

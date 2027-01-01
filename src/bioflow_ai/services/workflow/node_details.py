@@ -11,7 +11,7 @@ from bioflow_ai.models.workflow import NodeRun
 from bioflow_ai.schemas.react_flow import Node, WorkflowDefinition
 from bioflow_ai.schemas.tools import Handle, ToolNodePublic
 from bioflow_ai.services.tools.memory import list_tool_memories
-from bioflow_ai.services.workflow.ports import batch_output_handles
+from bioflow_ai.services.workflow.ports import batch_output_handles, processor_handles
 from bioflow_ai.services.workflow.subgraphs import definition_id
 from bioflow_ai.services.workflow.validation.registry import NODE_SPECS
 
@@ -107,10 +107,16 @@ def describe_node(
     task = by_id.get(definition_id((*path, node.id)))
     kwargs = (task.prepared_data or {}).get('kwargs', {}) if task is not None else {}
     details: dict[str, Any] = {}
+    if task and include_results:
+        details['status'] = task.status.value
+        if task.tool_output and task.tool_output.control:
+            details['control'] = task.tool_output.control.model_dump(mode='json', exclude_none=True)
     if task and task.tool_output and task.tool_output.workspace:
         details['workspace'] = task.tool_output.workspace.model_dump()
     spec = NODE_SPECS.get(node.type)
     inputs, outputs = list(spec.input_handles) if spec else [], list(spec.output_handles) if spec else []
+    if node.type == 'switch':
+        inputs, outputs = processor_handles(node.type, node.data)
     if node.type == 'tool':
         tool_uid = (task.tool_uid if task is not None else None) or node.data.get('tool_uid')
         tool = tool_crud.get_summary(session, tool_uid) if tool_uid else None

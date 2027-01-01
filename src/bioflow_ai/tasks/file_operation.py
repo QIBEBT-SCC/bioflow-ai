@@ -5,14 +5,16 @@ from pathlib import Path
 
 import orjson
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.infrastructure.database import engine
-from bioflow_ai.models.workflow import WorkflowRun
+from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.react_flow import TaskInput
 from bioflow_ai.schemas.workflow_config import ToolOutput
 from bioflow_ai.schemas.workflow_nodes import MARK_NAME_MAX_LENGTH, MARK_NAME_PATTERN
+from bioflow_ai.schemas.workflow_run import NodeRunStatus
 from bioflow_ai.services.projects import file_mapping as project_file_mapping_service
 from bioflow_ai.services.resource import sample as sample_service
 from bioflow_ai.services.resource.collections import (
@@ -21,6 +23,7 @@ from bioflow_ai.services.resource.collections import (
     sync_sample_collection_entry,
 )
 from bioflow_ai.services.workflow.execution_context import (
+    current_node_uid,
     get_node_output,
     get_optional_node_output,
     get_prefix,
@@ -91,6 +94,12 @@ def read_file_content(
         msg = 'read_file_content requires exactly one folder_path input'
         raise ValueError(msg)
 
+    parent_dir, sample_name = get_node_output(folder_input.source_uid, folder_input.source_k)
+    return ToolOutput(result={'value': read_text_value(parent_dir, file_name)}, sample_name=sample_name)
+
+
+def read_text_value(parent_dir: str | Path, file_name: str) -> str:
+    """Read the same bounded UTF-8 observation at execution and reuse time."""
     file_pattern = Path(file_name)
     if (
         not file_name
@@ -102,7 +111,6 @@ def read_file_content(
         msg = 'file_name must be a non-empty relative file name or glob pattern without parent traversal'
         raise ValueError(msg)
 
-    parent_dir, sample_name = get_node_output(folder_input.source_uid, folder_input.source_k)
     parent_path = Path(parent_dir)
 
     if has_magic(file_name):
@@ -121,7 +129,7 @@ def read_file_content(
         msg = f'file content must not exceed {TEXT_FILE_CONTENT_MAX_BYTES} bytes'
         raise ValueError(msg)
 
-    return ToolOutput(result={'value': content.decode('utf-8')}, sample_name=sample_name)
+    return content.decode('utf-8')
 
 
 def join_path(
@@ -223,7 +231,7 @@ def collect_files(
             continue
         origin_path = Path(origin_str)
         if origin_path.exists():
-            force_copy = input_requires_isolated_copy(kwarg.source_uid)
+            force_copy = kwarg.read_only or input_requires_isolated_copy(kwarg.source_uid)
             copy_or_link_to_folder(origin_path, output_folder, hardlink=not force_copy)
         else:
             logger.warning(f'path {origin_path} did not exist!')
@@ -269,11 +277,31 @@ def _register_mark(
 
     with Session(engine) as session:
         parsed_run_uid = uuid.UUID(run_uid)
-        run = session.get(WorkflowRun, parsed_run_uid)
+        run = session.get(WorkflowRun, parsed_run_uid, with_for_update=True)
         if run is None or run.project_id is None or run.workflow_uid is None:
             msg = 'Dynamic marks require a project workflow run.'
             raise ValueError(msg)
 
+        current = session.get(NodeRun, current_node_uid())
+        if current is None or current.run_uid != run.uid or current.status != NodeRunStatus.RUNNING:
+            msg = 'Mark publisher no longer belongs to this run generation'
+            raise ValueError(msg)
+        other = session.scalar(
+            select(NodeRun.uid).where(
+                NodeRun.run_uid == run.uid,
+                NodeRun.uid != current.uid,
+                NodeRun.node_type == current.node_type,
+                NodeRun.prepared_data['kwargs']['mark_name'].as_string() == normalized_name,
+                (
+                    NodeRun.prepared_data['publishing'].as_boolean().is_(True)
+                    | (NodeRun.status == NodeRunStatus.SUCCEEDED)
+                ),
+            )
+        )
+        if other:
+            msg = f'Mark {normalized_name} already published by {other}'
+            raise ValueError(msg)
+        current.prepared_data = {**current.prepared_data, 'publishing': True}
         if sample_scope:
             if run.sample_uid is None:
                 msg = 'sample_mark requires a sample-level workflow run.'

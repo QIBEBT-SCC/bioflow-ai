@@ -523,6 +523,7 @@ async def _stream_run_deltas(
     last_generation: int | None = None
     last_summary: tuple[Any, ...] | None = None
     last_node_runs: dict[str, dict[str, Any]] = {}
+    last_subgraphs: dict[str, Any] = {}
     last_preview_data: dict[str, dict[str, str | int]] = {}
     gateway: WorkflowEvents = request.app.state.workflow_events
     async for refresh in gateway.watch(run=uid):
@@ -555,14 +556,22 @@ async def _stream_run_deltas(
             changed_nodes = {k: v for k, v in patch.node_runs.items() if last_node_runs.get(k) != v}
             changed_previews = {k: v for k, v in patch.preview_data.items() if last_preview_data.get(k) != v}
 
-        if last_generation is None or summary != last_summary or changed_nodes or changed_previews:
+        changed_subgraphs = {k: v for k, v in patch.subgraph_states.items() if last_subgraphs.get(k) != v}
+        if last_generation is None or summary != last_summary or changed_nodes or changed_previews or changed_subgraphs:
             delta = (
                 patch
                 if last_generation is None
-                else patch.model_copy(update={'node_runs': changed_nodes, 'preview_data': changed_previews})
+                else patch.model_copy(
+                    update={
+                        'node_runs': changed_nodes,
+                        'preview_data': changed_previews,
+                        'subgraph_states': changed_subgraphs,
+                    }
+                )
             )
             last_generation = patch.generation
             last_summary = summary
+            last_subgraphs = patch.subgraph_states
             last_node_runs = patch.node_runs
             last_preview_data = patch.preview_data
             yield f'event: run_patch\ndata: {delta.model_dump_json()}\n\n'

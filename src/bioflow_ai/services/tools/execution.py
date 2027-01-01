@@ -44,6 +44,7 @@ class ResolvedToolInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     value: str
+    read_only: bool = False
     workspace: ToolWorkspace | None = None
     source_uid: str = ''
     sample_name: str | None = None
@@ -331,7 +332,7 @@ def build_tool_mounts(
 
         if actual not in mount_paths:
             mount_paths[actual] = host_mount_path.absolute()
-        if is_collection_path(host_mount_path):
+        if resolved_input.read_only or is_collection_path(host_mount_path):
             read_only_mounts.add(actual)
 
         param_inputs[file.name] = container_file_path

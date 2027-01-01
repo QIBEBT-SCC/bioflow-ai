@@ -40,12 +40,14 @@ def nodes(graph: dict[str, Any], depth: int = 0) -> Iterator[tuple[str, dict[str
 
 
 def producers(workflows: Sequence[PackageWorkflow]) -> dict[str, list[UUID]]:
-    """Keep duplicate declarations so they can be reported before import."""
+    """Identify distinct producer workflows after validating branch exclusivity."""
     result = defaultdict(list)
     for row in workflows:
         for kind, data in nodes(row.workflow):
             if kind in _MARKS:
-                result[f'{_MARKS[kind]}:{data["mark_name"]}'].append(row.uid)
+                owners = result[f'{_MARKS[kind]}:{data["mark_name"]}']
+                if row.uid not in owners:
+                    owners.append(row.uid)
     return dict(result)
 
 

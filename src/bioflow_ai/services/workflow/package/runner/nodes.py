@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from uuid import uuid4
 
-from . import container, files  # noqa: TID252
+from . import branch_semantics, container, files  # noqa: TID252
 from .mounts import Inputs, ToolOutput, Value, execute_tool, prefix  # noqa: TID252
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ class Project:
     sample_dir: Path
     samples: dict[str, dict[str, str]]
     marks: dict[tuple[str, str], Value] = field(default_factory=dict)
+    internal_marks: set[str] = field(default_factory=set)
 
     def local(self, raw: str, *, sample_file: bool = False, index: bool = False) -> Path:
         """Resolve local inputs relative to their configuration, allowing index prefixes."""
@@ -83,6 +84,9 @@ class Run:
             raise ValueError(msg)
         if marked := self.project.marks.get((self.sample if sample_file else '', key)):
             return replace(marked, sample=name, workspace=None, isolate=True)
+        if ref in self.project.internal_marks:
+            msg = f'Internal mark {ref} was not produced for {self.sample or "project"}'
+            raise FileNotFoundError(msg)
         return Value(self.project.external(ref, self.sample), name, isolate=True)
 
     def mark(self, kind: str, key: str, value: Value) -> None:
@@ -92,6 +96,9 @@ class Run:
             raise ValueError(msg)
         if not files.exists(value.path):
             raise FileNotFoundError(value.path)
+        if (self.sample, key) in self.project.marks:
+            msg = f'Multiple active producers for mark {key}'
+            raise ValueError(msg)
         self.project.marks[self.sample, key] = value
         if self.sample:
             folder = self.project.output / 'collections' / key / self.sample
@@ -189,6 +196,25 @@ def execute(run: Run, kind: str, data: dict, inputs: Inputs, directory: Path, ha
         return ToolOutput({handle: Value(path, sample, run.managed_root)})
 
     match kind:
+        case 'switch':
+            value = one('path')
+            if not value.path.exists():
+                raise FileNotFoundError(value.path)
+            raw = str(one('value').value) if data['rule']['kind'] == 'value' else None
+            decision = branch_semantics.evaluate_rule_switch(data, folder=value.path, raw_value=raw)
+            selected = decision['selected_case']
+            logger.info('Switch selected %s', selected)
+            return ToolOutput({selected: value}, selected_case=selected)
+        case 'merge':
+            value = one('candidates')
+            path = value.path
+            if not path.exists():
+                raise FileNotFoundError(path)
+            expected = data.get('output_kind', 'any')
+            if (expected == 'file' and not path.is_file()) or (expected == 'directory' and not path.is_dir()):
+                msg = f'Merge expected {expected}: {path}'
+                raise ValueError(msg)
+            return ToolOutput({'path': value})
         case 'tool':
             tool = project.tools[data['tool_uid']]
             return execute_tool(

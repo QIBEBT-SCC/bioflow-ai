@@ -20,6 +20,7 @@ from bioflow_ai.schemas.tools import Handle, WorkflowToolDefinition
 from bioflow_ai.schemas.workflow_build import BuildEdge, BuildNode
 from bioflow_ai.schemas.workflow_config import WorkflowType
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
+from bioflow_ai.services.workflow.ports import processor_handles
 from bioflow_ai.services.workflow.subgraphs import MAX_SUBGRAPH_DEPTH, definition_id
 from bioflow_ai.services.workflow.validation._expansion import _flatten_workflow
 from bioflow_ai.services.workflow.validation._rules import (
@@ -34,6 +35,7 @@ from bioflow_ai.services.workflow.validation._rules import (
 )
 from bioflow_ai.services.workflow.validation._topology import order_nodes
 from bioflow_ai.services.workflow.validation.adapters import copy_graph
+from bioflow_ai.services.workflow.validation.branches import branch_diagnostics
 from bioflow_ai.services.workflow.validation.passthrough import passthrough_diagnostics, tool_mount_diagnostics
 from bioflow_ai.services.workflow.validation.registry import CODE_NODE_TYPES, NODE_SPECS, PRESENTATION_NODE_TYPES
 from bioflow_ai.services.workflow.validation.types import (
@@ -201,7 +203,10 @@ def run_rules(
                 inputs, outputs = list(spec.input_handles), list(spec.output_handles)
                 if spec.args is not None:
                     try:
-                        spec.args.model_validate(data)
+                        if node.type == 'switch':
+                            inputs, outputs = processor_handles(node.type, data)
+                        else:
+                            spec.args.model_validate(data)
                     except ValidationError as error:
                         invalid(error, location + '/data', parents, node.id)
             if node.type == 'tool':
@@ -375,10 +380,6 @@ def run_rules(
                 }
             )
         by_id = {node.id: node for node in nodes}
-        mark_nodes = defaultdict(list)
-        for node in nodes:
-            if node.type in {'project_mark', 'sample_mark'}:
-                mark_nodes[str(node.data.get('mark_name', ''))].append(node)
         incoming = defaultdict(list)
         bindings = Counter()
         normalized_edges = []
@@ -634,15 +635,9 @@ def run_rules(
                     node_id=node.id,
                     parents=parents,
                 )
-            peers = (
-                [n for n in mark_nodes[str(node.data.get('mark_name', ''))] if n is not node]
-                if node.type in {'project_mark', 'sample_mark'}
-                else []
-            )
             if error := _validate_node_context(
                 node.type,
                 node.data,
-                peers,
                 scope=context.execution_scope,
                 purpose='foreach' if foreach else context.subgraph_purpose,
             ):
@@ -662,6 +657,16 @@ def run_rules(
         }
 
     normalized = visit(raw, foreach=context.subgraph_purpose == 'foreach')
+    if normalized and not parse_failed and any(n['type'] == 'subgraph_inputs' for n in normalized['nodes']):
+        try:
+            editing = lower_batch_subgraphs(WorkflowDefinition.model_validate(normalized))
+            result.diagnostics.extend(
+                branch_diagnostics(
+                    _flatten_workflow(editing), foreach=editing if context.subgraph_purpose == 'foreach' else None
+                )
+            )
+        except (KeyError, ValueError) as error:
+            report('graph.structure', str(error))
     if (
         normalized is not None
         and not parse_failed
@@ -671,9 +676,10 @@ def run_rules(
             source_map: dict[str, SourceLocation] = {}
             transformed = lower_batch_subgraphs(WorkflowDefinition.model_validate(normalized))
             flattened = _flatten_workflow(transformed, source_map=source_map)
-            for diagnostic in passthrough_diagnostics(
-                flattened, dict(catalog or {}), dynamic_marks=context.dynamic_marks
-            ):
+            for diagnostic in [
+                *branch_diagnostics(flattened, foreach=transformed if context.subgraph_purpose == 'foreach' else None),
+                *passthrough_diagnostics(flattened, dict(catalog or {}), dynamic_marks=context.dynamic_marks),
+            ]:
                 origin = source_map.get('node:' + str(diagnostic.node_id))
                 if origin:
                     diagnostic.path = origin.path

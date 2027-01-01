@@ -5,7 +5,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy import JSON, and_, case, delete, func, or_, select, type_coerce, update
 from sqlalchemy.orm import Session, defer, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -15,6 +15,8 @@ from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, NodeRunStatus, TimelineTask
 
 _NON_TIMELINE_NODE_TYPES = (
+    'switch',
+    'merge',
     'resource_file',
     'resource_frozen_path',
     'resource_text_file',
@@ -191,7 +193,7 @@ def _recent_filters(owner_id: int | None, since: datetime) -> list[ColumnElement
     filters = _node_list_filters(owner_id=owner_id, project_id=None, status=None)
     filters.append(NodeRun.track_progress.is_(True))
     filters.append(NodeRun.node_type.notin_(_NON_TIMELINE_NODE_TYPES))
-    filters.append(NodeRun.status != NodeRunStatus.BLOCKED)
+    filters.append(NodeRun.status.notin_([NodeRunStatus.BLOCKED, NodeRunStatus.SKIPPED]))
     filters.append(
         or_(
             NodeRun.end_time >= since,
@@ -350,3 +352,29 @@ def list_stale_uids(session: Session, cutoff: datetime) -> list[uuid.UUID]:
             )
         )
     )
+
+
+class PropagationNode(NamedTuple):
+    """Only state needed to classify bindings and compute effective fingerprints."""
+
+    node: NodeRun
+    guard: dict[str, list[str]] | None
+    selected_case: str | None
+    fingerprint: str
+
+
+def propagation_nodes(session: Session, run_uid: uuid.UUID) -> list[PropagationNode]:
+    """Load mutable statuses and scalar plan fields without hydrating code or artifacts."""
+    plan = NodeRun.prepared_data
+    statement = (
+        select(
+            NodeRun,
+            plan['branch_guard'],
+            type_coerce(NodeRun.tool_output, JSON)['control']['selected_case'].as_string(),
+            func.coalesce(plan['effective_fingerprint'].as_string(), plan['fingerprint'].as_string()),
+        )
+        .options(load_only(NodeRun.uid, NodeRun.run_uid, NodeRun.node_type, NodeRun.position_index, NodeRun.status))
+        .where(NodeRun.run_uid == run_uid)
+        .order_by(NodeRun.position_index)
+    )
+    return [PropagationNode(*row) for row in session.execute(statement)]

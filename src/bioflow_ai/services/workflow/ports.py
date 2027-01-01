@@ -5,7 +5,20 @@ from collections.abc import Sequence
 from bioflow_ai.schemas.react_flow import InterfaceOutput, WorkflowDefinition
 from bioflow_ai.schemas.tools import Handle
 from bioflow_ai.schemas.workflow_build import BuildEdge, BuildNode
+from bioflow_ai.schemas.workflow_nodes import PROCESSORS, RuleSwitchConfig, SwitchSchema, ValueRule
 from bioflow_ai.utils.file.paths import to_safe_path_segment
+
+
+def processor_handles(kind: str, data: dict) -> tuple[list[Handle], list[Handle]]:
+    """Resolve processor ports for validation and editor tools."""
+    schema = PROCESSORS[kind]
+    inputs = list(schema['input_handles'])
+    if kind != 'switch':
+        return inputs, schema['output_handles']
+    config = SwitchSchema.model_validate(data).root
+    if isinstance(config, RuleSwitchConfig) and isinstance(config.rule, ValueRule):
+        inputs.append(Handle(name='value', description='Text or numeric observation'))
+    return inputs, [Handle(name=c.id, description=c.description or c.label or c.id) for c in config.cases]
 
 
 def output_folder_segment(port: InterfaceOutput) -> str:
@@ -51,6 +64,10 @@ def effective_nodes(nodes: list[BuildNode], edges: list[BuildEdge] | None = None
     del edges
     result: list[BuildNode] = []
     for node in nodes:
+        if node.type == 'switch':
+            inputs, outputs = processor_handles(node.type, node.data)
+            result.append(node.model_copy(update={'input_handles': inputs, 'output_handles': outputs}))
+            continue
         if node.type != 'subgraph':
             result.append(node)
             continue

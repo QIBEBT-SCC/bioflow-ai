@@ -174,7 +174,6 @@ def _check_ncbi_genome_edges(
 def _validate_node_context(
     node_type: str,
     arguments: Mapping[str, Any],
-    nodes: list[BuildNode],
     *,
     scope: str,
     purpose: str = 'ordinary',
@@ -195,23 +194,6 @@ def _validate_node_context(
         )
     if scope == 'project_level' and node_type == 'sample_mark':
         return 'Cannot add `sample_mark` to a project-level workflow. Use `project_mark` instead.'
-
-    if node_type in MARK_NODE_TYPES:
-        mark_name = str(arguments.get('mark_name', ''))
-        existing_nodes = nodes
-        conflict = next(
-            (
-                node
-                for node in existing_nodes
-                if node.type in MARK_NODE_TYPES and str(node.data.get('mark_name', '')) == mark_name
-            ),
-            None,
-        )
-        if conflict is not None:
-            return (
-                f'Cannot add duplicate mark `{mark_name}`. Node {conflict.id} '
-                f'(`{conflict.type}`) already uses this name in the active workflow.'
-            )
 
     if (
         scope == 'project_level'

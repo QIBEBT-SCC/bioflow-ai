@@ -23,6 +23,8 @@ from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.react_flow import Edge, Node, WorkflowDefinition
 from bioflow_ai.schemas.tool_config import ToolType
 from bioflow_ai.schemas.tools import WorkflowToolDefinition
+from bioflow_ai.schemas.workflow_config import MergeSelection, SwitchDecision
+from bioflow_ai.schemas.workflow_nodes import MergeSchema, SwitchSchema
 from bioflow_ai.schemas.workflow_run import NodeRunStatus
 from bioflow_ai.services.resource.collections import (
     collection_has_entries,
@@ -33,7 +35,7 @@ from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
 from bioflow_ai.services.workflow.execution_context import resolve_path
 from bioflow_ai.services.workflow.output_validation import all_output_paths_exist, output_path_exists
 from bioflow_ai.services.workflow.ports import assign_output_folders
-from bioflow_ai.services.workflow.subgraphs import definition_id, flatten_workflow
+from bioflow_ai.services.workflow.subgraphs import flatten_workflow, output_source
 from bioflow_ai.services.workflow.validation._topology import order_nodes
 from bioflow_ai.services.workflow.validation.passthrough import PATH_INPUTS
 from bioflow_ai.services.workflow.validation.registry import PRESENTATION_NODE_TYPES
@@ -163,23 +165,6 @@ def _tool_definition_snapshot(
     }
 
 
-def _output_source(
-    graph: WorkflowDefinition,
-    node_id: str,
-    handle: str,
-    path: tuple[str, ...] = (),
-) -> tuple[str, str]:
-    node = next(candidate for candidate in graph.nodes if candidate.id == node_id)
-    if node.type != 'subgraph':
-        return definition_id((*path, node_id)), handle
-    child = WorkflowDefinition.model_validate(node.data['workflow'])
-    if child.interface is None:
-        message = f'Subgraph {node_id} has no interface'
-        raise ValueError(message)
-    port = next(candidate for candidate in child.interface.outputs if candidate.id == handle)
-    return _output_source(child, port.source.node_id, port.source.handle, (*path, node_id))
-
-
 def _compute_foreach_subgraph_fingerprint(
     session: Session,
     child: WorkflowDefinition,
@@ -236,7 +221,7 @@ def _compute_foreach_subgraph_fingerprint(
     port_folders = assign_output_folders(child.interface.outputs)
     outputs: list[tuple[str, str, str, str]] = []
     for port in child.interface.outputs:
-        source_id, handle = _output_source(child, port.source.node_id, port.source.handle)
+        source_id, handle = output_source(child, port.source.node_id, port.source.handle)
         outputs.append((port.id, port_folders[port.id], inner_fps.get(source_id, ''), handle))
     return {'has_interface': True, 'layout_version': 2, 'outputs': sorted(outputs)}
 
@@ -253,6 +238,14 @@ def _node_self_config(
 ) -> dict[str, Any]:
     data = node.data
     node_type = node.type
+
+    if node_type == 'switch':
+        config = SwitchSchema.model_validate(data).model_dump(mode='json')
+        for case in config['cases']:
+            del case['label']
+        return config
+    if node_type == 'merge':
+        return MergeSchema.model_validate(data).model_dump()
 
     if node_type == '__foreach_port__':
         return {'port_id': str(data.get('port_id', ''))}
@@ -411,6 +404,11 @@ def _node_self_config(
     return {'data': {key: value for key, value in data.items() if key not in {'run_data', 'preview_data'}}}
 
 
+def effective_fingerprint(config_hash: str, inputs: Sequence[tuple[str, str, str]]) -> str:
+    """Hash the frozen node configuration with only the active input bindings."""
+    return _canonical_hash({'config': config_hash, 'inputs': sorted(inputs)})
+
+
 def compute_graph_fingerprints(
     session: Session,
     flat_graph: WorkflowDefinition,
@@ -421,6 +419,7 @@ def compute_graph_fingerprints(
     project_id: int | None,
     sample_uid: str | None,
     sample_name: str | None,
+    merge_configs: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Compute topology-ordered Merkle DAG fingerprints independent of node IDs and indices."""
     node_map = {node.id: node for node in flat_graph.nodes if node.type not in PRESENTATION_NODE_TYPES}
@@ -447,6 +446,10 @@ def compute_graph_fingerprints(
             sample_uid=sample_uid,
             sample_name=sample_name,
         )
+        if merge_configs is not None and (
+            node.type == 'merge' or any(s in merge_configs for _, s, _ in incoming_edges[node_id])
+        ):
+            merge_configs[node_id] = _canonical_hash({'v': FINGERPRINT_VERSION, 'type': node.type, 'config': config})
         fingerprints[node_id] = _canonical_hash(
             {
                 'v': FINGERPRINT_VERSION,
@@ -589,6 +592,23 @@ def node_artifacts_intact(
     result = output.result
     node_type = old_node.node_type
     kwargs = (old_node.prepared_data or {}).get('kwargs', {})
+
+    if node_type == 'switch':
+        decision = output.control
+        return (
+            isinstance(decision, SwitchDecision)
+            and decision.decision_version == 1
+            and decision.selected_case in result
+            and Path(result[decision.selected_case]).exists()
+        )
+    if node_type == 'merge':
+        selection = output.control
+        return (
+            isinstance(selection, MergeSelection)
+            and bool(selection.selected_source_uid and selection.selected_handle)
+            and 'path' in result
+            and Path(result['path']).exists()
+        )
 
     if node_type == 'tool':
         tool = tool_definitions.get(str(old_node.tool_uid)) if old_node.tool_uid is not None else None

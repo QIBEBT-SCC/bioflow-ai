@@ -95,6 +95,10 @@ def _bundle(snapshot: ProjectSnapshot) -> dict[str, bytes]:
 def build_standalone_export_zip(session: Session, project_id: int, options: ExportRequest) -> tuple[str, bytes]:
     """Write the reviewed bundle and the same Python modules checked in this repository."""
     snapshot = reviewed_snapshot(session, project_id, options)
+    for row in snapshot.workflows:
+        if any(kind == 'switch' and data['mode'] == 'llm' for kind, data in dependencies.nodes(row.workflow)):
+            msg = f'Workflow "{row.name}" contains an LLM switch. Convert it to rule mode before standalone export.'
+            raise ValueError(msg)
     samples, resources = _examples(snapshot)
     stages = '\n'.join(
         f'{i}. {row.name} ({"project_level" if row.execution_scope else "sample_level"}, `{row.uid}`)'
@@ -108,6 +112,7 @@ def build_standalone_export_zip(session: Session, project_id: int, options: Expo
         output.writestr('run.py', "from runner.engine import main\n\nif __name__ == '__main__':\n    main()\n")
         output.writestr('samples.example.tsv', samples)
         output.writestr('resources.example.yaml', resources)
+        output.write(Path(__file__).parents[1] / 'branch_semantics.py', 'runner/branch_semantics.py')
         for path in sorted(Path(__file__).with_name('runner').glob('*.py')):
             output.write(path, f'runner/{path.name}')
         for name, content in _bundle(snapshot).items():

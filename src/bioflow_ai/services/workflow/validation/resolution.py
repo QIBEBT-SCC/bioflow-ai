@@ -64,6 +64,7 @@ def mark_storage_conflicts(
     ``workflow_uid`` identifies the saved workflow being checked; ``None`` means a new workflow, so every
     dynamic mark of an existing workflow conflicts. Marks left by deleted workflows can be replaced.
     """
+    saved = project_draft_marks(session, project_id, workflow_uid) if extract_draft_marks([graph]) else set()
     conflicts = {}
     checked = set()
     for node in graph_nodes(graph):
@@ -75,6 +76,10 @@ def mark_storage_conflicts(
         if key in checked:
             continue
         checked.add(key)
+        prefix = 'proj' if kind == 'project_mark' else 'sample'
+        if f'{prefix}:{name}' in saved:
+            conflicts[key] = f'Mark {prefix}:{name} is already declared by another workflow'
+            continue
         if kind == 'project_mark':
             mapping = mapping_crud.get_by_keyword(session, project_id, name)
             if mapping is not None and not mapping.is_dynamic:
