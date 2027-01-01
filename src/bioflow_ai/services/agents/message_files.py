@@ -61,14 +61,30 @@ def _links(text: str) -> Iterator[tuple[str, str]]:
                 label.append(token.content)
 
 
+_LOCAL_SCHEMES = ('sandbox:', 'file://')
+_VIRTUAL_ROOTS = (Path('/workspace/outputs'), Path('/workspace'), Path('/mnt/data'))
+
+
 def _local_path(href: str) -> Path | None:
     value = unquote(href, errors='strict')
+    lower = value.lower()
+    for scheme in _LOCAL_SCHEMES:
+        if lower.startswith(scheme):
+            value = value[len(scheme) :]
+            break
     if not value or any(c in value for c in (':', '#', '?', '\\', '\x00')):
         return None
     path = Path(value)
-    if not path.parts or '..' in path.parts or (path.is_absolute() and not path.is_relative_to('/workspace/outputs')):
+    if '..' in path.parts:
         return None
-    return path
+    if path.is_absolute():
+        for virtual_root in _VIRTUAL_ROOTS:
+            if path.is_relative_to(virtual_root):
+                path = path.relative_to(virtual_root)
+                break
+        else:
+            return None
+    return path if path.parts else None
 
 
 def _project_document(path: Path) -> bool:
@@ -129,15 +145,13 @@ def _candidate(root: Path, base: Path, source: Source, path: Path) -> Path | Non
     if source['type'] == 'project':
         return root / base if path in (base, Path(base.name)) else None
     if source['type'] == 'downstream':
-        if path.is_absolute():
-            return base / path.relative_to('/workspace/outputs')
         prefix = Path('downstream') / source['workflow_uid'] / 'outputs'
         if path.is_relative_to(prefix):
             return base / path.relative_to(prefix)
         if path.is_relative_to('outputs'):
             return base / path.relative_to('outputs')
         return None if path.parts[0] in {'downstream', 'runs'} else base / path
-    if path.is_absolute() or path.parts[0] == 'downstream':
+    if path.parts[0] == 'downstream':
         return None
     if path.parts[0] == 'runs':
         return root / path if (root / path).is_relative_to(base) else None
