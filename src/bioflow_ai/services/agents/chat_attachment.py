@@ -6,7 +6,7 @@ import io
 import math
 import re
 import warnings
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
 from xml.etree.ElementTree import Element, tostring
 
@@ -145,7 +145,7 @@ def _svg_dimensions(root: Element) -> tuple[float, float]:
     return width, height
 
 
-def _render_svg(data: bytes) -> bytes:
+def _render_svg(data: bytes, max_edge: int) -> bytes:
     """Validate SVG resources, then render a bounded PNG with the bundled Rust engine."""
     root = ElementTree.fromstring(data, forbid_dtd=True)
     if root.tag != '{http://www.w3.org/2000/svg}svg':
@@ -172,7 +172,7 @@ def _render_svg(data: bytes) -> bytes:
             _validate_svg_css(tokens)
             element.text = serialize(tokens)
     width, height = _svg_dimensions(root)
-    scale = min(1.0, MAX_IMAGE_EDGE / max(width, height))
+    scale = min(1.0, max_edge / max(width, height))
     root.set('width', str(width))
     root.set('height', str(height))
     return svg_to_bytes(
@@ -186,6 +186,20 @@ def _render_svg(data: bytes) -> bytes:
 
 def prepare_image(data: bytes, filename: str = 'image', page: int = 1) -> ImageMessagePart:
     """Decode, orient and resize one selected page, then return a self-contained image."""
+    encoded, part = _render_image(data, filename, page, MAX_IMAGE_EDGE)
+    part.url = f'data:{part.media_type};base64,{base64.b64encode(encoded).decode("ascii")}'
+    return part
+
+
+def render_image_preview(path: Path, *, max_edge: int) -> tuple[bytes, str]:
+    """Render the first page as a bounded raster without building a data URL."""
+    with path.open('rb') as stream:
+        data = stream.read(MAX_SOURCE_BYTES + 1)
+    encoded, part = _render_image(data, path.name, 1, max_edge)
+    return encoded, part.media_type
+
+
+def _render_image(data: bytes, filename: str, page: int, max_edge: int) -> tuple[bytes, ImageMessagePart]:
     if not data or len(data) > MAX_SOURCE_BYTES:
         message = 'Image must be non-empty and no larger than 20 MiB.'
         raise ImagePreparationError(message)
@@ -199,7 +213,7 @@ def prepare_image(data: bytes, filename: str = 'image', page: int = 1) -> ImageM
                 opened = Image.open(io.BytesIO(data))
                 source_format = opened.format
             except UnidentifiedImageError:
-                data = _render_svg(data)
+                data = _render_svg(data, max_edge)
                 opened = Image.open(io.BytesIO(data))
                 source_format = 'SVG'
             with opened:
@@ -224,7 +238,7 @@ def prepare_image(data: bytes, filename: str = 'image', page: int = 1) -> ImageM
                     )
                     note = 'High bit depth image normalized to 8-bit display intensity.'
                 image = ImageOps.exif_transpose(image)
-                image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+                image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
                 image = image.convert('RGBA' if 'A' in image.getbands() or 'transparency' in image.info else 'RGB')
                 output_format = 'JPEG' if source_format == 'JPEG' else 'PNG'
                 buffer = io.BytesIO()
@@ -234,8 +248,8 @@ def prepare_image(data: bytes, filename: str = 'image', page: int = 1) -> ImageM
                     message = 'Prepared image exceeds the 5 MiB limit.'
                     raise ImagePreparationError(message)
                 media_type = 'image/jpeg' if output_format == 'JPEG' else 'image/png'
-                return ImageMessagePart(
-                    url=f'data:{media_type};base64,{base64.b64encode(encoded).decode("ascii")}',
+                return encoded, ImageMessagePart(
+                    url='',
                     media_type=media_type,
                     filename=PurePosixPath(filename.replace('\\', '/')).name[:255] or 'image',
                     width=image.width,

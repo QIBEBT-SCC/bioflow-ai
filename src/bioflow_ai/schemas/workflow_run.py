@@ -294,8 +294,10 @@ class TablePreviewFilter(BaseModel):
     value: str | None = Field(default=None, max_length=1024)
 
 
-class FileTablePreviewQueryRequest(FileTablePreviewMetaRequest):
+class TablePreviewQueryRequest(BaseModel):
     """A projected, paginated table-preview query."""
+
+    model_config = ConfigDict(extra='forbid')
 
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1)
@@ -304,11 +306,21 @@ class FileTablePreviewQueryRequest(FileTablePreviewMetaRequest):
     filters: list[TablePreviewFilter] = Field(default_factory=list)
 
 
-class FileTablePreviewProfileRequest(FileTablePreviewMetaRequest):
+class TablePreviewProfileRequest(BaseModel):
     """On-demand summary for one table column."""
+
+    model_config = ConfigDict(extra='forbid')
 
     column: str = Field(min_length=1, max_length=1024)
     filters: list[TablePreviewFilter] = Field(default_factory=list)
+
+
+class FileTablePreviewQueryRequest(FileTablePreviewMetaRequest, TablePreviewQueryRequest):
+    """Query a table in one run generation."""
+
+
+class FileTablePreviewProfileRequest(FileTablePreviewMetaRequest, TablePreviewProfileRequest):
+    """Profile a table in one run generation."""
 
 
 class FileVcfPreviewMetaRequest(BaseModel):

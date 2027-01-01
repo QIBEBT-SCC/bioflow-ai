@@ -3,9 +3,9 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Literal, NoReturn
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from starlette.status import HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND, HTTP_409_CONFLICT
 
@@ -58,8 +58,12 @@ from bioflow_ai.schemas.workflow_package import (
     ImportReview,
     ProjectImportOptions,
 )
+from bioflow_ai.schemas.workflow_run import TablePreviewProfileRequest, TablePreviewQueryRequest
 from bioflow_ai.services.agents import artifacts as agent_artifact_service
-from bioflow_ai.services.file_preview.browser import serve_file
+from bioflow_ai.services.agents import message_files
+from bioflow_ai.services.agents.chat_attachment import ImagePreparationError, render_image_preview
+from bioflow_ai.services.file_preview.browser import MAX_TEXT_BYTES, serve_file
+from bioflow_ai.services.file_preview.table import TablePreviewError, profile_column, query_table, table_metadata
 from bioflow_ai.services.projects import file_mapping as project_file_mapping_service
 from bioflow_ai.services.projects import project as project_service
 from bioflow_ai.services.projects import workflows as project_workflow_service
@@ -299,6 +303,82 @@ async def get_project_agent_artifact(
     response = await serve_file(path)
     response.headers['Cache-Control'] = 'private, no-store'
     return response
+
+
+_MESSAGE_FILE = '/{project_id}/agent-files/messages/{message_uid}/{ref_id}'
+
+
+def _message_file(
+    project_id: int, message_uid: uuid.UUID, ref_id: str, session: SessionDep, current_user: UserDep
+) -> Path:
+    # authorize_project_request already restricts /agent-files to the owner or an admin.
+    try:
+        owner_id = None if current_user.role == UserRole.ADMIN else current_user.id
+        return message_files.get_message_file(session, project_id, message_uid, ref_id, owner_id)
+    except agent_artifact_service.AgentArtifactError as error:
+        _raise_agent_artifact_error(error)
+
+
+MessageFileDep = Annotated[Path, Depends(_message_file)]
+
+
+@router.get(_MESSAGE_FILE)
+async def get_message_file(
+    path: MessageFileDep, mode: Literal['preview', 'thumbnail', 'download'] = 'preview'
+) -> Response:
+    """Preview a bound file or stream the untouched original as a download."""
+    kind = message_files.file_kind(path)
+    if mode == 'download':
+        response = FileResponse(path, filename=path.name, content_disposition_type='attachment')
+    elif kind == 'image':
+        try:
+            data, mime = await asyncio.to_thread(
+                render_image_preview, path, max_edge=640 if mode == 'thumbnail' else 2048
+            )
+        except ImagePreparationError as error:
+            raise HTTPException(422, str(error)) from error
+        response = Response(data, media_type=mime)
+    elif mode == 'thumbnail' or kind == 'file' or path.suffix.lower() == '.parquet':
+        raise HTTPException(415, 'Preview unavailable. Download the original file instead.')
+    else:
+        response = await serve_file(path, inline=True)
+        if kind == 'text':
+            response.headers['Content-Type'] = 'text/plain; charset=utf-8'
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+def _message_table(path: MessageFileDep) -> Iterator[Path]:
+    if message_files.file_kind(path) != 'table':
+        raise HTTPException(415, 'Table preview supports CSV, TSV and Parquet only.')
+    if path.suffix.lower() != '.parquet' and path.stat().st_size > MAX_TEXT_BYTES:
+        raise HTTPException(413, 'Table exceeds the 10 MiB preview limit. Download the original file instead.')
+    try:
+        yield path
+    except TablePreviewError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+MessageTableDep = Annotated[Path, Depends(_message_table)]
+
+
+@router.post(_MESSAGE_FILE + '/table/meta')
+def get_message_table_meta(path: MessageTableDep) -> dict:
+    """Describe the columns of a bound table."""
+    return table_metadata(path)
+
+
+@router.post(_MESSAGE_FILE + '/table/query')
+def query_message_table(path: MessageTableDep, body: TablePreviewQueryRequest) -> dict:
+    """Return a filtered and sorted page of the table."""
+    return query_table(path, **body.model_dump())
+
+
+@router.post(_MESSAGE_FILE + '/table/profile')
+def profile_message_table(path: MessageTableDep, body: TablePreviewProfileRequest) -> dict:
+    """Summarize one table column."""
+    return profile_column(path, **body.model_dump())
 
 
 @router.patch('/{project_id}/agent-files/{file_id}')

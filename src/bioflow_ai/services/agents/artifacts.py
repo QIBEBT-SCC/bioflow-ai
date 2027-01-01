@@ -78,7 +78,10 @@ def _revision(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _safe_regular_file(project_root: Path, candidate: Path) -> Path:
+def safe_regular_file(project_root: Path, candidate: Path) -> Path:
+    """Reject traversal and symlinks from the project directory through the file."""
+    if project_root.is_symlink() or '..' in candidate.parts:
+        raise AgentArtifactNotFoundError
     root = project_root.resolve()
     unresolved = candidate if candidate.is_absolute() else root / candidate
     try:
@@ -133,7 +136,7 @@ def _resolve_artifact(
     root = get_project_root(project_id)
     kind, run_uid = _parse_artifact_id(artifact_id)
     if kind in PROJECT_DOCUMENTS:
-        return _safe_regular_file(root, root / PROJECT_DOCUMENTS[kind]), kind, None
+        return safe_regular_file(root, root / PROJECT_DOCUMENTS[kind]), kind, None
 
     if run_uid is None:
         raise AgentArtifactNotFoundError
@@ -145,7 +148,7 @@ def _resolve_artifact(
     ):
         raise AgentArtifactNotFoundError
     relative = _run_relative_path(run, kind)
-    return _safe_regular_file(root, root / Path(*relative.parts)), kind, run
+    return safe_regular_file(root, root / Path(*relative.parts)), kind, run
 
 
 def _metadata(
@@ -192,7 +195,7 @@ def list_project_artifacts(session: Session, project_id: int, owner_id: int) -> 
     files: list[AgentArtifactPublic] = []
     for kind, name in PROJECT_DOCUMENTS.items():
         try:
-            path = _safe_regular_file(root, root / name)
+            path = safe_regular_file(root, root / name)
         except AgentArtifactNotFoundError:
             continue
         files.append(_metadata(session, project_id, path, kind, None, active_run=active_run))
@@ -202,7 +205,7 @@ def list_project_artifacts(session: Session, project_id: int, owner_id: int) -> 
         kind = AgentArtifactKind.DIAGNOSIS if run.agent_name == 'workflow-assistant' else AgentArtifactKind.UPDATE
         try:
             relative = _run_relative_path(run, kind)
-            path = _safe_regular_file(root, root / Path(*relative.parts))
+            path = safe_regular_file(root, root / Path(*relative.parts))
         except AgentArtifactNotFoundError:
             continue
         files.append(_metadata(session, project_id, path, kind, run, active_run=active_run))
@@ -231,11 +234,11 @@ def list_run_artifacts(session: Session, run: AgentRun, owner_id: int) -> list[A
     for kind in kinds:
         try:
             if kind in PROJECT_DOCUMENTS:
-                path = _safe_regular_file(root, root / PROJECT_DOCUMENTS[kind])
+                path = safe_regular_file(root, root / PROJECT_DOCUMENTS[kind])
                 source_run = None
             else:
                 relative = _run_relative_path(run, kind)
-                path = _safe_regular_file(root, root / Path(*relative.parts))
+                path = safe_regular_file(root, root / Path(*relative.parts))
                 source_run = run
         except AgentArtifactNotFoundError:
             continue

@@ -52,6 +52,7 @@ from bioflow_ai.services.agents.chat_attachment import (
     resolve_image,
 )
 from bioflow_ai.services.agents.downstream_builder import has_upstream_dynamic_outputs, missing_upstream_outputs_message
+from bioflow_ai.services.agents.message_files import file_references
 from bioflow_ai.services.documents.pdf_index import PDFNotFoundError, PDFPreparationError, resolve_pdf
 from bioflow_ai.services.workflow.subgraphs import SubgraphError, definition_id, enter_subgraphs
 from bioflow_ai.utils.identifiers import UUIDLike, as_uuid
@@ -517,12 +518,19 @@ def append_event(
     return event
 
 
-def add_assistant_message(session: Session, run: AgentRun, text: str) -> AgentMessage:
+def add_assistant_message(
+    session: Session, run: AgentRun, text: str, *, context: object = None, result: dict[str, Any] | None = None
+) -> AgentMessage:
+    parts: list[dict[str, Any]] = [{'type': 'text', 'text': text}]
+    try:
+        parts.extend(file_references(session, run, text, context, result or {}))
+    except Exception:
+        logger.exception('Could not bind file references for agent run {}', run.uid)
     message = AgentMessage(
         session_uid=run.session_uid,
         run_uid=run.uid,
         role='assistant',
-        parts=[{'type': 'text', 'text': text}],
+        parts=parts,
     )
     with committing(session):
         agent_crud.insert_message(session, message)

@@ -118,6 +118,18 @@ class WorkflowNodeMessagePart(WorkflowNodeReference):
     subgraph_labels: list[str] = Field(default_factory=list)
 
 
+class FileReferencePart(BaseModel):
+    """Public metadata for an assistant file, without the stored source locator."""
+
+    type: Literal['file_ref'] = 'file_ref'
+    id: str
+    href: str
+    filename: str
+    label: str
+    kind: Literal['image', 'markdown', 'table', 'pdf', 'json', 'text', 'file']
+    size: int
+
+
 class AgentMessagePublic(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -125,7 +137,7 @@ class AgentMessagePublic(BaseModel):
     session_uid: uuid.UUID
     run_uid: uuid.UUID
     role: Literal['user', 'assistant']
-    parts: list[TextMessagePart | ImageMessagePart | PDFMessagePart | WorkflowNodeMessagePart]
+    parts: list[TextMessagePart | ImageMessagePart | PDFMessagePart | WorkflowNodeMessagePart | FileReferencePart]
     create_time: datetime
 
 
