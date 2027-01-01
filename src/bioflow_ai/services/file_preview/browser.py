@@ -47,7 +47,7 @@ _TEXT_EXTENSIONS = {
 _NEWICK_EXTENSIONS = {'.bionj', '.contree', '.dnd', '.newick', '.nwk', '.tre', '.tree', '.treefile', '.trees'}
 _MSA_EXTENSIONS = {'.afa', '.aln', '.clustal', '.clw', '.msa', '.phy', '.phylip', '.sto', '.stockholm'}
 _GFA_EXTENSIONS = {'.gfa', '.gfa1'}
-_MAX_TEXT_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_TEXT_BYTES = 10 * 1024 * 1024  # 10 MB
 _MAX_STRUCTURED_TEXT_BYTES = 4 * 1024 * 1024  # 4 MiB
 _MAX_GFA_BYTES = 8 * 1024 * 1024  # 8 MiB
 
@@ -124,7 +124,7 @@ async def serve_file(file_path: FileSystemPath, *, inline: bool = False) -> Resp
         elif is_msa:
             max_bytes, label = _MAX_STRUCTURED_TEXT_BYTES, 'MSA file'
         else:
-            max_bytes, label = _MAX_TEXT_BYTES, 'File'
+            max_bytes, label = MAX_TEXT_BYTES, 'File'
         if size > max_bytes:
             raise HTTPException(
                 HTTP_413_CONTENT_TOO_LARGE,

@@ -37,6 +37,7 @@ from bioflow_ai.services.agents.downstream_builder import (
 from bioflow_ai.services.agents.execution_ledger import (
     inspect_batch_status,
     mark_waiting_workflow,
+    record_file_source,
     record_repair_attempt,
     submit_workflow_batch,
 )
@@ -176,6 +177,13 @@ async def edit_workflow(
     context = context.model_copy(update={'agent_run_uid': call_id})
     values = await build_workflow_editor(nested=True).ainvoke(inputs, context=context)
     result, changes = editor_result(ctx.project_id, values, context)
+    with Session(engine) as session, session.begin():
+        record_file_source(
+            _execution(session, ctx),
+            source_run_uid=source_run_uid,
+            generation=context.source_generation,
+            report_path=result.get('update_path'),
+        )
     for change in changes:
         runtime.stream_writer({'resource_changed': change})
     return {
@@ -209,6 +217,13 @@ async def inspect_workflow_run(
         return {'error': str(error)}
     inputs = prepare_workflow_assistant_input([], HumanMessage(content=question), context, None)
     values = await build_workflow_assistant(nested=True).ainvoke(inputs, context=context)
+    with Session(engine) as session, session.begin():
+        record_file_source(
+            _execution(session, ctx),
+            source_run_uid=source_run_uid,
+            generation=generation,
+            report_path=values.get('diagnosis_path'),
+        )
     return {'summary': values['messages'][-1].text, 'diagnosis_path': values.get('diagnosis_path')}
 
 
@@ -315,6 +330,7 @@ async def build_downstream(
         step = session.get(DownstreamRun, step_uid)
         if step is not None:
             if step.status not in ACTIVE_DOWNSTREAM_RUN_STATUSES:
+                record_file_source(_execution(session, ctx), downstream_workflow_uid=str(step.workflow_uid))
                 return {
                     'run_uid': str(step_uid),
                     'workflow_uid': str(step.workflow_uid),
@@ -368,6 +384,8 @@ async def build_downstream(
     error_message = None
     summary = ''
     try:
+        with Session(engine) as session, session.begin():
+            record_file_source(_execution(session, ctx), downstream_workflow_uid=context.downstream_workflow_uid)
         values = await build_downstream_builder().ainvoke(inputs, context=context)
         summary = values['messages'][-1].text
     except GraphBubbleUp:

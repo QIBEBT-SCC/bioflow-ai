@@ -37,7 +37,7 @@ from bioflow_ai.schemas.notification import NotificationEventType
 from bioflow_ai.services.agents import sessions as agent_service
 from bioflow_ai.services.agents.downstream_builder import finalize_downstream_step, prepare_downstream_builder_run
 from bioflow_ai.services.agents.execution import AGENTS, execute_agent_graph
-from bioflow_ai.services.agents.execution_ledger import get_or_create_execution
+from bioflow_ai.services.agents.execution_ledger import get_or_create_execution, record_file_source
 from bioflow_ai.services.agents.messages import load_langchain_messages, wrap_request
 from bioflow_ai.services.agents.progress import ProgressScopes, result_payload
 from bioflow_ai.services.agents.router import RoutingContext, prepare_routing_context, resolve_route_decision
@@ -241,13 +241,20 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                 if agent_name == AgentName.AUTO_EXECUTOR:
                     wakeup = current_message.additional_kwargs.get('wakeup_payload')
                     item = get_or_create_execution(session, run, current_message.text, language, wakeup)
+                    downstream = agent_crud.get_run_downstream_target(session, run.uid) if not resume_payload else None
+                    if not resume_payload:
+                        record_file_source(
+                            item,
+                            downstream_workflow_uid=str(downstream.downstream_workflow_uid) if downstream else None,
+                            source_run_uid=source_run_uid,
+                            generation=source_generation,
+                        )
                     execution_uid = str(item.uid)
                     paused = item.status == ExecutionStatus.PAUSED
                     language = language or item.state_summary.get('language')
                     if not resume_payload and not wakeup:
                         selected = agent_crud.editor_target(session, run.uid)
                         attached_node = current_message.additional_kwargs.get('workflow_node')
-                        downstream = agent_crud.get_run_downstream_target(session, run.uid)
                         if selected or source_run_uid or attached_node or downstream:
                             context_hint = (
                                 f'Current page workflow_uid={selected}, '
@@ -527,7 +534,7 @@ async def _run_agent(run_uid: uuid.UUID, language: str | None = None) -> None:
                     return
                 result, changes = result_payload(run, execution.values, context)
                 if final_text:
-                    agent_service.add_assistant_message(session, run, final_text)
+                    agent_service.add_assistant_message(session, run, final_text, context=context, result=result)
 
             if downstream_step_state is not None:
                 await asyncio.to_thread(finalize_downstream_step, downstream_step_state)

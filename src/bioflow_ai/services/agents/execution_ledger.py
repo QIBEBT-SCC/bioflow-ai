@@ -74,13 +74,34 @@ def get_or_create_execution(
     return execution
 
 
+def record_file_source(
+    execution: ProjectExecution,
+    *,
+    downstream_workflow_uid: str | None = None,
+    source_run_uid: UUID | None = None,
+    generation: int | None = None,
+    report_path: str | None = None,
+) -> None:
+    """Keep delegated file origins across interruptions and wakeups, once per source."""
+    sources = execution.state_summary.get('file_sources', [])
+    source: dict[str, Any] = {}
+    if downstream_workflow_uid:
+        source['downstream_workflow_uid'] = downstream_workflow_uid
+    if source_run_uid and generation:
+        source.update(source_run_uid=str(source_run_uid), generation=generation)
+    if report_path:
+        source['report_path'] = report_path
+    if source and source not in sources:
+        execution.state_summary = {**execution.state_summary, 'file_sources': [*sources, source]}
+
+
 def inspect_batch_status(session: Session, execution: ProjectExecution) -> dict[str, Any]:
     """Reconcile the current batch, including generations settled directly by the compiler."""
     result: dict[str, Any] = {
         'execution_uid': execution.uid,
         'goal': execution.goal,
         'remaining_repairs': execution.max_repair_rounds - execution.repair_rounds_used,
-        'summary': execution.state_summary,
+        'summary': {k: v for k, v in execution.state_summary.items() if k != 'file_sources'},
     }
     if execution.active_batch_uid:
         batch = session.get_one(ExecutionBatch, execution.active_batch_uid)
