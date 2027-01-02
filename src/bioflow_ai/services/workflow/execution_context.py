@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from itertools import takewhile
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from bioflow_ai.crud import node_run as node_run_crud
@@ -15,9 +16,13 @@ from bioflow_ai.crud import project_file_mapping as project_file_mapping_crud
 from bioflow_ai.crud.resource import sample as sample_crud
 from bioflow_ai.crud.tools import tool as tool_crud
 from bioflow_ai.infrastructure.database import engine
+from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.passthrough import ToolWorkspace
+from bioflow_ai.schemas.react_flow import TaskInput
 from bioflow_ai.schemas.tools import ToolTaskInfo
+from bioflow_ai.schemas.workflow_config import MergeSelection, SwitchDecision
 from bioflow_ai.schemas.workflow_run import NodeRunStatus, NodeRunUpdate
+from bioflow_ai.services.workflow.branch_semantics import BindingState, classify_binding
 from bioflow_ai.services.workflow.output_validation import output_path_exists
 from bioflow_ai.services.workflow.runtime import WorkflowRuntimeInvariantError
 
@@ -45,6 +50,18 @@ def current_node_uid() -> uuid.UUID:
 def current_cancel_event() -> threading.Event | None:
     """Return the optional cancellation event bound to the current node execution."""
     return _current_cancel_event.get()
+
+
+def switch_run_context() -> tuple[int, str, str | None]:
+    """Read the worker identity and log directory before starting the agent."""
+    uid = current_node_uid()
+    with Session(engine) as session:
+        run_uid, generation, owner_id, base_dir = session.execute(
+            select(WorkflowRun.uid, WorkflowRun.generation, WorkflowRun.owner_id, NodeRun.base_dir)
+            .join(NodeRun, NodeRun.run_uid == WorkflowRun.uid)
+            .where(NodeRun.uid == uid)
+        ).one()
+    return owner_id, f'workflow:{run_uid}:{generation}:{uid}', base_dir
 
 
 def get_tool_data(tool_uid: str) -> ToolTaskInfo:
@@ -123,6 +140,38 @@ def get_node_output(source_uid: str, output_key: str, *, allow_missing: bool = F
         message = f'Dependency {source_uid} output {output_key!r} is missing'
         raise WorkflowRuntimeInvariantError(message)
     return value, sample_name
+
+
+def active_merge_input(candidates: list[TaskInput]) -> TaskInput:
+    """Select by edge identity without resolving inactive paths."""
+    with Session(engine) as session:
+        sources = {
+            str(n.uid): n for n in node_run_crud.get_all_by_uid(session, [uuid.UUID(c.source_uid) for c in candidates])
+        }
+        active = []
+        for candidate in candidates:
+            source = sources[candidate.source_uid]
+            decision = source.tool_output.control if source.tool_output else None
+            selected = decision.selected_case if isinstance(decision, SwitchDecision) else None
+            state = classify_binding(source.status, candidate.source_k, selected)
+            if state == BindingState.ACTIVE:
+                active.append(candidate)
+            elif state != BindingState.INACTIVE:
+                msg = 'Unresolved merge candidate'
+                raise WorkflowRuntimeInvariantError(msg)
+        if len(active) != 1:
+            msg = 'Merge requires exactly one active candidate'
+            raise WorkflowRuntimeInvariantError(msg)
+        return active[0]
+
+
+def _path_input(node: NodeRun, key: str) -> dict[str, str] | None:
+    if node.node_type == 'merge':
+        selection = node.tool_output.control if node.tool_output else None
+        if not isinstance(selection, MergeSelection):
+            return None
+        return {'source_uid': selection.selected_source_uid, 'source_k': selection.selected_handle}
+    return node.prepared_data['kwargs']['inputs'].get(key)
 
 
 def get_optional_node_output(source_uid: str, output_key: str) -> tuple[str | None, str | None]:
@@ -246,7 +295,6 @@ def tool_input_provenance(
         identify an upstream Tool workspace (or ``(None, '')``), and ``dynamic_root`` identifies a
         trusted prior-run directory when the input resolves a dynamic workflow mark.
     """
-    from bioflow_ai.models.workflow import NodeRun
     from bioflow_ai.services.workflow.validation.passthrough import PATH_INPUTS, validate_passthrough_origin
 
     with Session(engine) as session:
@@ -257,6 +305,9 @@ def tool_input_provenance(
         seen = set()
         while node is not None:
             base_input = PATH_INPUTS.get(node.node_type)
+            if writable and node.node_type in {'switch', 'merge'}:
+                message = 'Routed paths cannot become writable pass-through inputs'
+                raise ValueError(message)
             is_dynamic = False
             if base_input is None:
                 is_dynamic, dynamic_root = _dynamic_resource_origin(session, node, current, current_key)
@@ -270,7 +321,7 @@ def tool_input_provenance(
             seen.add(node.uid)
             if base_input is None:
                 break
-            upstream = (node.prepared_data or {}).get('kwargs', {}).get('inputs', {}).get(base_input)
+            upstream = _path_input(node, base_input)
             if not upstream:
                 message = 'Path adapter has no original source'
                 raise ValueError(message)
@@ -285,7 +336,6 @@ def tool_input_provenance(
 
 def input_requires_isolated_copy(source_uid: str) -> bool:
     """Resolve upstream path adapters and report whether the producing node requires a full copy."""
-    from bioflow_ai.models.workflow import NodeRun
     from bioflow_ai.services.workflow.validation.passthrough import PATH_INPUTS, requires_isolated_copy
 
     try:
@@ -303,7 +353,7 @@ def input_requires_isolated_copy(source_uid: str) -> bool:
             base_input = PATH_INPUTS.get(node.node_type)
             if base_input is None:
                 return requires_isolated_copy(node.node_type)
-            upstream = (node.prepared_data or {}).get('kwargs', {}).get('inputs', {}).get(base_input)
+            upstream = _path_input(node, base_input)
             if not isinstance(upstream, dict):
                 return True
             raw_uid = upstream.get('source_uid')

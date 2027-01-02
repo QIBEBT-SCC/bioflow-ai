@@ -16,6 +16,7 @@ from bioflow_ai.models.workflow import WorkflowRun
 from bioflow_ai.schemas.react_flow import Node, TaskInput, WorkflowDefinition
 from bioflow_ai.schemas.tools import WorkflowToolDefinition
 from bioflow_ai.schemas.workflow_config import ToolOutput
+from bioflow_ai.schemas.workflow_nodes import MergeSchema, SwitchSchema
 from bioflow_ai.tasks.archive_operation import compress, decompress
 from bioflow_ai.tasks.code import execute_bash, execute_python, execute_r
 from bioflow_ai.tasks.file_operation import (
@@ -38,6 +39,7 @@ from bioflow_ai.tasks.load_tasks.load_genome import load_hg38, load_mm39, load_n
 from bioflow_ai.tasks.load_tasks.static_value import set_value
 from bioflow_ai.tasks.run_tool import execute_tool
 from bioflow_ai.tasks.summary_task.summary import build_downstream_summary
+from bioflow_ai.tasks.switch import execute_merge, execute_switch
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 
 
@@ -91,6 +93,8 @@ def node_numbered_dir_suffix(
     if node_type == 'tool':
         tool = context.tool_definitions[str(data['tool_uid'])]
         return to_safe_path_segment(tool.name)
+    if node_type == 'switch' and data['mode'] == 'llm':
+        return 'switch'
     if node_type == 'resource_text_file':
         return 'text_file'
     if node_type == 'resource_sample_mark_collection':
@@ -112,7 +116,7 @@ def node_numbered_dir_suffix(
 
 def prepare_node(
     node: Node,
-    inputs: dict[str, dict[str, str] | list[dict[str, str]]],
+    inputs: dict[str, dict[str, Any] | list[dict[str, Any]]],
     dir_index: int,
     context: ExecutorContext,
     *,
@@ -234,6 +238,21 @@ def prepare_node(
             base_dir=output_dir,
         )
 
+    if node_type == 'switch':
+        config = SwitchSchema.model_validate(data).model_dump(mode='json')
+        return PreparedExecutor(
+            name=node_type,
+            kwargs={'inputs': inputs, 'config': config},
+            base_dir=_output_dir(context, dir_index, 'switch') if config['mode'] == 'llm' else None,
+            track_progress=False,
+        )
+    if node_type == 'merge':
+        return PreparedExecutor(
+            name=node_type,
+            kwargs={'inputs': inputs, **MergeSchema.model_validate(data).model_dump()},
+            track_progress=False,
+        )
+
     if node_type in {'project_mark', 'sample_mark'}:
         return PreparedExecutor(
             kwargs={
@@ -348,6 +367,8 @@ _EXECUTORS: dict[str, Callable[..., ToolOutput]] = {
     'resource_ncbi_genome': load_ncbi_genome,
     'resource_GRCh38': load_hg38,
     'resource_GRCm39': load_mm39,
+    'switch': execute_switch,
+    'merge': execute_merge,
     'value_string': set_value,
     'bind_param': bind_param,
     'copy2folder': collect_files,

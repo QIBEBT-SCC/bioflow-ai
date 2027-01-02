@@ -3,17 +3,27 @@
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from bioflow_ai.crud import node_dependency as dependency_crud
 from bioflow_ai.crud import node_run as node_run_crud
+from bioflow_ai.crud import workflow_run as run_crud
 from bioflow_ai.models.workflow import NodeDependency, NodeRun, WorkflowRun
-from bioflow_ai.schemas.react_flow import WorkflowDefinition
+from bioflow_ai.schemas.react_flow import Node, WorkflowDefinition
+from bioflow_ai.schemas.workflow_config import MergeSelection, SwitchDecision
+from bioflow_ai.schemas.workflow_nodes import SwitchSchema
 from bioflow_ai.schemas.workflow_run import NodeRunStatus, RunStatus
 from bioflow_ai.services.tools.cache import get_tool_definitions_sync
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
+from bioflow_ai.services.workflow.branch_semantics import (
+    Guard,
+    evaluate_file_count,
+    evaluate_rule_switch,
+    select_rule_case,
+)
 from bioflow_ai.services.workflow.executors import (
     ExecutorContext,
     node_numbered_dir_suffix,
@@ -21,6 +31,7 @@ from bioflow_ai.services.workflow.executors import (
 )
 from bioflow_ai.services.workflow.fingerprint import (
     compute_graph_fingerprints,
+    effective_fingerprint,
     load_tool_images,
     node_artifacts_intact,
     parse_dir_index,
@@ -30,8 +41,11 @@ from bioflow_ai.services.workflow.fingerprint import (
 from bioflow_ai.services.workflow.subgraphs import flatten_workflow
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation._topology import order_nodes
+from bioflow_ai.services.workflow.validation.branches import branch_guards
+from bioflow_ai.services.workflow.validation.passthrough import PATH_INPUTS
 from bioflow_ai.services.workflow.validation.registry import PRESENTATION_NODE_TYPES
 from bioflow_ai.services.workflow.validation.resolution import collect_tool_uids, resolve_workflow
+from bioflow_ai.tasks.file_operation import read_text_value
 from bioflow_ai.utils.system import utc_now
 
 
@@ -50,10 +64,49 @@ class CompileResult(BaseModel):
     reused_sample_marks: set[str] = Field(default_factory=set)
     reused_count: int = 0
     executed_count: int = 0
+    skipped_count: int = 0
 
 
 def _paths_overlap(a: Path, b: Path) -> bool:
     return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def _output(node: NodeRun, handle: str) -> str:
+    if handle == 'workdir' and node.base_dir:
+        return node.base_dir
+    if not node.tool_output:
+        msg = 'Missing parent output'
+        raise ValueError(msg)
+    return str(node.tool_output.all_files()[handle])
+
+
+def _verified_switch(
+    node: Node, old: NodeRun, inputs: dict[str, str], observations: dict[tuple[str, tuple[str, ...]], tuple[int, str]]
+) -> str | None:
+    decision = old.tool_output.control if old.tool_output else None
+    config = SwitchSchema.model_validate(node.data).model_dump(mode='json')
+    if (
+        not isinstance(decision, SwitchDecision)
+        or decision.mode != config['mode']
+        or decision.selected_case not in {case['id'] for case in config['cases']}
+        or _output(old, decision.selected_case) != inputs['path']
+    ):
+        return None
+    if decision.mode == 'llm':
+        return decision.selected_case
+    rule = config['rule']
+    if rule['kind'] == 'file_count':
+        key = (inputs['path'], tuple(rule['patterns']))
+        if key not in observations:
+            observations[key] = evaluate_file_count(*key)
+        count, signature = observations[key]
+        current = select_rule_case(config['cases'], 'number', count), count, signature
+    else:
+        result = evaluate_rule_switch(config, raw_value=inputs['value'])
+        current = result['selected_case'], result['observed_value'], None
+    if current != (decision.selected_case, decision.observed_value, decision.observation_signature):
+        return None
+    return decision.selected_case
 
 
 def _match_reusable_nodes(
@@ -61,7 +114,10 @@ def _match_reusable_nodes(
     run: WorkflowRun,
     *,
     order: Sequence[str],
-    source_nodes_by_target: dict[str, set[str]],
+    bindings: dict[str, list[tuple[str, str, str]]],
+    nodes: dict[str, Node],
+    guards: dict[str, Guard],
+    merge_configs: dict[str, str],
     children_by_source: dict[str, set[str]],
     new_fingerprints: dict[str, str],
     previous_workflow: WorkflowDefinition | None,
@@ -83,22 +139,71 @@ def _match_reusable_nodes(
     )
     candidates_by_fp: dict[str, list[NodeRun]] = defaultdict(list)
     for old_node in previous_nodes:
-        fingerprint = old_fingerprints.get(old_node.uid)
+        fingerprint = old_node.prepared_data.get('effective_fingerprint') or old_fingerprints.get(old_node.uid)
         if fingerprint and node_artifacts_intact(session, run, old_node, tool_definitions=tool_definitions):
             candidates_by_fp[fingerprint].append(old_node)
 
     reused: dict[str, NodeRun] = {}
+    decisions: dict[str, str] = {}
+    observations: dict[tuple[str, tuple[str, ...]], tuple[int, str]] = {}
+    readers = {s for uid, edges in bindings.items() if nodes[uid].type == 'switch' for s, _, t in edges if t == 'value'}
     for node_id in order:
-        if not all(parent in reused for parent in source_nodes_by_target[node_id]):
+        node = nodes[node_id]
+        if any(decisions.get(s) not in allowed for s, allowed in guards[node_id].items()):
             continue
-        candidates = candidates_by_fp.get(new_fingerprints[node_id])
+        active = []
+        for src, key, target in bindings[node_id]:
+            if any(s in decisions and decisions[s] not in allowed for s, allowed in guards[src].items()):
+                continue
+            if src in decisions and decisions[src] != key:
+                continue
+            active.append((src, key, target))
+        if node.type == 'merge' and len(active) != 1:
+            continue
+        if not all(src in reused for src, _, _ in active):
+            continue
+        fp = new_fingerprints[node_id]
+        if node_id in merge_configs:
+            fp = effective_fingerprint(
+                merge_configs[node_id],
+                [
+                    (t, reused[s].prepared_data.get('effective_fingerprint', new_fingerprints[s]), k)
+                    for s, k, t in active
+                ],
+            )
+        candidates = candidates_by_fp.get(fp)
         if not candidates:
             continue
-        preferred = next(
-            (index for index, candidate in enumerate(candidates) if candidate.definition_node_id == node_id),
-            0,
-        )
-        reused[node_id] = candidates.pop(preferred)
+        old = next((c for c in candidates if c.definition_node_id == node_id), None)
+        if old is None:
+            if guards[node_id] or node_id in merge_configs or node.type == 'switch':
+                continue
+            old = candidates[0]
+        try:
+            if node.type == 'switch':
+                inputs = {t: _output(reused[s], k) for s, k, t in active}
+                selected = _verified_switch(node, old, inputs, observations)
+                if selected is None:
+                    continue
+                decisions[node_id] = selected
+            elif node.type == 'read_file_content' and node_id in readers:
+                src, key, _ = active[0]
+                if read_text_value(_output(reused[src], key), node.data['file_name']) != _output(old, 'value'):
+                    continue
+            elif node.type == 'merge':
+                src, key, _ = active[0]
+                selection = old.tool_output.control if old.tool_output else None
+                if (
+                    not isinstance(selection, MergeSelection)
+                    or selection.selected_source_uid != str(reused[src].uid)
+                    or selection.selected_handle != key
+                    or _output(old, 'path') != _output(reused[src], key)
+                ):
+                    continue
+        except (OSError, ValueError, KeyError):
+            continue
+        candidates.remove(old)
+        reused[node_id] = old
 
     prune_passthrough_tainted_reuses(
         reused,
@@ -138,10 +243,17 @@ def compile_run(
     edges = [edge for edge in compiled_workflow.edges if edge.target in node_map]
     order = order_nodes(list(node_map), [(edge.source, edge.target) for edge in edges])
 
-    source_nodes_by_target: dict[str, set[str]] = defaultdict(set)
+    guards = branch_guards(compiled_workflow, [])
+    bindings: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
     children_by_source: dict[str, set[str]] = defaultdict(set)
     for edge in edges:
-        source_nodes_by_target[edge.target].add(edge.source)
+        bindings[edge.target].append(
+            (
+                edge.source,
+                edge.sourceHandle.removeprefix(f'{edge.source}-out-'),
+                edge.targetHandle.removeprefix(f'{edge.target}-in-'),
+            )
+        )
         children_by_source[edge.source].add(edge.target)
 
     all_tool_definitions = dict(document.catalog or {})
@@ -157,10 +269,12 @@ def compile_run(
 
     tool_images = load_tool_images(session, all_tool_definitions.keys())
     sample_uid_str = str(run.sample_uid) if run.sample_uid else None
+    merge_configs: dict[str, str] = {}
     new_fingerprints = compute_graph_fingerprints(
         session,
         compiled_workflow,
         order,
+        merge_configs=merge_configs,
         tool_definitions=all_tool_definitions,
         tool_images=tool_images,
         project_id=run.project_id,
@@ -179,7 +293,10 @@ def compile_run(
             session,
             run,
             order=order,
-            source_nodes_by_target=source_nodes_by_target,
+            bindings=bindings,
+            nodes=node_map,
+            guards=guards,
+            merge_configs=merge_configs,
             children_by_source=children_by_source,
             new_fingerprints=new_fingerprints,
             previous_workflow=previous_workflow,
@@ -238,6 +355,23 @@ def compile_run(
         if renamed:
             session.flush()
 
+    # Re-derive inactive nodes only after workspace taint pruning has converged.
+    decisions = {
+        uid: n.tool_output.control.selected_case
+        for uid, n in reused.items()
+        if n.tool_output and isinstance(n.tool_output.control, SwitchDecision)
+    }
+    skipped = {
+        uid
+        for uid, g in guards.items()
+        if any(s in decisions and decisions[s] not in allowed for s, allowed in g.items())
+    }
+    routed = set()
+    for uid in order:
+        kind = node_map[uid].type
+        if kind in {'switch', 'merge'} or any(s in routed and t == PATH_INPUTS.get(kind) for s, _, t in bindings[uid]):
+            routed.add(uid)
+
     node_runs: dict[str, NodeRun] = {}
     for position_index, node_id in enumerate(order, start=1):
         node = node_map[node_id]
@@ -258,36 +392,44 @@ def compile_run(
         node_runs[node_id] = node_run
     session.flush()
 
-    incoming: dict[str, dict[str, dict[str, str] | list[dict[str, str]]]] = defaultdict(dict)
-    for edge in edges:
-        source_key = edge.sourceHandle.removeprefix(f'{edge.source}-out-')
-        target_key = edge.targetHandle.removeprefix(f'{edge.target}-in-')
-        source_run = node_runs[edge.source]
-        target_run = node_runs[edge.target]
-        reference = {'source_uid': str(source_run.uid), 'source_k': source_key}
-        existing = incoming[edge.target].get(target_key)
-        if existing is None:
-            incoming[edge.target][target_key] = reference
-        elif isinstance(existing, list):
-            existing.append(reference)
-        else:
-            incoming[edge.target][target_key] = [existing, reference]
-        dependency_crud.insert(
-            session,
-            NodeDependency(
-                run_uid=run.uid,
-                source_node_uid=source_run.uid,
-                target_node_uid=target_run.uid,
-                source_handle=source_key,
-                target_handle=target_key,
-            ),
-        )
+    incoming: dict[str, dict[str, dict[str, Any] | list[dict[str, Any]]]] = defaultdict(dict)
+    for target in order:
+        for source, source_key, target_key in bindings[target]:
+            source_run = node_runs[source]
+            target_run = node_runs[target]
+            reference: dict[str, Any] = {'source_uid': str(source_run.uid), 'source_k': source_key}
+            if source in routed:
+                reference['read_only'] = True
+            existing = incoming[target].get(target_key)
+            if existing is None:
+                incoming[target][target_key] = reference
+            elif isinstance(existing, list):
+                existing.append(reference)
+            else:
+                incoming[target][target_key] = [existing, reference]
+            dependency_crud.insert(
+                session,
+                NodeDependency(
+                    run_uid=run.uid,
+                    source_node_uid=source_run.uid,
+                    target_node_uid=target_run.uid,
+                    source_handle=source_key,
+                    target_handle=target_key,
+                ),
+            )
 
     context = ExecutorContext(run=run, sample_name=sample_name, tool_definitions=dict(document.catalog or {}))
     effective_dir_index: dict[str, int] = {}
     for node_id in order:
         node_run = node_runs[node_id]
-        parent_max = max((effective_dir_index[parent] for parent in source_nodes_by_target[node_id]), default=0)
+        parent_max = max((effective_dir_index[parent] for parent, _, _ in bindings[node_id]), default=0)
+        if node_id in skipped:
+            node_run.status = NodeRunStatus.SKIPPED
+            node_run.track_progress = False
+            node_run.end_time = utc_now()
+            node_run.prepared_data = {'reused': False, 'fingerprint': new_fingerprints[node_id]}
+            effective_dir_index[node_id] = parent_max
+            continue
         if node_id in reused:
             parsed = parse_dir_index(Path(node_run.base_dir).name) if node_run.base_dir else None
             effective_dir_index[node_id] = parsed if parsed is not None else parent_max
@@ -331,10 +473,19 @@ def compile_run(
                 'fingerprint': new_fingerprints[node_id],
                 'reused': False,
             }
-            if all(node_runs[parent].status == NodeRunStatus.SUCCEEDED for parent in source_nodes_by_target[node_id]):
+            if guards[node_id]:
+                node_run.prepared_data['branch_guard'] = {
+                    str(node_runs[s].uid): sorted(values) for s, values in guards[node_id].items()
+                }
+            if node_id in merge_configs:
+                node_run.prepared_data['merge_config_hash'] = merge_configs[node_id]
+            active = [src for src, k, _ in bindings[node_id] if src not in skipped and decisions.get(src, k) == k]
+            if all(src in reused for src in active):
                 node_run.status = NodeRunStatus.READY
 
-    if not node_runs or all(nr.status == NodeRunStatus.SUCCEEDED for nr in node_runs.values()):
+    if all(
+        nr.status in {NodeRunStatus.SUCCEEDED, NodeRunStatus.SKIPPED} for nr in node_runs.values()
+    ) and not run_crud.count_unsettled_children(session, run.uid):
         now = utc_now()
         run.status = RunStatus.SUCCEEDED
         run.settled = True
@@ -361,7 +512,8 @@ def compile_run(
         reused_project_marks=reused_project_marks,
         reused_sample_marks=reused_sample_marks,
         reused_count=len(reused),
-        executed_count=len(node_runs) - len(reused),
+        executed_count=len(node_runs) - len(reused) - len(skipped),
+        skipped_count=len(skipped),
     )
 
 

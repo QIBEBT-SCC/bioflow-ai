@@ -91,6 +91,7 @@ class TaskInput(BaseModel):
 
     source_uid: str
     source_k: str
+    read_only: bool = False
 
 
 class TaskNode(BaseModel):

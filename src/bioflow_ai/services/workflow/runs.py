@@ -27,6 +27,7 @@ from bioflow_ai.models.resource import Sample
 from bioflow_ai.models.workflow import NodeRun, ProjectWorkflow, WorkflowRun
 from bioflow_ai.schemas.project_workflow import WorkflowRunCancelResult, WorkflowRunResult
 from bioflow_ai.schemas.user import CurrentUser
+from bioflow_ai.schemas.workflow_config import SwitchDecision
 from bioflow_ai.schemas.workflow_run import (
     ACTIVE_NODE_STATUSES,
     NodeRunData,
@@ -49,7 +50,12 @@ from bioflow_ai.services.resource.collections import remove_sample_collection_en
 from bioflow_ai.services.workflow.batch_graph import lower_batch_subgraphs
 from bioflow_ai.services.workflow.compiler import compile_run
 from bioflow_ai.services.workflow.runtime import cancel_run_in_session, signal_nodes_cancelled
-from bioflow_ai.services.workflow.subgraphs import SubgraphError, flatten_workflow, inject_run_data
+from bioflow_ai.services.workflow.subgraphs import (
+    SubgraphError,
+    flatten_workflow,
+    inject_run_data,
+    project_run_graph_state,
+)
 from bioflow_ai.utils.file.paths import to_safe_path_segment
 from bioflow_ai.utils.system import random_uid, utc_now
 
@@ -351,6 +357,7 @@ def file_still_written(nodes: Sequence[NodeRun]) -> bool:
     Successive pass-through Tools share one workspace. There only a running node blocks previews, so a failed
     node's retained scene and its predecessors' results stay inspectable.
     """
+    nodes = [n for n in nodes if n.status != NodeRunStatus.SKIPPED]
     writers = Counter(node.base_dir for node in nodes)
     return any(
         node.status == NodeRunStatus.RUNNING if writers[node.base_dir] > 1 else node.status != NodeRunStatus.SUCCEEDED
@@ -528,6 +535,7 @@ def _node_statistics(nodes: Sequence[NodeRun | node_run_crud.NodeProgress]) -> N
         running=counts[NodeRunStatus.RUNNING],
         succeeded=counts[NodeRunStatus.SUCCEEDED],
         failed=counts[NodeRunStatus.FAILED],
+        skipped=counts[NodeRunStatus.SKIPPED],
         blocked=counts[NodeRunStatus.BLOCKED],
         cancelled=counts[NodeRunStatus.CANCELLED],
         reused=reused_count,
@@ -550,6 +558,7 @@ def build_preview_data(run: WorkflowRun, nodes: list[NodeRun]) -> dict[str, dict
             continue
         source = node_by_definition.get(edge.source)
         if source is None or source.status not in {
+            NodeRunStatus.SKIPPED,
             NodeRunStatus.SUCCEEDED,
             NodeRunStatus.FAILED,
             NodeRunStatus.BLOCKED,
@@ -557,10 +566,17 @@ def build_preview_data(run: WorkflowRun, nodes: list[NodeRun]) -> dict[str, dict
         }:
             continue
         preview: dict[str, str | int] = {'run_uid': str(run.uid), 'generation': run.generation}
-        if source.status != NodeRunStatus.SUCCEEDED:
+        output_key = edge.sourceHandle.removeprefix(f'{edge.source}-out-')
+        control = source.tool_output.control if source.tool_output else None
+        if source.status == NodeRunStatus.SKIPPED or (
+            source.status == NodeRunStatus.SUCCEEDED
+            and isinstance(control, SwitchDecision)
+            and control.selected_case != output_key
+        ):
+            preview['error'] = 'upstream_skipped'
+        elif source.status != NodeRunStatus.SUCCEEDED:
             preview['error'] = 'upstream_failed'
         else:
-            output_key = edge.sourceHandle.removeprefix(f'{edge.source}-out-')
             value = source.tool_output.result.get(output_key) if source.tool_output else None
             if value is None:
                 preview['error'] = 'missing_path'
@@ -612,6 +628,7 @@ def _build_node_run_data_map(
     run_uid: uuid.UUID,
     nodes: Sequence[NodeRun],
     item_statistics: dict[str, dict[str, int]],
+    outputs: dict[str, dict[str, NodeRunStatus]],
 ) -> dict[str, dict[str, Any]]:
     return {
         node.definition_node_id: NodeRunData(
@@ -622,6 +639,10 @@ def _build_node_run_data_map(
             create_time=node.create_time,
             start_time=node.start_time,
             end_time=node.end_time,
+            output_states=outputs.get(node.definition_node_id),
+            control=node.tool_output.control.model_dump(mode='json')
+            if node.tool_output and node.tool_output.control
+            else None,
             item_statistics=item_statistics.get(str(node.uid)),
         ).model_dump(mode='json')
         for node in nodes
@@ -656,14 +677,17 @@ def _to_public(
     item_statistics: dict[str, dict[str, int]],
     parent_details: tuple[uuid.UUID, str, str] | None,
 ) -> WorkflowRunPublic:
+    outputs, groups = project_run_graph_state(run.workflow, nodes)
     graph_nodes = inject_run_data(
         run.workflow,
-        _build_node_run_data_map(run.uid, nodes, item_statistics),
+        _build_node_run_data_map(run.uid, nodes, item_statistics, outputs),
         build_preview_data(run, nodes),
+        groups,
     )
     record = _build_run_record(run, parent_details)
     return WorkflowRunPublic(
         **record,
+        subgraph_states=groups,
         nodes=graph_nodes,
         edges=run.workflow.edges,
         interface=run.workflow.interface,
@@ -676,7 +700,9 @@ def to_patch_state(session: Session, run: WorkflowRun) -> WorkflowRunPatch:
     """Build lightweight runtime state for delta SSE updates without copying graph topology."""
     nodes = node_run_crud.list_for_runs(session, [run.uid])
     item_statistics = _load_item_statistics(session, nodes)
+    outputs, groups = project_run_graph_state(run.workflow, nodes)
     return WorkflowRunPatch(
+        subgraph_states=groups,
         uid=run.uid,
         generation=run.generation,
         status=run.status,
@@ -686,7 +712,7 @@ def to_patch_state(session: Session, run: WorkflowRun) -> WorkflowRunPatch:
         end_time=run.end_time,
         node_statistics=_node_statistics(nodes),
         reused_duration_seconds=_reused_duration_seconds(nodes),
-        node_runs=_build_node_run_data_map(run.uid, nodes, item_statistics),
+        node_runs=_build_node_run_data_map(run.uid, nodes, item_statistics, outputs),
         preview_data=build_preview_data(run, nodes),
     )
 

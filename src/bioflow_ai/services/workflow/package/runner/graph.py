@@ -9,6 +9,7 @@ from graphlib import TopologicalSorter
 from hashlib import sha256
 from pathlib import Path
 
+from . import branch_semantics as branches  # noqa: TID252
 from . import files, nodes  # noqa: TID252
 from .mounts import Inputs, ToolOutput, Value  # noqa: TID252
 
@@ -50,6 +51,41 @@ class Plan:
             ).static_order()
         )
 
+        self.internal_marks: set[str] = set()
+        self._validate_branches(batch=batch)
+
+    def _validate_branches(self, *, batch: bool) -> None:
+        guards: dict[Key, branches.Guard] = {}
+        all_cases: branches.Guard = {}
+
+        def guard(key: Key, handle: str) -> branches.Guard:
+            if self.steps[key].kind == 'switch':
+                return {**guards[key], json.dumps(key): frozenset({handle})}
+            return guards[key]
+
+        for key in self.order:
+            step = self.steps[key]
+            if step.kind == 'switch':
+                if step.data['mode'] != 'rule':
+                    msg = 'Standalone workflows require rule switches'
+                    raise ValueError(msg)
+                all_cases[json.dumps(key)] = frozenset(case['id'] for case in step.data['cases'])
+            if step.kind in {'sample_mark', 'project_mark'}:
+                if batch:
+                    msg = 'Marks are forbidden inside ForEach'
+                    raise ValueError(msg)
+                scope = 'sample' if step.kind == 'sample_mark' else 'proj'
+                self.internal_marks.add(f'{scope}:{step.data["mark_name"]}')
+            incoming = [guard(*port) for port, _ in step.incoming]
+            guards[key] = (
+                branches.merge_guards(incoming, all_cases)
+                if step.kind == 'merge'
+                else branches.intersect_guards(incoming)
+            )
+        if batch and any(guard(*port) for port in self.outputs.values()):
+            msg = 'ForEach outputs must cover every switch case'
+            raise ValueError(msg)
+
     def _expand(self, graph: dict, path: Key) -> tuple[dict[str, list[Port]], dict[str, Port]]:
         children = {}
         for node in graph['nodes']:
@@ -89,7 +125,9 @@ class Plan:
 
     def execute(self, run: nodes.Run, bindings: Inputs | None = None) -> ToolOutput:
         """Dispatch the graph in dependency order and retain each node's output provenance."""
+        run.project.internal_marks.update(self.internal_marks)
         results: dict[Key, ToolOutput] = {}
+        statuses: dict[Key, str] = {}
         injected = defaultdict(list)
         for port, values in (bindings or {}).items():
             for key, handle in self.inputs[port]:
@@ -99,8 +137,24 @@ class Plan:
             kind, data = step.kind, step.data
             if kind in {'note', 'image_preview'}:
                 continue
+            states = [
+                branches.classify_binding(
+                    statuses[source], handle, results[source].selected_case if source in results else None
+                )
+                for (source, handle), _ in step.incoming
+            ]
+            status = branches.decide_merge_node(states) if kind == 'merge' else branches.decide_ordinary_node(states)
+            if status == 'skipped':
+                statuses[key] = status
+                logger.info('  %s %s skipped', '/'.join(key), kind)
+                continue
+            if status != 'ready':
+                msg = f'{key} is {status}'
+                raise ValueError(msg)
             inputs: Inputs = defaultdict(list)
-            for (source, handle), target in step.incoming:
+            for ((source, handle), target), state in zip(step.incoming, states, strict=True):
+                if state == branches.BindingState.INACTIVE:
+                    continue
                 output = results[source]
                 if self.steps[source].kind == 'optional_file' and not output.result:
                     continue
@@ -133,6 +187,7 @@ class Plan:
             else:
                 result = nodes.execute(run, kind, data, inputs, directory, step.handles)
             results[key] = result
+            statuses[key] = 'succeeded'
         return ToolOutput(
             {port: results[key].get(handle) for port, (key, handle) in self.outputs.items()} if bindings else {}
         )

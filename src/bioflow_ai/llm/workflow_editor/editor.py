@@ -24,9 +24,11 @@ from bioflow_ai.llm.workflow_editor.messages import format_saved_workflows
 from bioflow_ai.llm.workflow_editor.persistence import new_workflow
 from bioflow_ai.llm.workflow_editor.restore import restore_workflow_definition
 from bioflow_ai.llm.workflow_editor.serialization import to_execution_scope
+from bioflow_ai.models.project import Project
 from bioflow_ai.models.workflow import ProjectWorkflow
 from bioflow_ai.schemas.react_flow import WorkflowDefinition
 from bioflow_ai.services.workflow.validation import validate_workflow
+from bioflow_ai.services.workflow.validation.resolution import extract_draft_marks
 from bioflow_ai.utils.system import utc_now
 
 
@@ -141,7 +143,9 @@ async def _persist(
     changed: list[ProjectWorkflow] = []
     now = utc_now()
     # Acquire locks in stable order even when two users opened their drafts in opposite order.
+    session.get(Project, context.project_id, with_for_update=True)
     names: set[str] = set()
+    declared: set[str] = set()
     for key in sorted(drafts):
         draft = drafts[key]
         baseline = originals.get(key)
@@ -169,6 +173,11 @@ async def _persist(
             graph = _edited_graph(draft, snapshot, baseline) if snapshot and baseline else None
             workflow = new_workflow(draft, context.project_id, now, graph)
             created.append(workflow)
+        marks = extract_draft_marks([workflow.workflow])
+        if duplicates := declared & marks:
+            msg = f'Multiple workflows declare {sorted(duplicates)}'
+            raise ValueError(msg)
+        declared.update(marks)
         state = {
             'active_workflow_id': key,
             'workflow_drafts': drafts,

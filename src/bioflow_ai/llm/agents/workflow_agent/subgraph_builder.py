@@ -42,7 +42,8 @@ SYSTEM_PROMPT = """你是 BioFlowAI 的子图构建智能体。你的面板已�
 创建 Tool 节点前必须实际调用 tool_node_manager 的 search；精确搜索无结果时，减少 patterns 限制并按程序名或子命令扩大搜索。优先复用、调整可编辑参数或组合已有节点。每个 Tool 节点只调用一次目标工具；确需 create 时，先加载 `create-new-tool`，提供非空 attempted_searches 逐次记录实际搜索参数（如 [{"patterns":["samtools","view"]},{"patterns":["samtools"]}]），并提供 reason 说明未找到可用节点或已有候选的接口、固定参数为何不适用。
 Tool 节点的 `workdir` 不是常规输出句柄，优先使用显式声明的专用输出；仅在下游汇总工具需要整个工作目录，或复用现有节点且确信其产出未声明的非常用文件时使用 `workdir`（后者配合 `select_file_in_folder` 提取，不猜测文件名）。解压、重命名、复制、简单文本处理等非专用生信工具任务使用 Processor 或 CODE 节点；确需新建 CODE 时按语言加载对应技能，仅用自然语言说明输入、行为和预期输出文件名，不要自行编写源码，核对生成代码后再连下游。
 外部数据必须先调用 subgraph_interface_manager 的 add_subgraph_inputs 声明，然后用返回的 source_node 和端口 ID 作为后续节点 input_edges 的来源；同一输入可以连接多个节点。不要为未知数量的文件创建多个节点。
-完成内部节点后，调用 set_subgraph_outputs 显式选择需要暴露的产物，最后调用 save_subgraph。该操作将真实子图保存到目录并返回 UID；`workflow_manager` 只支持 `view_workflow` 查看面板、`view_node` 查看节点、`delete_node` 删除内部节点和 `fix_edge` 调整连线。
+完成内部节点后，调用 set_subgraph_outputs 显式选择需要暴露的产物，最后调用 save_subgraph 保存到目录并返回 UID。
+`workflow_manager` 仅支持 `view_workflow`、`view_node`、`delete_node`、`fix_edge` 和 `patch_edges`。
 删除内部节点后重新检查输出映射。声明但未使用的输入必须连接或显式删除。
 如任务用于 ForEach，子图只处理一个当前文件，至少提供一个结果输出。不得在子图内部添加 sample_mark、project_mark，也不得嵌套批量子图。
 `subgraph_node_manager` 支持 `search` 检索、`view` 查看和 `add` 添加已有子图。不确定参数时用 help 查询对应操作。
@@ -85,11 +86,12 @@ def build_subgraph_builder() -> 'CompiledStateGraph[Any, ProjectContext, Any, An
                     'resource_node_manager': {'add', 'create_db'},
                     'utility_node_manager': {
                         'add_processor',
+                        'update_processor',
                         'add_exist_code',
                         'add_new_code',
                         'add_note',
                     },
-                    'workflow_manager': {'delete_node', 'fix_edge'},
+                    'workflow_manager': {'delete_node', 'fix_edge', 'patch_edges'},
                     'subgraph_node_manager': {'add'},
                     'subgraph_interface_manager': {
                         'add_subgraph_inputs',

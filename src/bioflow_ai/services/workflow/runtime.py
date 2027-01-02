@@ -4,6 +4,7 @@ import platform
 import socket
 import time
 import uuid
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from datetime import timedelta
@@ -25,6 +26,12 @@ from bioflow_ai.models.workflow import NodeRun, WorkflowRun
 from bioflow_ai.schemas.passthrough import inherited_log_path
 from bioflow_ai.schemas.workflow_config import ToolOutput
 from bioflow_ai.schemas.workflow_run import ACTIVE_NODE_STATUSES, TERMINAL_NODE_STATUSES, NodeRunStatus, RunStatus
+from bioflow_ai.services.workflow.branch_semantics import (
+    BindingState,
+    classify_binding,
+    decide_merge_node,
+    decide_ordinary_node,
+)
 from bioflow_ai.utils.system import utc_now
 
 _DB_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2, 0.4)
@@ -66,6 +73,8 @@ class WorkflowRuntimeInvariantError(RuntimeError):
 
 def node_log_path(node: NodeRun) -> Path | None:
     """Locate a node's durable log, including a pass-through Tool writing into an inherited workspace."""
+    if node.status == NodeRunStatus.SKIPPED:
+        return None
     if node.tool_output is not None and node.tool_output.log:
         return Path(node.tool_output.log)
     if not node.base_dir:
@@ -207,35 +216,80 @@ def mark_node_succeeded(node_run_uid: uuid.UUID, output: ToolOutput) -> bool:
             node.end_time = now
             session.flush()
 
-            successor_ids = dependency_crud.list_successor_uids(session, [node.uid])
-            if run.cancel_requested:
-                node_run_crud.update_for_runs_if_status(
-                    session,
-                    [run.uid],
-                    [NodeRunStatus.PENDING, NodeRunStatus.READY, NodeRunStatus.QUEUED],
-                    {'status': NodeRunStatus.CANCELLED, 'end_time': now},
-                )
-            elif successor_ids:
-                for successor in node_run_crud.get_all_by_uid(session, successor_ids, lock=True):
-                    if successor.status != NodeRunStatus.PENDING:
-                        continue
-                    if not dependency_crud.count_incomplete_predecessors(session, successor.uid):
-                        successor.status = NodeRunStatus.READY
-            settle_run_if_complete(session, run)
+            propagate_run_state(session, run, [node.uid])
         return True
 
     return _run_with_db_retry(_mark)
 
 
-def _descendant_ids(session: Session, root_uid: uuid.UUID) -> set[uuid.UUID]:
-    descendants: set[uuid.UUID] = set()
-    frontier = {root_uid}
-    while frontier:
-        next_nodes = set(dependency_crud.list_successor_uids(session, frontier))
-        frontier = next_nodes - descendants
-        descendants.update(frontier)
-    descendants.discard(root_uid)
-    return descendants
+def propagate_run_state(session: Session, run: WorkflowRun, changed_node_uids: Sequence[uuid.UUID]) -> bool:
+    """Converge pending nodes in topological order under the owning run lock."""
+    from bioflow_ai.services.workflow.fingerprint import effective_fingerprint
+
+    now = utc_now()
+    if run.cancel_requested:
+        node_run_crud.update_for_runs_if_status(
+            session,
+            [run.uid],
+            [NodeRunStatus.PENDING, NodeRunStatus.READY, NodeRunStatus.QUEUED],
+            {'status': NodeRunStatus.CANCELLED, 'end_time': now},
+        )
+        return settle_run_if_complete(session, run)
+
+    rows = node_run_crud.propagation_nodes(session, run.uid)
+    by_uid = {row.node.uid: row for row in rows}
+    incoming = defaultdict(list)
+    for edge in dependency_crud.list_bindings(session, run.uid):
+        incoming[edge.target_node_uid].append(edge)
+    for row in rows:
+        node = row.node
+        completed = node.uid in changed_node_uids and node.status == NodeRunStatus.SUCCEEDED
+        if not completed and node.status != NodeRunStatus.PENDING:
+            continue
+        edges = incoming[node.uid]
+        states = []
+        for edge in edges:
+            source = by_uid[edge.source_node_uid]
+            states.append(classify_binding(source.node.status, edge.source_handle, source.selected_case))
+        if completed:
+            if config_hash := node.prepared_data.get('merge_config_hash'):
+                inputs = [
+                    (edge.target_handle, by_uid[edge.source_node_uid].fingerprint, edge.source_handle)
+                    for edge, state in zip(edges, states, strict=True)
+                    if state == BindingState.ACTIVE
+                ]
+                node.prepared_data = {
+                    **node.prepared_data,
+                    'effective_fingerprint': effective_fingerprint(config_hash, inputs),
+                }
+            continue
+
+        guard = row.guard or {}
+        undecided = False
+        inactive = False
+        for key, allowed in guard.items():
+            switch = by_uid[uuid.UUID(key)]
+            undecided |= switch.node.status in ACTIVE_NODE_STATUSES
+            inactive |= switch.node.status == NodeRunStatus.SKIPPED or (
+                switch.node.status == NodeRunStatus.SUCCEEDED and switch.selected_case not in allowed
+            )
+        if inactive:
+            status = NodeRunStatus.SKIPPED
+        elif node.node_type == 'merge':
+            status = NodeRunStatus.PENDING if undecided else NodeRunStatus(decide_merge_node(states))
+        else:
+            status = NodeRunStatus(decide_ordinary_node(states, undecided=undecided))
+        if status == NodeRunStatus.PENDING:
+            continue
+        node.status = status
+        if status in TERMINAL_NODE_STATUSES:
+            node.end_time = now
+        if status == NodeRunStatus.SKIPPED:
+            node.base_dir = None
+        if status == NodeRunStatus.FAILED:
+            node.error_message = 'Merge has multiple active candidates'
+    session.flush()
+    return settle_run_if_complete(session, run)
 
 
 def mark_node_failed(
@@ -278,13 +332,7 @@ def mark_node_failed(
                     session, node.uid, {'status': RunStatus.FAILED, 'settled': True, 'end_time': now}
                 )
 
-            # A descendant needs this node to succeed before it can leave PENDING.
-            descendants = _descendant_ids(session, node.uid)
-            if descendants:
-                node_run_crud.update_if_status(
-                    session, descendants, [NodeRunStatus.PENDING], {'status': NodeRunStatus.BLOCKED, 'end_time': now}
-                )
-            settle_run_if_complete(session, run)
+            propagate_run_state(session, run, [node.uid])
         return True
 
     return _run_with_db_retry(_mark)
@@ -398,7 +446,7 @@ def _reconcile_unsettled_run(run_uid: uuid.UUID) -> bool:
             run = run_crud.get(session, run_uid, lock=True)
             if run is None or run.settled:
                 return False
-            if settle_run_if_complete(session, run):
+            if propagate_run_state(session, run, []):
                 return True
             if (
                 not run.cancel_requested

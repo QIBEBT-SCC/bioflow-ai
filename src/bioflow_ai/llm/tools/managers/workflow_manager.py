@@ -96,6 +96,13 @@ class FixEdgeItem(BaseModel):
     target_handle: str = Field(description='Input handle name on the target node')
 
 
+class PatchEdgesSchema(BaseModel, extra='forbid'):
+    """Remove exact edges and add new edges in a single validated edit."""
+
+    remove: list[FixEdgeItem] = Field(default_factory=list)
+    add: list[FixEdgeItem] = Field(default_factory=list)
+
+
 class FixEdgeSchema(BaseModel):
     """Replace ALL orphan edges with the provided complete edge list in one call."""
 
@@ -142,6 +149,7 @@ PANEL_ACTIONS: dict[str, type[BaseModel] | None] = {
     'view_node': ViewNodeSchema,
     'delete_node': DeleteNodeSchema,
     'fix_edge': FixEdgeSchema,
+    'patch_edges': PatchEdgesSchema,
 }
 VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     **PANEL_ACTIONS,
@@ -226,7 +234,7 @@ async def workflow_manager(action: str, params: dict[str, Any], runtime: ToolRun
         if query.node_id == INPUT_NODE_ID:
             return _message(runtime, 'The virtual subgraph input cannot be deleted.')
         return _delete_node(query.node_id, runtime)
-    if isinstance(query, FixEdgeSchema):
+    if isinstance(query, (FixEdgeSchema, PatchEdgesSchema)):
         return _fix_edge(query, runtime)
     if isinstance(query, CreateWorkflowSchema):
         return _create_workflow(query.name, query.description, query.execution_scope, runtime)
@@ -579,43 +587,39 @@ def _delete_node(node_id: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     return Command(update=update)
 
 
-def _fix_edge(params: FixEdgeSchema, runtime: ToolRuntime[ProjectContext]) -> Command:
+def _fix_edge(params: FixEdgeSchema | PatchEdgesSchema, runtime: ToolRuntime[ProjectContext]) -> Command:
     exist_nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
     exist_edges: list[BuildEdge] = runtime.state.get('exist_edges', [])
 
-    cleaned_edges = [] if params.replace_all else [e for e in exist_edges if e.target_node is not None]
-    removed = len(exist_edges) if params.replace_all else len(exist_edges) - len(cleaned_edges)
-    new_edges = [
-        BuildEdge(
-            source_node=item.source_node,
-            source_handle=item.source_handle,
-            target_node=item.target_node,
-            target_handle=item.target_handle,
-        )
-        for item in params.edges
-    ]
+    if isinstance(params, PatchEdgesSchema):
+        action = 'patch_edges'
+        cleaned_edges = exist_edges.copy()
+        for item in params.remove:
+            edge = BuildEdge(**item.model_dump())
+            if edge not in cleaned_edges:
+                return _message(runtime, f'patch_edges rejected, edge not found: {edge}')
+            cleaned_edges.remove(edge)
+        additions = params.add
+        removed_kind = 'specified'
+    else:
+        action = 'fix_edge'
+        cleaned_edges = [] if params.replace_all else [e for e in exist_edges if e.target_node is not None]
+        additions = params.edges
+        removed_kind = 'existing' if params.replace_all else 'orphan'
+    removed = len(exist_edges) - len(cleaned_edges)
+    new_edges = [BuildEdge(**item.model_dump()) for item in additions]
     cleaned_edges.extend(new_edges)
     result = validate_workflow(
         workflow_document(runtime.state, nodes=exist_nodes, edges=cleaned_edges, project_id=runtime.context.project_id)
     )
     if not result.valid:
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content='fix_edge rejected, no changes applied:\n' + result.message,
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ]
-            }
-        )
+        return _message(runtime, f'{action} rejected, no changes applied:\n{result.message}')
     projected_nodes = effective_nodes(exist_nodes, cleaned_edges)
 
     added_lines = '\n'.join(
         f'  + {item.source_node}[{item.source_handle}] -> {item.target_node}[{item.target_handle}]'
-        for item in params.edges
+        for item in additions
     )
-    removed_kind = 'existing' if params.replace_all else 'orphan'
     msg = f'Removed {removed} {removed_kind} edge(s). Added {len(new_edges)} new edge(s):\n{added_lines}'
 
     return Command(

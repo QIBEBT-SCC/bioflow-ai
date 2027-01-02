@@ -312,12 +312,18 @@ def format_marker_registry(
     使用位置: ``workflow_editor``, ``subgraph_builder`` 中的
     ``resource_node_manager``(``view_marks``).
     """
-    draft_markers = [
-        (draft, node)
-        for draft in workflow_drafts
-        for node in draft.nodes
-        if node.type in {'project_mark', 'sample_mark'}
-    ]
+    from bioflow_ai.services.workflow.validation.resolution import graph_nodes
+
+    draft_markers: dict[tuple[str, str], set[str]] = {}
+    for draft in workflow_drafts:
+        owner = f'{draft.draft_id} "{draft.name}", {draft.execution_scope}'
+        for node in graph_nodes(draft):
+            if node['type'] in {'project_mark', 'sample_mark'}:
+                prefix = 'proj' if node['type'] == 'project_mark' else 'sample'
+                ref = f'{prefix}:{node["data"]["mark_name"]}'
+                descriptions = draft_markers.setdefault((owner, ref), set())
+                if description := node['data'].get('description'):
+                    descriptions.add(description)
     if not project_marks and not sample_marks and not draft_markers:
         return 'No project or sample markers are currently registered.'
 
@@ -354,14 +360,9 @@ def format_marker_registry(
         output.extend(entries or ['- (none)'])
 
     draft_entries = []
-    for draft, node in draft_markers:
-        prefix = 'proj' if node.type == 'project_mark' else 'sample'
-        mark_name = str(node.data.get('mark_name', ''))
-        description = str(node.data.get('description', '')) or '(no description)'
-        draft_entries.append(
-            f'- `{prefix}:{mark_name}` — {description} '
-            f'[planned by {draft.draft_id} "{draft.name}", {draft.execution_scope}]'
-        )
+    for (owner, ref), descriptions in draft_markers.items():
+        description = '; '.join(sorted(descriptions)) or '(no description)'
+        draft_entries.append(f'- `{ref}` — {description} [planned by {owner}]')
 
     output.append('## Draft Workflow Marks (Not Published Yet)')
     output.extend(draft_entries or ['- (none)'])

@@ -48,6 +48,7 @@ def _resolve_task_inputs(
         )
         resolved_inputs[file.name] = ResolvedToolInput(
             value=value,
+            read_only=task_input.read_only,
             sample_name=source_sample_name,
             workspace=workspace,
             source_uid=source_uid,

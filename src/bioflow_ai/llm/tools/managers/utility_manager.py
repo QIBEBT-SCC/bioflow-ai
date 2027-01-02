@@ -22,6 +22,7 @@ from bioflow_ai.schemas.tools import Handle
 from bioflow_ai.schemas.workflow_nodes import PROCESSORS
 from bioflow_ai.services.code.catalog import CODE_NODE_KIND
 from bioflow_ai.services.code.coding import build_code_inputs, message_text, run_coding_turn
+from bioflow_ai.services.workflow.ports import processor_handles
 from bioflow_ai.services.workflow.validation import validate_workflow
 from bioflow_ai.services.workflow.validation.adapters import bind_candidate_edges
 from bioflow_ai.utils.formatters import (
@@ -73,6 +74,13 @@ class AddProcessorSchema(BaseModel):
     processor_name: str = Field(description='Processor name')
     arguments: dict[str, Any] | None = Field(default=None, description='Parameters of the processor node')
     input_edges: list[BuildEdge] = Field(default_factory=list, description='Input edge connection list for this node')
+
+
+class UpdateProcessorSchema(BaseModel, extra='forbid'):
+    """Replace processor arguments, keeping its ID and all existing connections."""
+
+    node_id: str
+    arguments: dict[str, Any]
 
 
 class AddExistCodeSchema(BaseModel):
@@ -127,6 +135,7 @@ VALID_OPERATES: dict[str, type[BaseModel] | None] = {
     'search_code': SearchCodeSchema,
     'view_code': ViewCodeSchema,
     'add_processor': AddProcessorSchema,
+    'update_processor': UpdateProcessorSchema,
     'add_exist_code': AddExistCodeSchema,
     'add_new_code': AddNewCodeSchema,
     'add_note': AddNoteSchema,
@@ -177,6 +186,8 @@ async def utility_node_manager(action: str, params: dict[str, Any], runtime: Too
         return await _update_panel_code(query, runtime)
     if isinstance(query, AddProcessorSchema):
         return _add_processor(query.processor_name, query.arguments, query.input_edges, runtime)
+    if isinstance(query, UpdateProcessorSchema):
+        return _update_processor(query, runtime)
     if isinstance(query, AddExistCodeSchema):
         return _add_existing_code(query.code_uid, query.input_edges, runtime)
     if isinstance(query, AddNewCodeSchema):
@@ -399,6 +410,10 @@ def _view_code(code_uid: str, runtime: ToolRuntime[ProjectContext]) -> Command:
     )
 
 
+def _processor_error(runtime: ToolRuntime[ProjectContext], message: str) -> Command:
+    return Command(update={'messages': [ToolMessage(content=message, tool_call_id=runtime.tool_call_id)]})
+
+
 def _add_processor(
     processor_name: str,
     arguments: dict[str, Any] | None,
@@ -407,45 +422,28 @@ def _add_processor(
 ) -> Command:
     if processor_name not in PROCESSORS:
         valid_processors = ', '.join(sorted(PROCESSORS))
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content=f'Error: Unknown processor name "{processor_name}". Valid processors: {valid_processors}.',
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ]
-            }
-        )
+        return _processor_error(runtime, f'Unknown processor "{processor_name}". Valid processors: {valid_processors}.')
 
     processor_schema = PROCESSORS[processor_name]
-    arguments = arguments or {}
+    schema = processor_schema['args']
     try:
-        processor_schema['args'].model_validate(arguments)
-    except ValidationError as e:
-        return Command(
-            update={
-                'messages': [
-                    ToolMessage(
-                        content=format_validation_error(
-                            f'add_processor ({processor_name})', e, processor_schema['args']
-                        ),
-                        tool_call_id=runtime.tool_call_id,
-                    )
-                ]
-            }
-        )
+        arguments = arguments or {}
+        parsed = schema.model_validate(arguments)
+        if processor_name in {'switch', 'merge'}:
+            arguments = parsed.model_dump(mode='json')
+    except ValidationError as error:
+        return _processor_error(runtime, format_validation_error(f'add_processor ({processor_name})', error, schema))
 
     exist_nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
     node_id, next_node_index = allocate_node_id(exist_nodes, runtime.state.get('next_node_index'))
-    input_handles = processor_schema['input_handles']
+    input_handles, output_handles = processor_handles(processor_name, arguments)
 
     new_node = BuildNode(
         id=node_id,
         name=processor_schema['name'],
         type=processor_name,
         input_handles=input_handles,
-        output_handles=processor_schema['output_handles'],
+        output_handles=output_handles,
         data=arguments,
     )
 
@@ -460,7 +458,7 @@ def _add_processor(
         )
     )
     if not result.valid:
-        return Command(update={'messages': [ToolMessage(content=result.message, tool_call_id=runtime.tool_call_id)]})
+        return _processor_error(runtime, result.message)
 
     title = node_card_title(new_node)
     return Command(
@@ -475,6 +473,32 @@ def _add_processor(
                     **({'artifact': {SUBJECT_KEY: title}} if title else {}),
                 )
             ],
+        }
+    )
+
+
+def _update_processor(query: UpdateProcessorSchema, runtime: ToolRuntime[ProjectContext]) -> Command:
+    nodes: list[BuildNode] = runtime.state.get('exist_nodes', [])
+    node = next((n for n in nodes if n.id == query.node_id), None)
+    if node is None or node.type not in PROCESSORS:
+        return _processor_error(runtime, f'Processor not found: {query.node_id}')
+    schema = PROCESSORS[node.type]['args']
+    try:
+        data = schema.model_validate(query.arguments).model_dump(mode='json')
+    except ValidationError as error:
+        return _processor_error(runtime, format_validation_error(f'update_processor ({node.type})', error, schema))
+
+    inputs, outputs = processor_handles(node.type, data)
+    updated = node.model_copy(update={'data': data, 'input_handles': inputs, 'output_handles': outputs})
+    candidate = [updated if n is node else n for n in nodes]
+    result = validate_workflow(workflow_document(runtime.state, nodes=candidate, project_id=runtime.context.project_id))
+    if not result.valid:
+        return _processor_error(runtime, f'update_processor rejected, no changes applied:\n{result.message}')
+    message = node_formatter(updated, heading='Updated Processor Node')
+    return Command(
+        update={
+            'exist_nodes': Overwrite(candidate),
+            'messages': [ToolMessage(content=message, tool_call_id=runtime.tool_call_id)],
         }
     )
 

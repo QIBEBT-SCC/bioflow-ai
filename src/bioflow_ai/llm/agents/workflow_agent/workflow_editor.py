@@ -108,9 +108,9 @@ EDITOR_SYSTEM = """你是 BioFlowAI 的工作流编辑助手，负责在当前�
 - 修改节点前先打开或创建目标工作流，核对状态栏的 `active`。用 `workflow_uid` 指定工作流，尚未保存的新工作流使用创建时返回的临时 ID。切换工作流时保留各自的修改。
 - 要求另存时，在修改前用 `copy` 指定来源 UID 和 `copy_name`。保存只修改当前项目，不会发布到公共库。
 - 打开后用 `view_workflow` 和 `view_node` 核对面板及相关上下游，查看未保存的修改时省略 `workflow_uid`。使用当前层级的面板 ID。打开时返回的映射只用于将工作流原 ID 换成面板 ID，核对节点身份后再修改。
-- 保持工作流精简可执行，除非用户明确要求，不要自行添加非必要的防御性校验或条件分支（如判空 BAM、算文件哈希、判断结果是否有效）。
+- 保持工作流精简可执行，除非用户明确要求，不要自行添加非必要的防御性校验（如判空、算文件哈希等）。
 - 先准备来源节点（面板已有同源资源时直接复用），按实际句柄连接。同一工作流内直接连线；`sample_mark` 和 `project_mark` 仅用于后续其他工作流或下游脚本分析实际读取的输出，不要给内部中间产物或无人消费的报告惯性加 mark，涉及文件引用与标记规范时加载 `file-system`。
-- 替换有效边前先查看完整连线，传 `replace_all=true` 和修改后的全部边，遗漏的边会被删除。Resource 和 Processor 无直接改参接口，必要时先添加替代节点，调整依赖后移除旧节点。
+- 用 `patch_edges` 一次提交 remove 和 add，保留其他边。用 `update_processor` 提交完整参数，保留已连接的句柄。
 - 常用资源和内置处理器按对应 manager 工具说明直接添加；专用资源与特殊场景处理器（如文本输入 `value:{name}`、路径拼接、可选文件、多目录输入、跨样本汇总）先加载对应 Skill 再添加，不要盲猜参数。
 - 内置参考基因组（`GRCh38`、`GRCm39`、`ncbi_genome`）已自带 BWA、STAR、HISAT2、Bowtie2 和 minimap2 索引，配合这五种比对工具时直接连接对应索引句柄，无需额外建索引；用户自行提供的 fasta/gtf 通过 `file` 加载。
 - Tool 节点检索时，精确搜索无结果应减少模式按程序名或子命令放宽重搜；优先复用、调整可编辑参数或组合已有节点。每个 Tool 节点只调用一次目标工具；检索后确需创建工具定义时先加载 `create-new-tool`。添加或查看 Tool 节点返回 Memory 摘要时，先根据 Description 判断是否与当前配置或上下游衔接相关，再按需读取正文并结合当前任务核对适用性，不覆盖用户明确要求，不要提前全量加载。
@@ -131,7 +131,14 @@ EDITOR_SERIAL_ACTIONS = {
     'subgraph_node_manager': {'create', 'add', 'load', 'save', 'cancel', 'set_output'},
     'tool_node_manager': {'add', 'update_args', 'create', 'search'},
     'resource_node_manager': {'create_db', 'add'},
-    'utility_node_manager': {'add_processor', 'add_exist_code', 'add_new_code', 'add_note', 'update_code'},
+    'utility_node_manager': {
+        'add_processor',
+        'update_processor',
+        'add_exist_code',
+        'add_new_code',
+        'add_note',
+        'update_code',
+    },
     'workflow_manager': {
         'open',
         'create',
@@ -140,6 +147,7 @@ EDITOR_SERIAL_ACTIONS = {
         'update',
         'delete_node',
         'fix_edge',
+        'patch_edges',
         'save',
     },
 }

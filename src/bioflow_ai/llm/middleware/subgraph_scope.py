@@ -26,7 +26,7 @@ class SubgraphBuilderScopeMiddleware(AgentMiddleware[AgentState[Any], Any]):
         forbidden = (
             (
                 tool_name == 'workflow_manager'
-                and action not in {'help', 'view_workflow', 'view_node', 'fix_edge', 'delete_node'}
+                and action not in {'help', 'view_workflow', 'view_node', 'fix_edge', 'patch_edges', 'delete_node'}
             )
             or (tool_name == 'workflow_manager' and action == 'delete_node' and params.get('node_id') == INPUT_NODE_ID)
             or (tool_name == 'subgraph_node_manager' and action not in {'help', 'search', 'view', 'add'})

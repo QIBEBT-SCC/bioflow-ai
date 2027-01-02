@@ -14,6 +14,7 @@ from bioflow_ai.schemas.workflow_config import ExecutionScope
 from bioflow_ai.schemas.workflow_nodes import PROCESSORS, RESOURCES
 from bioflow_ai.services.tools.cache import get_tool_definitions_sync
 from bioflow_ai.services.tools.input_format import build_container_command_preview
+from bioflow_ai.services.workflow.ports import processor_handles
 from bioflow_ai.services.workflow.validation.resolution import collect_tool_uids
 
 
@@ -79,12 +80,13 @@ def _registered_node(node_id: str, node_type: str, data: dict) -> BuildNode | No
         )
     if node_type in PROCESSORS:
         schema = PROCESSORS[node_type]
+        inputs, outputs = processor_handles(node_type, data)
         return BuildNode(
             id=node_id,
             name=schema['name'],
             type=node_type,
-            input_handles=schema['input_handles'],
-            output_handles=schema['output_handles'],
+            input_handles=inputs,
+            output_handles=outputs,
             data=dict(data),
         )
     return None

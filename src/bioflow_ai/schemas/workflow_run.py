@@ -30,6 +30,7 @@ class NodeRunStatus(StrEnum):
     RUNNING = 'running'
     SUCCEEDED = 'succeeded'
     FAILED = 'failed'
+    SKIPPED = 'skipped'
     BLOCKED = 'blocked'
     CANCELLED = 'cancelled'
 
@@ -37,6 +38,7 @@ class NodeRunStatus(StrEnum):
 TERMINAL_NODE_STATUSES = {
     NodeRunStatus.SUCCEEDED,
     NodeRunStatus.FAILED,
+    NodeRunStatus.SKIPPED,
     NodeRunStatus.BLOCKED,
     NodeRunStatus.CANCELLED,
 }
@@ -59,6 +61,7 @@ class NodeRunStatistics(BaseModel):
     running: int = 0
     succeeded: int = 0
     failed: int = 0
+    skipped: int = 0
     blocked: int = 0
     cancelled: int = 0
     reused: int = 0
@@ -74,6 +77,8 @@ class NodeRunData(BaseModel):
     create_time: datetime | None = None
     start_time: datetime | None = None
     end_time: datetime | None = None
+    control: dict[str, Any] | None = None
+    output_states: dict[str, NodeRunStatus] | None = None
     item_statistics: dict[str, int] | None = None
 
 
@@ -111,9 +116,15 @@ class WorkflowRunSummary(WorkflowRunRecord):
     reused_duration_seconds: float = 0.0
 
 
+class SubgraphRunState(BaseModel):
+    status: NodeRunStatus
+    output_states: dict[str, NodeRunStatus] | None = None
+
+
 class WorkflowRunPublic(WorkflowRunSummary):
     """Run response with graph progress for the current generation."""
 
+    subgraph_states: dict[str, SubgraphRunState] = Field(default_factory=dict)
     nodes: list[dict[str, Any]] = Field(default_factory=list)
     edges: list[Edge] = Field(default_factory=list)
     interface: WorkflowInterface | None = None
@@ -131,6 +142,7 @@ class WorkflowRunPatch(BaseModel):
     end_time: datetime | None = None
     node_statistics: NodeRunStatistics = Field(default_factory=NodeRunStatistics)
     reused_duration_seconds: float = 0.0
+    subgraph_states: dict[str, SubgraphRunState] = Field(default_factory=dict)
     node_runs: dict[str, dict[str, Any]] = Field(default_factory=dict)
     preview_data: dict[str, dict[str, str | int]] = Field(default_factory=dict)
 

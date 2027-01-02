@@ -68,6 +68,7 @@ class ToolOutput:
     reports: dict[str, Value] = field(default_factory=dict)
     log: Value | None = None
     workspace: Workspace | None = None
+    selected_case: str | None = None
 
     def get(self, handle: str) -> Value:
         """Resolve a public result, log or report by name."""
